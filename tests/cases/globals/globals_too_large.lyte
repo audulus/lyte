@@ -1,0 +1,13 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/globals/globals_too_large.lyte:9:1: global variables are too large (total exceeds 2147483647 bytes)
+//     var b: [f32; 400000000]
+//     ^
+
+// Each global fits on its own, but together they overflow the globals buffer.
+var a: [f32; 400000000]
+var b: [f32; 400000000]
+
+main {
+    println("ok")
+}

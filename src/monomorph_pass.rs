@@ -151,6 +151,7 @@ impl MonomorphPass {
                         name: gname,
                         typevars,
                         ty,
+                        loc: gloc,
                     } = decl
                     {
                         if typevars.len() == type_args.len() {
@@ -166,6 +167,7 @@ impl MonomorphPass {
                                     name: mangled,
                                     typevars: vec![],
                                     ty: concrete_ty,
+                                    loc: *gloc,
                                 });
                             }
                             fdecl.arena.exprs[expr_id] = Expr::Id(mangled);
@@ -254,6 +256,7 @@ impl MonomorphPass {
                         name: gname,
                         typevars,
                         ty,
+                        loc: gloc,
                     } = decl
                     {
                         if !typevars.is_empty() {
@@ -279,6 +282,7 @@ impl MonomorphPass {
                                         name: mangled,
                                         typevars: vec![],
                                         ty: concrete_ty,
+                                        loc: *gloc,
                                     });
                                 }
 

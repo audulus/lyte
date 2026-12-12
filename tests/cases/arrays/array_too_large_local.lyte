@@ -1,0 +1,19 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/array_too_large_local.lyte:16:5: type [[f32; 1000000]; 1000] is too large (exceeds 2147483647 bytes)
+//         var x: [[f32; 1000000]; 1000]
+//         ^
+// ❌ ../tests/cases/arrays/array_too_large_local.lyte:17:5: type Big is too large (exceeds 2147483647 bytes)
+//         var y: Big
+//         ^
+
+struct Big {
+    a: [f32; 300000000],
+    b: [f32; 300000000]
+}
+
+main {
+    var x: [[f32; 1000000]; 1000]
+    var y: Big
+    println("ok")
+}

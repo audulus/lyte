@@ -16,6 +16,103 @@ pub enum CompiledProgram {
     },
 }
 
+fn type_too_large(ty: TypeID) -> String {
+    format!(
+        "type {} is too large (exceeds {} bytes)",
+        ty.pretty_print(),
+        i32::MAX
+    )
+}
+
+/// Finds types whose size overflows `i32`, and checks that all globals fit in
+/// the globals buffer (whose offsets are `i32`). Generic declarations are
+/// skipped; they're checked again after monomorphization.
+pub fn check_type_sizes(decls: &DeclTable) -> Vec<(Loc, String)> {
+    let mut errors = vec![];
+    // Report each oversized type once, at its first occurrence.
+    let mut reported = std::collections::HashSet::new();
+
+    // Globals are laid out after the reserved cancel-flag area (JIT/LLVM)
+    // and extern functions take 16 bytes each.
+    let mut offset: Option<i32> = Some(crate::cancel::CANCEL_FLAG_RESERVED);
+    let mut extern_count: i32 = 0;
+    for decl in &decls.decls {
+        match decl {
+            Decl::Global {
+                typevars, ty, loc, ..
+            } if typevars.is_empty() => match ty.checked_size(decls) {
+                Some(sz) => {
+                    if let Some(off) = offset {
+                        offset = off.checked_add(sz);
+                        if offset.is_none() {
+                            errors.push((
+                                *loc,
+                                format!(
+                                    "global variables are too large (total exceeds {} bytes)",
+                                    i32::MAX
+                                ),
+                            ));
+                        }
+                    }
+                }
+                None => {
+                    if reported.insert(*ty) {
+                        errors.push((*loc, type_too_large(*ty)));
+                    }
+                    offset = None;
+                }
+            },
+            Decl::Func(f) if f.is_extern => extern_count += 1,
+            _ => {}
+        }
+    }
+    if let Some(off) = offset {
+        if extern_count
+            .checked_mul(16)
+            .and_then(|e| off.checked_add(e))
+            .is_none()
+        {
+            if let Some(Decl::Func(f)) = decls
+                .decls
+                .iter()
+                .find(|d| matches!(d, Decl::Func(f) if f.is_extern))
+            {
+                errors.push((
+                    f.loc,
+                    format!(
+                        "global variables are too large (total exceeds {} bytes)",
+                        i32::MAX
+                    ),
+                ));
+            }
+        }
+    }
+
+    for decl in &decls.decls {
+        let Decl::Func(f) = decl else { continue };
+        if !f.typevars.is_empty() || !f.size_vars.is_empty() {
+            continue;
+        }
+        let mut check = |ty: TypeID, loc: Loc, errors: &mut Vec<(Loc, String)>| {
+            if ty.checked_size(decls).is_none() && reported.insert(ty) {
+                errors.push((loc, type_too_large(ty)));
+            }
+        };
+        for param in &f.params {
+            if let Some(ty) = param.ty {
+                check(ty, f.loc, &mut errors);
+            }
+        }
+        check(f.ret, f.loc, &mut errors);
+        for (id, ty) in f.types.iter().enumerate() {
+            let loc = f.arena.locs.get(id).copied().unwrap_or(f.loc);
+            check(*ty, loc, &mut errors);
+        }
+    }
+
+    errors
+}
+
 impl CompiledProgram {
     /// Get the size of the globals buffer in bytes.
     pub fn globals_size(&self) -> usize {
@@ -651,6 +748,11 @@ impl Compiler {
             }
         }
 
+        // Reject types too large for the i32 sizes and offsets codegen uses.
+        if !self.report_type_size_errors() {
+            has_errors = true;
+        }
+
         // Static safety checks (array bounds, division by zero).
         let mut safety_checker = SafetyChecker::new();
         if self.no_recursion {
@@ -671,6 +773,25 @@ impl Compiler {
         }
 
         !has_errors
+    }
+
+    /// Checks that every concrete type, and the globals buffer as a whole,
+    /// fits in the `i32` sizes and offsets the backends use. Records and
+    /// prints errors; returns false if any were found.
+    fn report_type_size_errors(&mut self) -> bool {
+        let errors = check_type_sizes(&self.decls);
+        for (loc, msg) in &errors {
+            if !self.quiet {
+                print_error_with_context(*loc, msg);
+            }
+            self.last_errors.push(format_error(*loc, msg));
+            // Recorded as type errors so the LSP shows them as diagnostics.
+            self.last_type_errors.push(TypeError {
+                location: *loc,
+                message: msg.clone(),
+            });
+        }
+        errors.is_empty()
     }
 
     /// Returns a reference to the declaration table (available after check()).
@@ -694,6 +815,12 @@ impl Compiler {
         // can resolve overloaded calls (e.g. cmp in a generic quicksort).
         rename_overloaded_functions(&mut self.decls);
         self.decls = DeclTable::new(self.decls.decls.clone());
+
+        // Monomorphization can produce new concrete types (e.g. `[T; N]`
+        // instantiated with a large N), so check sizes again.
+        if !self.report_type_size_errors() {
+            return Err("type too large".to_string());
+        }
 
         // Re-run the safety checker on specialized declarations only.
         // Their bodies were skipped pre-monomorph because they had non-empty
