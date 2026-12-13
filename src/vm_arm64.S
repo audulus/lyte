@@ -1928,6 +1928,21 @@ Lmcw_loop:
     next
 
 // =============================================================================
+// 176: MEM_ZERO_WIDE — zero next_word bytes at regs[A]
+// =============================================================================
+Lop_mem_zero_wide:
+    extract_a w0
+    ldr     w1, [x19, x21, lsl #2]     // size from next word
+    add     x21, x21, #1
+    ldr     x2, [x20, x0, lsl #3]      // ptr
+    cbz     w1, Ldispatch
+Lmzw_loop:
+    strb    wzr, [x2], #1
+    subs    w1, w1, #1
+    b.ne    Lmzw_loop
+    next
+
+// =============================================================================
 // 149-150: SAVE_REGS_WIDE / RESTORE_REGS_WIDE
 // =============================================================================
 Lop_save_regs_wide:
@@ -2266,8 +2281,9 @@ Ljump_table:
     .quad Lop_f32x4_div         // 173: F32X4_DIV
     .quad Lop_f32x4_neg         // 174: F32X4_NEG
     .quad Lop_i64_to_i32        // 175: I64_TO_I32
-    // 176-255: invalid
-    .fill 80, 8, 0             // will be Lop_invalid pointers
+    .quad Lop_mem_zero_wide     // 176: MEM_ZERO_WIDE
+    // 177-255: invalid
+    .fill 79, 8, 0             // will be Lop_invalid pointers
     // Actually we need the address of Lop_invalid, but .fill with a symbol
     // isn't possible. We handle this by checking tag < 156 in dispatch,
     // or just let the zero address fault (which is fine for invalid opcodes).

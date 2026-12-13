@@ -2208,14 +2208,20 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     fn gen_zero(&mut self, t: crate::TypeID, dst: Value, decls: &crate::DeclTable) {
-        let size = t.size(decls) as u32;
-        let zero = self.builder.ins().iconst(I8, 0);
-        // Store zero byte-by-byte for the size of the type
-        for offset in 0..size {
-            self.builder
-                .ins()
-                .store(MemFlags::new(), zero, dst, offset as i32);
-        }
+        // Small types get a few wide stores; large ones become a single
+        // `memset` call, so compile time doesn't scale with the type's size.
+        let size = t.size(decls) as u64;
+        let align = Self::type_align(&t, decls);
+        self.builder.emit_small_memset(
+            self.module.isa().frontend_config(),
+            dst,
+            0,
+            size,
+            align,
+            // Not `trusted()`: that sets `aligned` unconditionally, while
+            // `emit_small_memset` sets it only when `align` covers the store.
+            MemFlags::new().with_notrap(),
+        );
     }
 
     fn gen_eq(
