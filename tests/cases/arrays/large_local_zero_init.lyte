@@ -1,0 +1,15 @@
+// expected stdout:
+// compilation successful
+// assert(true)
+// assert(true)
+// assert(true)
+
+// Regression test for #83: zero-initializing a large local used to
+// emit one JIT store per byte and take minutes to compile.
+main {
+    var x: [f32; 200000]
+    x[0] = 1.0
+    assert(x[0] == 1.0)
+    assert(x[1] == 0.0)
+    assert(x[199999] == 0.0)
+}

@@ -318,6 +318,7 @@ pub(crate) mod tags {
     pub const F32X4_DIV: u8 = 173;
     pub const F32X4_NEG: u8 = 174; // AB: A=dst, B=src
     pub const I64_TO_I32: u8 = 175; // AB: A=dst, B=src (sign-extend low 32 bits)
+    pub const MEM_ZERO_WIDE: u8 = 176; // A+data: A=dst, next word=size
     pub const CALL_EXTERN: u8 = 160; // AD: A=args_start|arg_count, D=extern_index
 }
 
@@ -841,12 +842,13 @@ impl LinkedProgram {
                 }
             }
             Opcode::MemZero { dst, size } => {
-                assert!(
-                    size <= u16::MAX as u32,
-                    "MemZero size {} out of u16 range",
-                    size
-                );
-                PackedOp::ad(tags::MEM_ZERO, r(dst), size as u16 as i16)
+                if size <= u16::MAX as u32 {
+                    PackedOp::ad(tags::MEM_ZERO, r(dst), size as u16 as i16)
+                } else {
+                    ops.push(PackedOp::abc(tags::MEM_ZERO_WIDE, r(dst), 0, 0));
+                    ops.push(PackedOp::data(size));
+                    return;
+                }
             }
             Opcode::SaveRegs {
                 start_reg,
@@ -2249,6 +2251,14 @@ impl VM {
                     tags::MEM_ZERO => {
                         let ptr = r!(op.a());
                         let size = op.d_u16() as usize;
+                        self.check_ptr(ptr, size);
+                        std::ptr::write_bytes(ptr as *mut u8, 0, size);
+                    }
+
+                    tags::MEM_ZERO_WIDE => {
+                        let ptr = r!(op.a());
+                        let size = (*ops.add(ip)).0 as usize;
+                        ip += 1;
                         self.check_ptr(ptr, size);
                         std::ptr::write_bytes(ptr as *mut u8, 0, size);
                     }
