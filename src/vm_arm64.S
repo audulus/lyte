@@ -1415,6 +1415,9 @@ Lalloc_grow:
     mov     x1, x2
     ldr     x2, [x24, #CTX_FN_GROW_LOCALS]
     blr     x2
+    // helper_grow_locals signals overflow by setting CTX_TRAP_REASON.
+    ldr     x16, [x24, #CTX_TRAP_REASON]
+    cbnz    x16, Ltrapped
     ldr     x23, [x24, #CTX_LOCALS_PTR]
     // Re-read size and redo the zero
     sub     x21, x21, #1               // back up ip to re-execute
@@ -1943,6 +1946,34 @@ Lmzw_loop:
     next
 
 // =============================================================================
+// 177: LOCAL_ADDR_WIDE — regs[A] = &locals[locals_base + next_word*8]
+// =============================================================================
+Lop_local_addr_wide:
+    extract_a w0
+    ldr     w1, [x19, x21, lsl #2]     // slot from next word
+    add     x21, x21, #1
+    add     x2, x23, x22               // locals_ptr + locals_base
+    add     x2, x2, x1, lsl #3         // + slot * 8
+    str     x2, [x20, x0, lsl #3]
+    next
+
+// =============================================================================
+// 178: ALLOC_LOCALS_WIDE — zero locals[locals_base..locals_base+next_word]
+// =============================================================================
+Lop_alloc_locals_wide:
+    ldr     w1, [x19, x21, lsl #2]     // size from next word
+    add     x2, x22, x1                // needed = locals_base + size
+    ldr     x3, [x24, #CTX_LOCALS_CAP]
+    cmp     x2, x3
+    // ip still points at the data word, so Lalloc_grow's ip-1 re-executes
+    // this op.
+    b.hi    Lalloc_grow
+    add     x21, x21, #1               // skip data word
+    add     x4, x23, x22               // dest = locals_ptr + locals_base
+    cbz     w1, Ldispatch
+    b       Lalloc_zero16
+
+// =============================================================================
 // 149-150: SAVE_REGS_WIDE / RESTORE_REGS_WIDE
 // =============================================================================
 Lop_save_regs_wide:
@@ -2282,8 +2313,10 @@ Ljump_table:
     .quad Lop_f32x4_neg         // 174: F32X4_NEG
     .quad Lop_i64_to_i32        // 175: I64_TO_I32
     .quad Lop_mem_zero_wide     // 176: MEM_ZERO_WIDE
-    // 177-255: invalid
-    .fill 79, 8, 0             // will be Lop_invalid pointers
+    .quad Lop_local_addr_wide   // 177: LOCAL_ADDR_WIDE
+    .quad Lop_alloc_locals_wide // 178: ALLOC_LOCALS_WIDE
+    // 179-255: invalid
+    .fill 77, 8, 0             // will be Lop_invalid pointers
     // Actually we need the address of Lop_invalid, but .fill with a symbol
     // isn't possible. We handle this by checking tag < 156 in dispatch,
     // or just let the zero address fault (which is fine for invalid opcodes).
