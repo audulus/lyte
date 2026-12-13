@@ -1,0 +1,8 @@
+// args: --check
+// expected stdout:
+
+// Exactly at the 1 MB locals limit.
+main {
+    var x: [f32; 262144]
+    x[0] = 1.0
+}

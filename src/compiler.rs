@@ -108,6 +108,37 @@ pub fn check_type_sizes(decls: &DeclTable) -> Vec<(Loc, String)> {
             let loc = f.arena.locs.get(id).copied().unwrap_or(f.loc);
             check(*ty, loc, &mut errors);
         }
+
+        // Locals live on the native stack in the JIT backends, so a frame
+        // bigger than the thread's stack segfaults at runtime. Cap the total
+        // size of a function's `let`/`var` locals at the VM's locals limit
+        // so every backend reports the same compile-time error.
+        let mut total: usize = 0;
+        let mut first_over: Option<Loc> = None;
+        for (id, expr) in f.arena.exprs.iter().enumerate() {
+            if !matches!(expr, Expr::Let(..) | Expr::Var(..)) {
+                continue;
+            }
+            let Some(sz) = f.types.get(id).and_then(|ty| ty.checked_size(decls)) else {
+                continue;
+            };
+            total = total.saturating_add(sz.max(0) as usize);
+            if total > crate::vm::MAX_LOCALS_BYTES && first_over.is_none() {
+                first_over = Some(f.arena.locs.get(id).copied().unwrap_or(f.loc));
+            }
+        }
+        if let Some(loc) = first_over {
+            errors.push((
+                loc,
+                format!(
+                    "local variables of `{}` are too large ({} bytes, limit is {} bytes); use a global for large buffers",
+                    // Strip monomorphization/overload mangling (`copy$f32$4`).
+                    f.name.split('$').next().unwrap_or_default(),
+                    total,
+                    crate::vm::MAX_LOCALS_BYTES
+                ),
+            ));
+        }
     }
 
     errors
