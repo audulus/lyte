@@ -82,7 +82,15 @@ mkdir -p "$BUILD_DIR"
 
 # Helper: find the libffi.a built by libffi-sys for a given target.
 find_libffi() {
-    find "$CARGO_TARGET_DIR/$1/release/build" -path "*/libffi-sys-*/out/libffi-root/lib/libffi.a" 2>/dev/null | head -1
+    # Matches both Cargo build-dir layouts: build/libffi-sys-<hash>/out/...
+    # (older) and build/libffi-sys/<hash>/out/... (newer).
+    local lib
+    lib=$(find "$CARGO_TARGET_DIR/$1/release/build" -path "*/libffi-sys*/out/libffi-root/lib/libffi.a" 2>/dev/null | head -1)
+    if [ -z "$lib" ]; then
+        echo "error: libffi.a not found under $CARGO_TARGET_DIR/$1/release/build" >&2
+        exit 1
+    fi
+    echo "$lib"
 }
 
 # Merge static dependencies into each target library so the xcframework is self-contained.

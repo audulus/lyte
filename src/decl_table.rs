@@ -147,21 +147,25 @@ mod tests {
                 name: Name::new("a".into()),
                 typevars: vec![],
                 ty: mk_type(Type::Void),
+                loc: test_loc(),
             },
             Decl::Global {
                 name: Name::new("b".into()),
                 typevars: vec![],
                 ty: mk_type(Type::Void),
+                loc: test_loc(),
             },
             Decl::Global {
                 name: Name::new("b".into()),
                 typevars: vec![],
                 ty: mk_type(Type::Void),
+                loc: test_loc(),
             },
             Decl::Global {
                 name: Name::new("c".into()),
                 typevars: vec![],
                 ty: mk_type(Type::Void),
+                loc: test_loc(),
             },
         ];
 

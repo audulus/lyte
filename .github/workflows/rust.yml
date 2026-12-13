@@ -10,10 +10,7 @@ env:
 jobs:
   build:
 
-    # Pinned (not ubuntu-latest): apt.llvm.org publishes a repo per Ubuntu
-    # codename, and newer runner images can land before it has one, which
-    # breaks the LLVM/clang-19 install below.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04  # apt.llvm.org has no clang-19 for newer Ubuntu releases
 
     # Force the cc crate to pick clang-19 so build.rs / cli/build.rs detect
     # a clang-like compiler and compile src/stack_interp.c with preserve_none
@@ -142,10 +139,7 @@ jobs:
 
   build-llvm:
 
-    # Pinned (not ubuntu-latest): apt.llvm.org publishes a repo per Ubuntu
-    # codename, and newer runner images can land before it has one, which
-    # breaks the LLVM/clang-19 install below.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04  # apt.llvm.org has no clang-19 for newer Ubuntu releases
 
     env:
       LLVM_SYS_191_PREFIX: /usr/lib/llvm-19

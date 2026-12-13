@@ -221,6 +221,8 @@ pub enum Decl {
         name: Name,
         typevars: Vec<Name>,
         ty: TypeID,
+        /// Location of the declaration in source code.
+        loc: Loc,
     },
     Interface(Interface),
     Const {
@@ -285,7 +287,9 @@ impl Decl {
             Decl::Macro(func) => format_func_decl(func, true),
             Decl::Struct(st) => format_struct_decl(st),
             Decl::Enum { name, cases } => format_enum_decl(*name, cases),
-            Decl::Global { name, typevars, ty } => {
+            Decl::Global {
+                name, typevars, ty, ..
+            } => {
                 let tvs = format_typevars(typevars);
                 format!("var {}{}: {}", name, tvs, ty.pretty_print())
             }
@@ -578,6 +582,7 @@ mod tests {
             name: Name::str("counter"),
             typevars: vec![],
             ty: mk_type(Type::Int32),
+            loc: test_loc(),
         };
 
         let output = decl.pretty_print();
