@@ -274,8 +274,29 @@ impl TypeID {
     }
 
     /// Returns the size of a type in bytes.
+    ///
+    /// Panics if the size doesn't fit in an `i32`. The compiler rejects such
+    /// types with a "too large" error before code generation (see
+    /// `Compiler::check_type_sizes`), so this should never fire.
     pub fn size(self, decls: &DeclTable) -> i32 {
-        match &*self {
+        match self.size_impl(decls, true) {
+            Some(sz) => sz,
+            None => panic!(
+                "internal error: size of type {} overflows i32",
+                self.pretty_print()
+            ),
+        }
+    }
+
+    /// Returns the size of a type in bytes, or `None` if it doesn't fit in an
+    /// `i32`. Unlike `size`, this doesn't report internal errors for
+    /// unresolved types (they count as 0 bytes).
+    pub fn checked_size(self, decls: &DeclTable) -> Option<i32> {
+        self.size_impl(decls, false)
+    }
+
+    fn size_impl(self, decls: &DeclTable, report: bool) -> Option<i32> {
+        Some(match &*self {
             Type::Void => 0,
             Type::Bool => 1,
             Type::Int8 => 1,
@@ -285,17 +306,25 @@ impl TypeID {
             Type::Float32 => 4,
             Type::Float64 => 8,
             Type::Float32x4 => 16,
-            Type::Tuple(v) => v.iter().map(|t| t.size(decls)).sum(),
+            Type::Tuple(v) => {
+                let mut total: i32 = 0;
+                for t in v {
+                    total = total.checked_add(t.size_impl(decls, report)?)?;
+                }
+                total
+            }
             Type::Name(name, vars) => {
                 let decl = decls.find(*name);
                 if decl.len() != 1 {
                     // Unknown or ambiguous type — should have been caught by the checker.
-                    eprintln!(
-                        "internal error: no unique decl for type '{}' (found {})",
-                        name,
-                        decl.len()
-                    );
-                    return 0;
+                    if report {
+                        eprintln!(
+                            "internal error: no unique decl for type '{}' (found {})",
+                            name,
+                            decl.len()
+                        );
+                    }
+                    return Some(0);
                 }
                 match &decl[0] {
                     Decl::Struct(sdecl) => {
@@ -305,38 +334,53 @@ impl TypeID {
                             .zip(vars.iter())
                             .map(|(tv, ty)| (mk_type(Type::Var(*tv)), *ty))
                             .collect();
-                        sdecl
-                            .fields
-                            .iter()
-                            .map(|field| field.ty.subst(&inst).size(decls))
-                            .sum()
+                        let mut total: i32 = 0;
+                        for field in &sdecl.fields {
+                            total = total
+                                .checked_add(field.ty.subst(&inst).size_impl(decls, report)?)?;
+                        }
+                        total
                     }
                     Decl::Enum { .. } => 4, // i32 discriminant
                     _ => {
-                        eprintln!(
-                            "internal error: expected struct or enum for type '{}', got {:?}",
-                            name, decl[0]
-                        );
+                        if report {
+                            eprintln!(
+                                "internal error: expected struct or enum for type '{}', got {:?}",
+                                name, decl[0]
+                            );
+                        }
                         0
                     }
                 }
             }
-            Type::Array(ty, sz) => ty.size(decls) * sz.known(),
+            Type::Array(ty, sz) => match sz {
+                ArraySize::Known(n) => ty.size_impl(decls, report)?.checked_mul(*n)?,
+                ArraySize::Var(name) => {
+                    if report {
+                        panic!("size variable {} is not concrete", name);
+                    }
+                    0
+                }
+            },
             Type::Slice(_) => 12, // fat pointer: data_ptr (8) + len (4)
             Type::Reference(_) => 8,
             Type::Func(_, _) => 16,
             Type::Anon(i) => {
-                eprintln!(
-                    "internal error: asked for size of anonymous type variable {}",
-                    i
-                );
+                if report {
+                    eprintln!(
+                        "internal error: asked for size of anonymous type variable {}",
+                        i
+                    );
+                }
                 0
             }
             Type::Var(name) => {
-                eprintln!("internal error: asked for size of type variable {}", name);
+                if report {
+                    eprintln!("internal error: asked for size of type variable {}", name);
+                }
                 0
             }
-        }
+        })
     }
 
     /// Pretty-print a type in lyte syntax.

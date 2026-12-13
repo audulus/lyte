@@ -1,0 +1,13 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/array_too_large.lyte:8:1: type [f32; 600000000] is too large (exceeds 2147483647 bytes)
+//     var a: [f32; 600000000]
+//     ^
+
+// 600M f32s is 2.4 GB, which overflows the i32 type size (issue #81).
+var a: [f32; 600000000]
+
+main {
+    a[599999999] = 1.0
+    println("ok")
+}

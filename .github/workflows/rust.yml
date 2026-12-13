@@ -10,7 +10,7 @@ env:
 jobs:
   build:
 
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # apt.llvm.org has no clang-19 for newer Ubuntu releases
 
     # Force the cc crate to pick clang-19 so build.rs / cli/build.rs detect
     # a clang-like compiler and compile src/stack_interp.c with preserve_none
@@ -139,7 +139,7 @@ jobs:
 
   build-llvm:
 
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # apt.llvm.org has no clang-19 for newer Ubuntu releases
 
     env:
       LLVM_SYS_191_PREFIX: /usr/lib/llvm-19

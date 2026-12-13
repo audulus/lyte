@@ -103,6 +103,22 @@ mod tests {
     }
 
     #[test]
+    fn type_too_large_produces_diagnostic() {
+        let mut state = AnalysisState::new();
+        let uri = test_uri("/too_large.lyte");
+        state.update_document(
+            uri.clone(),
+            "var a: [f32; 600000000]\nmain { a[0] = 1.0 }".to_string(),
+        );
+        let diags = collect_diagnostics(&state);
+        let file_diags = diags.get(&uri).cloned().unwrap_or_default();
+        assert_eq!(file_diags.len(), 1, "expected one diagnostic: {:?}", file_diags);
+        assert!(file_diags[0].message.contains("is too large"));
+        assert_eq!(file_diags[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(file_diags[0].range.start.line, 0);
+    }
+
+    #[test]
     fn diagnostics_empty_after_document_removed() {
         let mut state = AnalysisState::new();
         let uri = test_uri("/bad2.lyte");

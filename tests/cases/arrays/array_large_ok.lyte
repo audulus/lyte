@@ -1,0 +1,9 @@
+// args: --check
+// expected stdout:
+
+// Just under the limit is accepted.
+var a: [i32; 500000000]
+
+main {
+    a[499999999] = 1
+}

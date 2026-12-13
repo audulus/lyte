@@ -295,8 +295,16 @@ pub unsafe extern "C" fn lyte_compiler_compile(ptr: *mut LyteCompiler) -> *mut L
             c.set_error(&c.compiler.last_errors.join("\n"));
             return ptr::null_mut();
         }
+        let errors_before = c.compiler.last_errors.len();
         if let Err(e) = c.compiler.specialize() {
-            c.set_error(&e);
+            // Prefer the located errors specialize() recorded (type too large,
+            // post-monomorph safety failures) over its one-line summary.
+            let detailed = &c.compiler.last_errors[errors_before..];
+            if detailed.is_empty() {
+                c.set_error(&e);
+            } else {
+                c.set_error(&detailed.join("\n"));
+            }
             return ptr::null_mut();
         }
 
@@ -763,4 +771,47 @@ pub unsafe extern "C" fn lyte_program_set_print_callback(
     }
     (*ptr).print_callback = callback;
     (*ptr).print_userdata = user_data;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Compile `source` through the C API and return the error message.
+    unsafe fn compile_error(source: &str) -> String {
+        let c = lyte_compiler_new(ptr::null(), 0);
+        let src = CString::new(source).unwrap();
+        let fname = CString::new("test.lyte").unwrap();
+        assert!(lyte_compiler_add_source(c, src.as_ptr(), fname.as_ptr()));
+        let prog = lyte_compiler_compile(c);
+        assert!(prog.is_null(), "expected compilation to fail");
+        let err = lyte_compiler_get_error(c);
+        assert!(!err.is_null());
+        let msg = CStr::from_ptr(err).to_str().unwrap().to_string();
+        lyte_compiler_free(c);
+        msg
+    }
+
+    #[test]
+    fn post_monomorph_type_too_large_error_has_location() {
+        // The oversized type only exists once N is instantiated, so it's
+        // reported by specialize() rather than check().
+        let msg = unsafe {
+            compile_error(
+                "fn grow<N>(x: [f32; N]) -> [[f32; N]; 1000000] {\n\
+                 \x20   var r: [[f32; N]; 1000000]\n\
+                 \x20   r\n\
+                 }\n\
+                 main {\n\
+                 \x20   var a: [f32; 1000]\n\
+                 \x20   let b = grow(a)\n\
+                 }\n",
+            )
+        };
+        assert!(
+            msg.contains("test.lyte:1:") && msg.contains("[[f32; 1000]; 1000000] is too large"),
+            "unexpected error: {}",
+            msg
+        );
+    }
 }

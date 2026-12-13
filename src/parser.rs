@@ -1234,6 +1234,7 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
             Decl::Enum { name, cases }
         }
         Token::Var => {
+            let loc = cx.lex.loc;
             cx.next();
 
             let name = expect_id(cx);
@@ -1247,7 +1248,12 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
 
             let ty = parse_type(&typevars, cx);
 
-            Decl::Global { name, typevars, ty }
+            Decl::Global {
+                name,
+                typevars,
+                ty,
+                loc,
+            }
         }
         Token::Assume => {
             let loc = cx.lex.loc;
