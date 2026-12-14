@@ -225,7 +225,10 @@ impl VMCodegen {
         {
             // Register allocation compacted the register numbering.
             // Update locals_size: slot area stays the same, register save area shrinks.
-            func.locals_size = func.local_slots as u32 * 8 + new_reg_count as u32 * 8;
+            func.locals_size = (func.local_slots as u32)
+                .checked_add(new_reg_count as u32)
+                .and_then(|slots| slots.checked_mul(8))
+                .expect("VM locals size exceeds u32");
             // Update debug register names with the new physical register numbers.
             for entry in &mut func.reg_names {
                 let idx = entry.0 as usize;
@@ -686,8 +689,14 @@ impl<'a> FunctionTranslator<'a> {
         // Now that translation is complete, place the save area after all variable
         // slots and patch SaveRegs/RestoreRegs with the actual count and offset.
         let reg_count = self.next_reg;
-        self.save_regs_offset = self.next_slot * 8;
-        self.locals_size = self.save_regs_offset + (reg_count as u32) * 8;
+        self.save_regs_offset = self
+            .next_slot
+            .checked_mul(8)
+            .expect("VM locals size exceeds u32");
+        self.locals_size = self
+            .save_regs_offset
+            .checked_add((reg_count as u32) * 8)
+            .expect("VM locals size exceeds u32");
 
         for op in &mut func.code {
             match op {
@@ -731,10 +740,18 @@ impl<'a> FunctionTranslator<'a> {
 
     /// Allocate a local slot for a variable.
     fn alloc_local(&mut self, size: u32) -> u32 {
+        // The compiler rejects frames over the locals limit
+        // (`check_frame_sizes` in compiler.rs) before codegen, so these can't
+        // overflow; check anyway so a missed case panics instead of wrapping
+        // into overlapping slots.
         let slot = self.next_slot;
-        let slots_needed = (size + 7) / 8; // Round up to 8-byte slots.
+        let slots_needed = size.div_ceil(8); // Round up to 8-byte slots.
+        self.locals_size = slots_needed
+            .checked_mul(8)
+            .and_then(|bytes| self.locals_size.checked_add(bytes))
+            .expect("VM locals size exceeds u32");
+        // locals_size is next_slot * 8, so the check above also bounds this.
         self.next_slot += slots_needed;
-        self.locals_size += slots_needed * 8;
         slot
     }
 

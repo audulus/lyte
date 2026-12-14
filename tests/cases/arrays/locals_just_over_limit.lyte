@@ -1,0 +1,13 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/locals_just_over_limit.lyte:10:5: stack frame of `main` is too large (1048580 bytes, limit is 1048576 bytes); use a global for large buffers
+//         var x: [f32; 262145]
+//         ^
+
+// One f32 past the 1 MB locals limit (locals_large_ok.lyte is exactly at
+// it): rejected with a located error, not an internal compiler error.
+main {
+    var x: [f32; 262145]
+    x[0] = 1.0
+    println("ok")
+}
