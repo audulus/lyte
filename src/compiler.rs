@@ -157,12 +157,17 @@ fn check_frame_sizes(f: &FuncDecl, decls: &DeclTable, errors: &mut Vec<(Loc, Str
 
     // Each root is the body of one native frame: the function, then any
     // lambdas found inside it.
+    // Processed in discovery order so errors come out in source order.
     let mut roots = vec![(body, false)];
-    while let Some((root, is_lambda)) = roots.pop() {
+    let mut next_root = 0;
+    while let Some(&(root, is_lambda)) = roots.get(next_root) {
+        next_root += 1;
         let mut total: usize = 0;
         let mut first_over: Option<Loc> = None;
         // Explicit worklist: deeply nested expressions must not overflow
-        // the compiler's own stack.
+        // the compiler's own stack. Children are pushed in reverse so they
+        // pop in source order, and the error points at the expression that
+        // takes the frame over the limit.
         let mut work = vec![root];
         while let Some(id) = work.pop() {
             let expr = &f.arena.exprs[id];
@@ -175,7 +180,7 @@ fn check_frame_sizes(f: &FuncDecl, decls: &DeclTable, errors: &mut Vec<(Loc, Str
             if total > crate::vm::MAX_LOCALS_BYTES && first_over.is_none() {
                 first_over = Some(f.arena.locs.get(id).copied().unwrap_or(f.loc));
             }
-            work.extend(expr.subexprs());
+            work.extend(expr.subexprs().into_iter().rev());
         }
         if let Some(loc) = first_over {
             let what = if is_lambda {
