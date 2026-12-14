@@ -322,6 +322,15 @@ pub(crate) mod tags {
     pub const LOCAL_ADDR_WIDE: u8 = 177; // A+data: A=dst, next word=slot
     pub const ALLOC_LOCALS_WIDE: u8 = 178; // data: next word=size
     pub const CALL_EXTERN: u8 = 160; // AD: A=args_start|arg_count, D=extern_index
+    // Two-word forms for operands that overflow the narrow encodings.
+    pub const JUMP_WIDE: u8 = 179; // data: next word=offset (i32)
+    pub const JUMP_IF_ZERO_WIDE: u8 = 180; // A+data: A=cond, next word=offset (i32)
+    pub const JUMP_IF_NOT_ZERO_WIDE: u8 = 181; // A+data: A=cond, next word=offset (i32)
+    pub const CALL_WIDE: u8 = 182; // AB+data: A=args_start, B=arg_count, next word=func_idx
+    pub const LOAD_F32_INLINE: u8 = 183; // A+data: A=dst, next word=f32 bits
+    pub const LOAD_IMM_WIDE32: u8 = 184; // A+data: A=dst, next word=wide_i64 index
+    pub const LOAD_F64_WIDE32: u8 = 185; // A+data: A=dst, next word=wide_f64 index
+    pub const LOAD_CONST_WIDE: u8 = 186; // A+data: A=dst, next word=const_pool index
 }
 
 /// Maximum number of C-level arguments for an extern function (including context).
@@ -467,59 +476,124 @@ impl LinkedProgram {
             func_offsets.push(ops.len());
             func_locals.push(func.locals_size);
 
-            // Build mapping from opcode index → packed index (for jump fixups)
-            // MemEq/MemNe/SliceEq/SliceNe emit 2 words, all others emit 1.
-            let mut opcode_to_packed: Vec<usize> = Vec::with_capacity(func.code.len());
-            for op in &func.code {
-                opcode_to_packed.push(ops.len());
-                Self::pack_opcode(op, &mut ops, &mut wide_i64, &mut wide_f64, &mut f32_pool);
-            }
-            // Sentinel for "one past the last instruction"
-            opcode_to_packed.push(ops.len());
+            // Jumps whose offset doesn't fit the 16-bit D field use a two-word
+            // wide form. Widening a jump lengthens the code it spans by one
+            // word, which could push other jumps out of range. So a jump stays
+            // narrow only if it fits even after every narrow jump it spans
+            // widens; then one repack with the chosen jumps wide always fits,
+            // and the loop runs at most twice.
+            let func_start = ops.len();
+            let pool_lens = (wide_i64.len(), wide_f64.len(), f32_pool.len());
+            let mut wide_jumps = vec![false; func.code.len()];
+            let mut repacked = false;
+            loop {
+                ops.truncate(func_start);
+                wide_i64.truncate(pool_lens.0);
+                wide_f64.truncate(pool_lens.1);
+                f32_pool.truncate(pool_lens.2);
 
-            // Fix up jump offsets if any instructions expanded (MemEq/MemNe/SliceEq/SliceNe → 2 words)
-            let _func_start = func_offsets[func_offsets.len() - 1];
-            for (opcode_idx, op) in func.code.iter().enumerate() {
-                let packed_idx = opcode_to_packed[opcode_idx];
-                match *op {
-                    Opcode::Jump { offset } => {
-                        let target_opcode = (opcode_idx as i32 + 1 + offset) as usize;
-                        let target_packed = opcode_to_packed[target_opcode];
-                        let new_offset = target_packed as i32 - packed_idx as i32 - 1;
-                        ops[packed_idx] = PackedOp::ad(tags::JUMP, 0, new_offset as i16);
-                    }
-                    Opcode::JumpIfZero { cond, offset } => {
-                        let target_opcode = (opcode_idx as i32 + 1 + offset) as usize;
-                        let target_packed = opcode_to_packed[target_opcode];
-                        let new_offset = target_packed as i32 - packed_idx as i32 - 1;
-                        ops[packed_idx] =
-                            PackedOp::ad(tags::JUMP_IF_ZERO, cond as u8, new_offset as i16);
-                    }
-                    Opcode::JumpIfNotZero { cond, offset } => {
-                        let target_opcode = (opcode_idx as i32 + 1 + offset) as usize;
-                        let target_packed = opcode_to_packed[target_opcode];
-                        let new_offset = target_packed as i32 - packed_idx as i32 - 1;
-                        ops[packed_idx] =
-                            PackedOp::ad(tags::JUMP_IF_NOT_ZERO, cond as u8, new_offset as i16);
-                    }
-                    Opcode::ILtJump { a, b, offset } => {
-                        let target_opcode = (opcode_idx as i32 + 1 + offset) as usize;
-                        let target_packed = opcode_to_packed[target_opcode];
-                        // Wide format: 2 packed words. ip advances past both, so offset
-                        // is relative to packed_idx + 2 (the word after the data word).
-                        let new_offset = target_packed as i32 - (packed_idx as i32 + 2);
-                        ops[packed_idx] = PackedOp::abc(tags::ILT_JUMP_WIDE, a as u8, b as u8, 0);
-                        ops[packed_idx + 1] = PackedOp::data(new_offset as u32);
-                    }
-                    Opcode::FLtJump { a, b, offset } => {
-                        let target_opcode = (opcode_idx as i32 + 1 + offset) as usize;
-                        let target_packed = opcode_to_packed[target_opcode];
-                        let new_offset = target_packed as i32 - (packed_idx as i32 + 2);
-                        ops[packed_idx] = PackedOp::abc(tags::FLT_JUMP_WIDE, a as u8, b as u8, 0);
-                        ops[packed_idx + 1] = PackedOp::data(new_offset as u32);
-                    }
-                    _ => {}
+                // Map opcode index → packed index (for jump fixups); some
+                // opcodes pack into two words.
+                let mut opcode_to_packed: Vec<usize> = Vec::with_capacity(func.code.len() + 1);
+                for (opcode_idx, op) in func.code.iter().enumerate() {
+                    opcode_to_packed.push(ops.len());
+                    Self::pack_opcode(
+                        op,
+                        wide_jumps[opcode_idx],
+                        &mut ops,
+                        &mut wide_i64,
+                        &mut wide_f64,
+                        &mut f32_pool,
+                    );
                 }
+                // Sentinel for "one past the last instruction"
+                opcode_to_packed.push(ops.len());
+
+                // narrow_before[i] = number of narrow 16-bit-offset jumps
+                // among opcodes 0..i.
+                let mut narrow_before = Vec::with_capacity(func.code.len() + 1);
+                narrow_before.push(0i32);
+                for (opcode_idx, op) in func.code.iter().enumerate() {
+                    let is_narrow_jump = !wide_jumps[opcode_idx]
+                        && matches!(
+                            op,
+                            Opcode::Jump { .. }
+                                | Opcode::JumpIfZero { .. }
+                                | Opcode::JumpIfNotZero { .. }
+                        );
+                    narrow_before.push(narrow_before[opcode_idx] + is_narrow_jump as i32);
+                }
+
+                let mut widened = false;
+                for (opcode_idx, op) in func.code.iter().enumerate() {
+                    let packed_idx = opcode_to_packed[opcode_idx];
+                    let (offset, narrow_tag, wide_tag, a) = match *op {
+                        Opcode::Jump { offset } => (offset, tags::JUMP, tags::JUMP_WIDE, 0),
+                        Opcode::JumpIfZero { cond, offset } => (
+                            offset,
+                            tags::JUMP_IF_ZERO,
+                            tags::JUMP_IF_ZERO_WIDE,
+                            cond as u8,
+                        ),
+                        Opcode::JumpIfNotZero { cond, offset } => (
+                            offset,
+                            tags::JUMP_IF_NOT_ZERO,
+                            tags::JUMP_IF_NOT_ZERO_WIDE,
+                            cond as u8,
+                        ),
+                        Opcode::ILtJump { a, b, offset } => {
+                            let target_opcode = (opcode_idx as i32 + 1 + offset) as usize;
+                            let target_packed = opcode_to_packed[target_opcode];
+                            // Wide format: 2 packed words. ip advances past both, so offset
+                            // is relative to packed_idx + 2 (the word after the data word).
+                            let new_offset = target_packed as i32 - (packed_idx as i32 + 2);
+                            ops[packed_idx] =
+                                PackedOp::abc(tags::ILT_JUMP_WIDE, a as u8, b as u8, 0);
+                            ops[packed_idx + 1] = PackedOp::data(new_offset as u32);
+                            continue;
+                        }
+                        Opcode::FLtJump { a, b, offset } => {
+                            let target_opcode = (opcode_idx as i32 + 1 + offset) as usize;
+                            let target_packed = opcode_to_packed[target_opcode];
+                            let new_offset = target_packed as i32 - (packed_idx as i32 + 2);
+                            ops[packed_idx] =
+                                PackedOp::abc(tags::FLT_JUMP_WIDE, a as u8, b as u8, 0);
+                            ops[packed_idx + 1] = PackedOp::data(new_offset as u32);
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    let target_opcode = (opcode_idx as i32 + 1 + offset) as usize;
+                    let target_packed = opcode_to_packed[target_opcode] as i32;
+                    if wide_jumps[opcode_idx] {
+                        let new_offset = target_packed - (packed_idx as i32 + 2);
+                        ops[packed_idx] = PackedOp::abc(wide_tag, a, 0, 0);
+                        ops[packed_idx + 1] = PackedOp::data(new_offset as u32);
+                    } else {
+                        let new_offset = target_packed - (packed_idx as i32 + 1);
+                        // Narrow jumps between this jump and its target (the
+                        // jump itself included, harmlessly) bound how much the
+                        // offset can still grow.
+                        let (lo, hi) = if target_opcode > opcode_idx {
+                            (opcode_idx, target_opcode)
+                        } else {
+                            (target_opcode, opcode_idx + 1)
+                        };
+                        let growth = narrow_before[hi] - narrow_before[lo];
+                        let worst = new_offset + new_offset.signum() * growth;
+                        if (i16::MIN as i32..=i16::MAX as i32).contains(&worst) {
+                            ops[packed_idx] = PackedOp::ad(narrow_tag, a, new_offset as i16);
+                        } else {
+                            wide_jumps[opcode_idx] = true;
+                            widened = true;
+                        }
+                    }
+                }
+                if !widened {
+                    break;
+                }
+                debug_assert!(!repacked, "jump widening needed a third pack");
+                repacked = true;
             }
 
             // Insert implicit return if needed
@@ -541,6 +615,7 @@ impl LinkedProgram {
 
     fn pack_opcode(
         op: &Opcode,
+        wide_jump: bool,
         ops: &mut Vec<PackedOp>,
         wide_i64: &mut Vec<i64>,
         wide_f64: &mut Vec<f64>,
@@ -556,22 +631,50 @@ impl LinkedProgram {
                 if value >= i16::MIN as i64 && value <= i16::MAX as i64 {
                     PackedOp::ad(tags::LOAD_IMM, r(dst), value as i16)
                 } else {
+                    // Pool indices past u16 (the D field) go in a data word.
                     let idx = wide_i64.len();
                     wide_i64.push(value);
-                    PackedOp::ad(tags::LOAD_IMM_WIDE, r(dst), idx as i16)
+                    if idx <= u16::MAX as usize {
+                        PackedOp::ad(tags::LOAD_IMM_WIDE, r(dst), idx as u16 as i16)
+                    } else {
+                        ops.push(PackedOp::abc(tags::LOAD_IMM_WIDE32, r(dst), 0, 0));
+                        ops.push(PackedOp::data(idx as u32));
+                        return;
+                    }
                 }
             }
             Opcode::LoadF32 { dst, value } => {
                 let idx = f32_pool.len();
-                f32_pool.push(value);
-                PackedOp::ad(tags::LOAD_F32, r(dst), idx as i16)
+                if idx <= u16::MAX as usize {
+                    f32_pool.push(value);
+                    PackedOp::ad(tags::LOAD_F32, r(dst), idx as u16 as i16)
+                } else {
+                    // Pool is full: put the bits inline in a data word.
+                    ops.push(PackedOp::abc(tags::LOAD_F32_INLINE, r(dst), 0, 0));
+                    ops.push(PackedOp::data(value.to_bits()));
+                    return;
+                }
             }
             Opcode::LoadF64 { dst, value } => {
                 let idx = wide_f64.len();
                 wide_f64.push(value);
-                PackedOp::ad(tags::LOAD_F64_WIDE, r(dst), idx as i16)
+                if idx <= u16::MAX as usize {
+                    PackedOp::ad(tags::LOAD_F64_WIDE, r(dst), idx as u16 as i16)
+                } else {
+                    ops.push(PackedOp::abc(tags::LOAD_F64_WIDE32, r(dst), 0, 0));
+                    ops.push(PackedOp::data(idx as u32));
+                    return;
+                }
             }
-            Opcode::LoadConst { dst, idx } => PackedOp::ad(tags::LOAD_CONST, r(dst), idx as i16),
+            Opcode::LoadConst { dst, idx } => {
+                if idx <= u16::MAX as u32 {
+                    PackedOp::ad(tags::LOAD_CONST, r(dst), idx as u16 as i16)
+                } else {
+                    ops.push(PackedOp::abc(tags::LOAD_CONST_WIDE, r(dst), 0, 0));
+                    ops.push(PackedOp::data(idx));
+                    return;
+                }
+            }
             // Integer arithmetic — ABC
             Opcode::IAdd { dst, a, b } => PackedOp::abc(tags::IADD, r(dst), r(a), r(b)),
             Opcode::ISub { dst, a, b } => PackedOp::abc(tags::ISUB, r(dst), r(a), r(b)),
@@ -781,13 +884,14 @@ impl LinkedProgram {
                     return;
                 }
             }
-            // Control flow — jump offsets are placeholders, fixed up after packing
-            Opcode::Jump { offset } => PackedOp::ad(tags::JUMP, 0, offset as i16),
-            Opcode::JumpIfZero { cond, offset } => {
-                PackedOp::ad(tags::JUMP_IF_ZERO, r(cond), offset as i16)
-            }
-            Opcode::JumpIfNotZero { cond, offset } => {
-                PackedOp::ad(tags::JUMP_IF_NOT_ZERO, r(cond), offset as i16)
+            // Control flow — jump offsets are placeholders, fixed up after
+            // packing. `wide_jump` reserves the two-word form.
+            Opcode::Jump { .. } | Opcode::JumpIfZero { .. } | Opcode::JumpIfNotZero { .. } => {
+                ops.push(PackedOp::abc(tags::NOP, 0, 0, 0));
+                if wide_jump {
+                    ops.push(PackedOp::data(0));
+                }
+                return;
             }
             Opcode::ILtJump { a, b, offset } => {
                 // Always emit wide (2-word) format; fixup will set the correct offset.
@@ -813,8 +917,13 @@ impl LinkedProgram {
                 args_start,
                 arg_count,
             } => {
-                assert!(func <= 255, "Call func index {} out of u8 range", func);
-                PackedOp::abc(tags::CALL, r(args_start), arg_count, func as u8)
+                if func <= u8::MAX as u32 {
+                    PackedOp::abc(tags::CALL, r(args_start), arg_count, func as u8)
+                } else {
+                    ops.push(PackedOp::abc(tags::CALL_WIDE, r(args_start), arg_count, 0));
+                    ops.push(PackedOp::data(func));
+                    return;
+                }
             }
             Opcode::CallIndirect {
                 func_reg,
@@ -1398,6 +1507,34 @@ impl VM {
                     *regs.add($idx as usize)
                 };
             }
+            // Wide jump: read the i32 offset from the data word at ip, which
+            // the jump skips whether or not it is taken.
+            macro_rules! wide_offset {
+                () => {{
+                    let off = (*ops.add(ip)).0 as i32;
+                    ip += 1;
+                    off
+                }};
+            }
+            // Take a jump: ip += off, polling for cancellation on back edges.
+            macro_rules! jump_by {
+                ($off:expr) => {{
+                    let off: i32 = $off;
+                    ip = (ip as i32 + off) as usize;
+                    if off < 0 {
+                        cancel_counter -= 1;
+                        if cancel_counter <= 0 {
+                            cancel_counter = crate::cancel::CANCEL_CHECK_INTERVAL;
+                            if let Some(cb) = self.cancel_callback {
+                                if cb(self.cancel_userdata) {
+                                    self.cancelled = true;
+                                    return 0;
+                                }
+                            }
+                        }
+                    }
+                }};
+            }
             macro_rules! r_set {
                 ($idx:expr, $val:expr) => {
                     *regs.add($idx as usize) = $val
@@ -1465,6 +1602,28 @@ impl VM {
 
                     tags::LOAD_CONST => {
                         r_set!(op.a(), program.constants[op.d_u16() as usize]);
+                    }
+
+                    // Two-word loads: the next word is a u32 index or f32 bits.
+                    tags::LOAD_IMM_WIDE32 => {
+                        let idx = (*ops.add(ip)).0 as usize;
+                        ip += 1;
+                        set_i64!(op.a(), linked.wide_i64[idx]);
+                    }
+                    tags::LOAD_F32_INLINE => {
+                        let bits = (*ops.add(ip)).0;
+                        ip += 1;
+                        r_set!(op.a(), bits as u64);
+                    }
+                    tags::LOAD_F64_WIDE32 => {
+                        let idx = (*ops.add(ip)).0 as usize;
+                        ip += 1;
+                        set_f64!(op.a(), linked.wide_f64[idx]);
+                    }
+                    tags::LOAD_CONST_WIDE => {
+                        let idx = (*ops.add(ip)).0 as usize;
+                        ip += 1;
+                        r_set!(op.a(), program.constants[idx]);
                     }
 
                     // Integer arithmetic — ABC
@@ -1867,58 +2026,30 @@ impl VM {
                     }
 
                     // Control flow — AD format (i16 offset)
-                    tags::JUMP => {
-                        let off = op.d();
-                        ip = (ip as i32 + off as i32) as usize;
-                        if off < 0 {
-                            cancel_counter -= 1;
-                            if cancel_counter <= 0 {
-                                cancel_counter = crate::cancel::CANCEL_CHECK_INTERVAL;
-                                if let Some(cb) = self.cancel_callback {
-                                    if cb(self.cancel_userdata) {
-                                        self.cancelled = true;
-                                        return 0;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
+                    tags::JUMP => jump_by!(op.d() as i32),
                     tags::JUMP_IF_ZERO => {
                         if r!(op.a()) == 0 {
-                            let off = op.d();
-                            ip = (ip as i32 + off as i32) as usize;
-                            if off < 0 {
-                                cancel_counter -= 1;
-                                if cancel_counter <= 0 {
-                                    cancel_counter = crate::cancel::CANCEL_CHECK_INTERVAL;
-                                    if let Some(cb) = self.cancel_callback {
-                                        if cb(self.cancel_userdata) {
-                                            self.cancelled = true;
-                                            return 0;
-                                        }
-                                    }
-                                }
-                            }
+                            jump_by!(op.d() as i32);
+                        }
+                    }
+                    tags::JUMP_IF_NOT_ZERO => {
+                        if r!(op.a()) != 0 {
+                            jump_by!(op.d() as i32);
                         }
                     }
 
-                    tags::JUMP_IF_NOT_ZERO => {
+                    // Wide jumps — next word is an i32 offset
+                    tags::JUMP_WIDE => jump_by!(wide_offset!()),
+                    tags::JUMP_IF_ZERO_WIDE => {
+                        let off = wide_offset!();
+                        if r!(op.a()) == 0 {
+                            jump_by!(off);
+                        }
+                    }
+                    tags::JUMP_IF_NOT_ZERO_WIDE => {
+                        let off = wide_offset!();
                         if r!(op.a()) != 0 {
-                            let off = op.d();
-                            ip = (ip as i32 + off as i32) as usize;
-                            if off < 0 {
-                                cancel_counter -= 1;
-                                if cancel_counter <= 0 {
-                                    cancel_counter = crate::cancel::CANCEL_CHECK_INTERVAL;
-                                    if let Some(cb) = self.cancel_callback {
-                                        if cb(self.cancel_userdata) {
-                                            self.cancelled = true;
-                                            return 0;
-                                        }
-                                    }
-                                }
-                            }
+                            jump_by!(off);
                         }
                     }
 
@@ -2035,8 +2166,15 @@ impl VM {
                     }
 
                     // Call — ABC: A=args_start, B=arg_count, C=func_idx
-                    tags::CALL => {
-                        let func = op.c() as u32;
+                    tags::CALL | tags::CALL_WIDE => {
+                        let func = if op.tag() == tags::CALL {
+                            op.c() as u32
+                        } else {
+                            // Skip the data word before saving the return ip.
+                            let func = (*ops.add(ip)).0;
+                            ip += 1;
+                            func
+                        };
                         let args_start = op.a() as usize;
                         let arg_count = op.b() as usize;
 
@@ -3220,6 +3358,135 @@ mod tests {
         assert_eq!(vm.trap, None);
         assert_eq!(vm.run_asm(&wide_frame_program(None)), 0);
         assert_eq!(vm.trap, None);
+    }
+
+    /// Runs `program` on the Rust interpreter and, on aarch64, the asm
+    /// interpreter, checking both return `expected` without trapping.
+    fn assert_runs_to(program: &VMProgram, expected: i64) {
+        let mut vm = VM::new();
+        assert_eq!(vm.run(program), expected);
+        assert_eq!(vm.trap, None);
+        #[cfg(target_arch = "aarch64")]
+        {
+            let mut vm = VM::new();
+            assert_eq!(vm.run_asm(program), expected);
+            assert_eq!(vm.trap, None);
+        }
+    }
+
+    /// Number of Nops padding a jump past the 16-bit packed offset range.
+    const FAR: usize = 40_000;
+
+    #[test]
+    fn test_wide_jumps() {
+        // r0 counts iterations of a loop whose body is too long for 16-bit
+        // jump offsets, so the loop test and back edge both use wide jumps.
+        // A JumpIfNotZero then skips another long stretch.
+        let mut f = VMFunction::new("main");
+        f.emit(Opcode::LoadImm { dst: 0, value: 0 }); // 0
+        f.emit(Opcode::LoadImm { dst: 1, value: 3 }); // 1
+        let loop_test = f.code.len(); // 2
+        f.emit(Opcode::JumpIfZero { cond: 1, offset: 0 });
+        f.emit(Opcode::IAddImm { dst: 0, src: 0, imm: 1 });
+        for _ in 0..FAR {
+            f.emit(Opcode::Nop);
+        }
+        f.emit(Opcode::IAddImm { dst: 1, src: 1, imm: -1 });
+        let back = f.code.len();
+        f.emit(Opcode::Jump {
+            offset: loop_test as i32 - (back as i32 + 1),
+        });
+        let loop_end = f.code.len();
+        f.code[loop_test] = Opcode::JumpIfZero {
+            cond: 1,
+            offset: loop_end as i32 - (loop_test as i32 + 1),
+        };
+        f.emit(Opcode::LoadImm { dst: 2, value: 1 });
+        let skip = f.code.len();
+        f.emit(Opcode::JumpIfNotZero { cond: 2, offset: 0 });
+        for _ in 0..FAR {
+            f.emit(Opcode::Nop);
+        }
+        f.emit(Opcode::LoadImm { dst: 0, value: 99 });
+        let skip_end = f.code.len();
+        f.code[skip] = Opcode::JumpIfNotZero {
+            cond: 2,
+            offset: skip_end as i32 - (skip as i32 + 1),
+        };
+        f.emit(Opcode::Return);
+        let mut program = VMProgram::new();
+        program.entry = program.add_function(f);
+        let linked = LinkedProgram::from_program(&program);
+        assert!(linked.ops.iter().any(|op| op.tag() == tags::JUMP_WIDE));
+        assert!(linked.ops.iter().any(|op| op.tag() == tags::JUMP_IF_ZERO_WIDE));
+        assert!(linked.ops.iter().any(|op| op.tag() == tags::JUMP_IF_NOT_ZERO_WIDE));
+        assert_runs_to(&program, 3);
+    }
+
+    #[test]
+    fn test_call_function_index_past_u8() {
+        // 300 functions that each add 1; main calls the last (index 299)
+        // and the first.
+        let mut program = VMProgram::new();
+        for i in 0..300 {
+            let mut f = VMFunction::new(&format!("inc{}", i));
+            f.param_count = 1;
+            f.emit(Opcode::IAddImm { dst: 0, src: 0, imm: 1 });
+            f.emit(Opcode::Return);
+            program.add_function(f);
+        }
+        let mut main = VMFunction::new("main");
+        main.emit(Opcode::LoadImm { dst: 0, value: 40 });
+        for func in [299, 0] {
+            main.emit(Opcode::Call {
+                func,
+                args_start: 0,
+                arg_count: 1,
+            });
+        }
+        main.emit(Opcode::Return);
+        program.entry = program.add_function(main);
+        assert_runs_to(&program, 42);
+    }
+
+    /// Program that loads `count` values with `load(i)` into r0 and returns
+    /// the last, so pool indices pass u16::MAX.
+    fn pool_program(count: usize, load: impl Fn(usize) -> Opcode) -> VMProgram {
+        let mut f = VMFunction::new("main");
+        for i in 0..count {
+            f.emit(load(i));
+        }
+        f.emit(Opcode::Return);
+        let mut program = VMProgram::new();
+        program.entry = program.add_function(f);
+        program
+    }
+
+    #[test]
+    fn test_pool_indices_past_u16() {
+        const N: usize = 70_000;
+        let last = (N - 1) as i64;
+        let p = pool_program(N, |i| Opcode::LoadF32 {
+            dst: 0,
+            value: i as f32,
+        });
+        assert_runs_to(&p, (last as f32).to_bits() as i64);
+        let p = pool_program(N, |i| Opcode::LoadImm {
+            dst: 0,
+            value: (1 << 40) + i as i64,
+        });
+        assert_runs_to(&p, (1 << 40) + last);
+        let p = pool_program(N, |i| Opcode::LoadF64 {
+            dst: 0,
+            value: i as f64 + 0.5,
+        });
+        assert_runs_to(&p, (last as f64 + 0.5).to_bits() as i64);
+        let mut p = pool_program(N, |i| Opcode::LoadConst {
+            dst: 0,
+            idx: i as u32,
+        });
+        p.constants = (0..N as u64).map(|i| i * 3).collect();
+        assert_runs_to(&p, last * 3);
     }
 
     #[test]

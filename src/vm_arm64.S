@@ -1224,6 +1224,7 @@ Lop_call:
     extract_a w0                        // args_start
     extract_b w1                        // arg_count
     extract_c w2                        // func_idx
+Lcall_body:                             // w0=args_start, w1=arg_count, x2=func_idx
 
     // Push call frame (bounds-check first)
     ldr     x3, [x24, #CTX_CALL_STACK]
@@ -2125,13 +2126,93 @@ Lop_get_closure_ptr:
     next
 
 // =============================================================================
+// 179-181: Wide jumps — next word is an i32 offset from the word after it
+// =============================================================================
+Lop_jump_wide:
+    ldrsw   x0, [x19, x21, lsl #2]
+    add     x21, x21, #1               // skip data word
+    add     x21, x21, x0
+    tbnz    x0, #63, Lcheck_cancel
+    next
+
+Lop_jump_if_zero_wide:
+    extract_a w0
+    ldrsw   x2, [x19, x21, lsl #2]
+    add     x21, x21, #1               // skip data word (taken or not)
+    ldr     x1, [x20, x0, lsl #3]
+    cbnz    x1, Ldispatch
+    add     x21, x21, x2
+    tbnz    x2, #63, Lcheck_cancel
+    next
+
+Lop_jump_if_not_zero_wide:
+    extract_a w0
+    ldrsw   x2, [x19, x21, lsl #2]
+    add     x21, x21, #1               // skip data word (taken or not)
+    ldr     x1, [x20, x0, lsl #3]
+    cbz     x1, Ldispatch
+    add     x21, x21, x2
+    tbnz    x2, #63, Lcheck_cancel
+    next
+
+// =============================================================================
+// 182: CALL_WIDE — A=args_start, B=arg_count, next word=func_idx (u32)
+// =============================================================================
+Lop_call_wide:
+    extract_a w0
+    extract_b w1
+    ldr     w2, [x19, x21, lsl #2]     // func_idx (zero-extended into x2)
+    add     x21, x21, #1               // skip data word before saving return ip
+    b       Lcall_body
+
+// =============================================================================
+// 183: LOAD_F32_INLINE — regs[A] = f32 bits from next word
+// =============================================================================
+Lop_load_f32_inline:
+    extract_a w0
+    ldr     w1, [x19, x21, lsl #2]     // zero-extended, like LOAD_F32
+    add     x21, x21, #1
+    str     x1, [x20, x0, lsl #3]
+    next
+
+// =============================================================================
+// 184-186: Pool loads with a u32 index in the next word
+// =============================================================================
+Lop_load_imm_wide32:
+    extract_a w0
+    ldr     w1, [x19, x21, lsl #2]
+    add     x21, x21, #1
+    ldr     x2, [x24, #CTX_WIDE_I64]
+    ldr     x3, [x2, x1, lsl #3]
+    str     x3, [x20, x0, lsl #3]
+    next
+
+Lop_load_f64_wide32:
+    extract_a w0
+    ldr     w1, [x19, x21, lsl #2]
+    add     x21, x21, #1
+    ldr     x2, [x24, #CTX_WIDE_F64]
+    ldr     x3, [x2, x1, lsl #3]
+    str     x3, [x20, x0, lsl #3]
+    next
+
+Lop_load_const_wide:
+    extract_a w0
+    ldr     w1, [x19, x21, lsl #2]
+    add     x21, x21, #1
+    ldr     x2, [x24, #CTX_CONSTANTS]
+    ldr     x3, [x2, x1, lsl #3]
+    str     x3, [x20, x0, lsl #3]
+    next
+
+// =============================================================================
 // Invalid opcode handler
 // =============================================================================
 Lop_invalid:
     brk     #2                          // trap: unknown opcode
 
 // =============================================================================
-// Jump table — 256 entries (tags 0-155 are valid, rest point to invalid)
+// Jump table — 256 entries (tags 0-186 are valid, rest are zero)
 // =============================================================================
 .section __DATA,__const
 .p2align 3
@@ -2315,8 +2396,16 @@ Ljump_table:
     .quad Lop_mem_zero_wide     // 176: MEM_ZERO_WIDE
     .quad Lop_local_addr_wide   // 177: LOCAL_ADDR_WIDE
     .quad Lop_alloc_locals_wide // 178: ALLOC_LOCALS_WIDE
-    // 179-255: invalid
-    .fill 77, 8, 0             // will be Lop_invalid pointers
+    .quad Lop_jump_wide         // 179: JUMP_WIDE
+    .quad Lop_jump_if_zero_wide // 180: JUMP_IF_ZERO_WIDE
+    .quad Lop_jump_if_not_zero_wide // 181: JUMP_IF_NOT_ZERO_WIDE
+    .quad Lop_call_wide         // 182: CALL_WIDE
+    .quad Lop_load_f32_inline   // 183: LOAD_F32_INLINE
+    .quad Lop_load_imm_wide32   // 184: LOAD_IMM_WIDE32
+    .quad Lop_load_f64_wide32   // 185: LOAD_F64_WIDE32
+    .quad Lop_load_const_wide   // 186: LOAD_CONST_WIDE
+    // 187-255: invalid
+    .fill 69, 8, 0             // will be Lop_invalid pointers
     // Actually we need the address of Lop_invalid, but .fill with a symbol
-    // isn't possible. We handle this by checking tag < 156 in dispatch,
+    // isn't possible. We handle this by checking tag < 187 in dispatch,
     // or just let the zero address fault (which is fine for invalid opcodes).
