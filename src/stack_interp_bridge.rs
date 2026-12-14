@@ -55,6 +55,12 @@ struct Ctx {
     trap_reason: u32,
 }
 
+/// Frame stack size in u64 units (4 MB): room for a frame at the 1 MB
+/// declared-locals cap plus its callees. At least as big as the register
+/// VM's runtime locals stack.
+const FRAME_STACK_CAP: usize = 512 * 1024;
+const _: () = assert!(FRAME_STACK_CAP * 8 >= crate::vm::LOCALS_STACK_BYTES);
+
 extern "C" {
     fn stack_interp_run(ctx: *mut Ctx, entry_func: u32) -> i64;
 
@@ -1051,10 +1057,7 @@ impl StackBackend {
             })
             .collect();
         let mut operand_stack: Vec<u64> = vec![0u64; 64 * 1024];
-        // 4 MB of locals (in u64 units): room for a frame at the 1 MB
-        // declared-locals cap plus its callees, matching the register VM.
-        let frame_stack_cap: usize = 512 * 1024;
-        const _: () = assert!(512 * 1024 * 8 >= crate::vm::LOCALS_STACK_BYTES);
+        let frame_stack_cap: usize = FRAME_STACK_CAP;
         let mut frame_stack: Vec<u64> = vec![0u64; frame_stack_cap];
         let float_stack_cap: usize = 64 * 1024;
         let mut float_stack: Vec<f32> = vec![0.0f32; float_stack_cap];

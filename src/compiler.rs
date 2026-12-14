@@ -1252,7 +1252,11 @@ impl Compiler {
             return Err(self.no_entry_point_error());
         }
         let mut vm = crate::stack_vm::StackVM::new();
-        Ok(vm.run(&program))
+        let result = vm.run(&program);
+        match vm.error {
+            Some(err) => Err(err.to_string()),
+            None => Ok(result),
+        }
     }
 
     /// Run the code using the VM interpreter.
