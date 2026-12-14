@@ -150,8 +150,27 @@ fn frame_slot_bytes(
 /// stack segfaults at runtime; capping it at compile time gives every
 /// backend the same error.
 fn check_frame_sizes(f: &FuncDecl, decls: &DeclTable, errors: &mut Vec<(Loc, String)>) {
-    let Some(body) = f.body else { return };
+    // Without elision every aggregate `let` counts, an upper bound on the
+    // real frame. Most functions pass on that alone, so the copy-elision
+    // analysis (quadratic in block length, and recursive) only runs for
+    // frames that might be too large.
+    let no_elision = std::collections::HashSet::new();
+    if frame_size_errors(f, decls, &no_elision).is_empty() {
+        return;
+    }
     let elidable_lets = crate::copy_elision::elidable_let_copies(f);
+    errors.extend(frame_size_errors(f, decls, &elidable_lets));
+}
+
+/// The frame-size errors for `f` and its lambdas, treating the `let`s in
+/// `elidable_lets` as taking no stack space.
+fn frame_size_errors(
+    f: &FuncDecl,
+    decls: &DeclTable,
+    elidable_lets: &std::collections::HashSet<ExprID>,
+) -> Vec<(Loc, String)> {
+    let mut errors = vec![];
+    let Some(body) = f.body else { return errors };
     // Strip monomorphization/overload mangling (`copy$f32$4`).
     let fn_name = f.name.split('$').next().unwrap_or_default();
 
@@ -176,7 +195,7 @@ fn check_frame_sizes(f: &FuncDecl, decls: &DeclTable, errors: &mut Vec<(Loc, Str
                 roots.push((*body, true));
                 continue;
             }
-            total = total.saturating_add(frame_slot_bytes(f, id, &elidable_lets, decls));
+            total = total.saturating_add(frame_slot_bytes(f, id, elidable_lets, decls));
             if total > crate::vm::MAX_LOCALS_BYTES && first_over.is_none() {
                 first_over = Some(f.arena.locs.get(id).copied().unwrap_or(f.loc));
             }
@@ -199,6 +218,7 @@ fn check_frame_sizes(f: &FuncDecl, decls: &DeclTable, errors: &mut Vec<(Loc, Str
             ));
         }
     }
+    errors
 }
 
 impl CompiledProgram {
