@@ -1,0 +1,27 @@
+// Three nested calls, each with a frame just under the 1 MB locals cap.
+// The VM and asm backends' locals stack used to be 2 MB, so they trapped
+// with "stack overflow" while the JIT and stack backends ran it.
+//
+// expected stdout:
+// compilation successful
+// ok
+
+h() -> f32 {
+    var z: [f32; 260000]
+    z[2] = 2.0
+    z[2]
+}
+
+g() -> f32 {
+    var y: [f32; 260000]
+    y[3] = h()
+    y[3]
+}
+
+main {
+    var x: [f32; 260000]
+    x[1] = g()
+    if x[1] == 2.0 {
+        println("ok")
+    }
+}

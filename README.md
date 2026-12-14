@@ -417,7 +417,7 @@ processEP.call(globals: globals)  // run on audio thread
 
 Entry point handles are resolved once at compile time and called with zero overhead — no string lookups on the hot path.
 
-On the JIT backends, Lyte locals live on the calling thread's stack. The compiler allows stack frames up to 1 MB, so call entry points from a thread whose stack is larger than that, with headroom for nested calls. The 512 KB default for secondary pthreads on macOS is too small.
+On the JIT backends, Lyte locals live on the calling thread's stack. The compiler allows stack frames up to 1 MB, and all backends allow nested calls to use about 4 MB of frames in total before trapping. So call JIT entry points from a thread with a stack of at least 8 MB, which leaves margin for the host's own frames. A smaller stack can crash the process instead of trapping. The 512 KB default for secondary pthreads on macOS is far too small. The VM backends keep locals in their own preallocated 4 MB buffer and don't depend on the thread stack size.
 
 ## Releasing
 

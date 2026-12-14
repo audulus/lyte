@@ -337,12 +337,16 @@ pub const MAX_LOCALS_BYTES: usize = 1024 * 1024;
 
 /// Size of the interpreters' locals stack. A call that would push the
 /// stack past this traps with "stack overflow", which catches runaway
-/// recursion. It is bigger than `MAX_LOCALS_BYTES` so a function at the
-/// locals cap still has room for its temporaries, saved registers and
-/// callees. Both the Rust and asm interpreters preallocate it (zeroed
-/// pages, so untouched memory isn't committed) and never reallocate it:
-/// registers hold raw pointers into it.
-pub const LOCALS_STACK_BYTES: usize = 2 * MAX_LOCALS_BYTES;
+/// recursion. It is 4 MB, the same depth the other backends allow: the
+/// stack backend's frame stack is 4 MB, and the JIT's call-depth budget
+/// (`crate::cancel::call_depth_cost`) bounds frames to about 4 MB. So a
+/// chain of three frames at the locals cap, plus their temporaries and
+/// saved registers, fits on every backend, provided the JIT backends are
+/// called from a thread whose native stack is bigger than 4 MB (see the
+/// README): they don't check the real thread stack size. Both the Rust and asm
+/// interpreters preallocate it (zeroed pages, so untouched memory isn't
+/// committed) and never reallocate it: registers hold raw pointers into it.
+pub const LOCALS_STACK_BYTES: usize = 4 * MAX_LOCALS_BYTES;
 
 /// Call an extern function pointer using libffi's low-level API (no heap allocation).
 ///
