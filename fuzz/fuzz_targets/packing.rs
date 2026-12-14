@@ -129,7 +129,7 @@ impl<'a> Gen<'a> {
             15 => Opcode::FMul { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
 
             // --- Memory ops (test LocalAddr / slot packing) ---
-            16 => Opcode::LocalAddr { dst: self.reg(nr), slot: self.slot() },
+            16 => Opcode::LocalAddr { dst: self.reg(nr), slot: self.slot() as u32 },
             17 => Opcode::LoadSlot32 { dst: self.reg(nr), slot: self.slot() },
             18 => Opcode::StoreSlot32 { slot: self.slot(), src: self.reg(nr) },
 
@@ -257,7 +257,7 @@ fuzz_target!(|data: &[u8]| {
     // === Test 1: Packing doesn't panic ===
     let mut func = VMFunction::new("fuzz_pack");
     func.locals_size = LOCALS_SIZE;
-    func.local_slots = NUM_SLOTS;
+    func.local_slots = NUM_SLOTS as u32;
     func.code = code.clone();
     let mut program = VMProgram::new();
     program.entry = program.add_function(func);

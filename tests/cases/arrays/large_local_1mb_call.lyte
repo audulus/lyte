@@ -1,3 +1,4 @@
+// Just under the 1 MB locals cap (the other lets in main count too).
 // The VM's local slot indices used to be u16 (8-byte units), so a frame
 // of 512 KB or more wrapped: the frame looked tiny and a callee's frame
 // landed on top of the caller's big array.
@@ -18,11 +19,11 @@ fill(n: i32) -> i32 {
 }
 
 main {
-    var x: [i32; 262144]
+    var x: [i32; 262000]
     for i in 0 .. 64 {
         x[i] = 7
     }
-    x[262143] = 7
+    x[261999] = 7
     let z = fill(99)
     var bad = 0
     for i in 0 .. 64 {
@@ -30,7 +31,7 @@ main {
             bad = bad + 1
         }
     }
-    if bad == 0 && z == 99 && x[262143] == 7 {
+    if bad == 0 && z == 99 && x[261999] == 7 {
         println("ok")
     }
 }

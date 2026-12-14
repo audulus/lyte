@@ -122,7 +122,7 @@ impl<'a> Gen<'a> {
             }
             // === Memory operations (exercise fuse_local_access) ===
             // LocalAddr (the key instruction for fuse_local_access)
-            17 => Opcode::LocalAddr { dst: self.reg(nr), slot: self.slot() },
+            17 => Opcode::LocalAddr { dst: self.reg(nr), slot: self.slot() as u32 },
             // LocalAddr + Load32 pair (fuse_local_access target)
             18 => {
                 let addr_reg = self.reg(nr);
@@ -289,7 +289,7 @@ fuzz_target!(|data: &[u8]| {
     // Build the unoptimized program.
     let mut func_unopt = VMFunction::new("fuzz");
     func_unopt.locals_size = LOCALS_SIZE;
-    func_unopt.local_slots = NUM_SLOTS;
+    func_unopt.local_slots = NUM_SLOTS as u32;
     func_unopt.code = code.clone();
     let mut prog_unopt = VMProgram::new();
     prog_unopt.entry = prog_unopt.add_function(func_unopt);
@@ -302,7 +302,7 @@ fuzz_target!(|data: &[u8]| {
 
     let mut func_opt = VMFunction::new("fuzz");
     func_opt.locals_size = LOCALS_SIZE;
-    func_opt.local_slots = NUM_SLOTS;
+    func_opt.local_slots = NUM_SLOTS as u32;
     func_opt.code = opt_code;
     let mut prog_opt = VMProgram::new();
     prog_opt.entry = prog_opt.add_function(func_opt);
