@@ -1,6 +1,6 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/locals_too_large_generic.lyte:13:5: local variables of `copy` are too large (4000000 bytes, limit is 1048576 bytes); use a global for large buffers
+// ❌ ../tests/cases/arrays/locals_too_large_generic.lyte:13:5: stack frame of `copy` is too large (4000000 bytes, limit is 1048576 bytes); use a global for large buffers
 //         var b: [T; N]
 //         ^
 //

@@ -1,6 +1,6 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/locals_too_large.lyte:8:5: local variables of `main` are too large (16000000 bytes, limit is 1048576 bytes); use a global for large buffers
+// ❌ ../tests/cases/arrays/locals_too_large.lyte:8:5: stack frame of `main` is too large (16000000 bytes, limit is 1048576 bytes); use a global for large buffers
 //         var x: [f32; 4000000]
 //         ^
 

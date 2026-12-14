@@ -1,0 +1,15 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/locals_too_large_let_copy.lyte:12:5: stack frame of `main` is too large (1600000 bytes, limit is 1048576 bytes); use a global for large buffers
+//         let b = buf
+//         ^
+
+// `let` copies an aggregate onto the stack when the copy is observable
+// (here, the println call could write to buf).
+var buf: [f32; 400000]
+
+main {
+    let b = buf
+    println("ok")
+    assert(b[0] == 0.0)
+}

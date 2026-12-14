@@ -1,0 +1,22 @@
+// expected stdout:
+// compilation successful
+// assert(true)
+// ok
+
+// Nothing in `b`'s live range can write memory, so the copy is elided and
+// `b` takes no stack space: the 1.6 MB binding is allowed.
+var buf: [f32; 400000]
+
+sum2 -> f32 {
+    let b = buf
+    var s = 0.0
+    s = b[0] + b[399999]
+    s
+}
+
+main {
+    buf[0] = 1.0
+    buf[399999] = 2.0
+    assert(sum2() == 3.0)
+    println("ok")
+}
