@@ -115,6 +115,113 @@ pub fn check_type_sizes(decls: &DeclTable) -> Vec<(Loc, String)> {
     errors
 }
 
+/// Most parameters a function, lambda or function type may have. The VM
+/// backends encode argument counts in 8 bits, and the register VM places a
+/// call's arguments in a contiguous block of its 256 registers next to
+/// whatever else is live, so the limit leaves plenty of headroom (including
+/// for the hidden output-pointer argument of calls that return aggregates).
+pub const MAX_PARAMS: usize = 64;
+
+/// An argument or parameter count (plus one for a hidden output pointer)
+/// as the 8-bit field the VM backends encode it in. `check_param_counts`
+/// keeps counts far below this, so the assert is a backstop: a missed case
+/// panics instead of silently passing the wrong number of arguments.
+pub(crate) fn encoded_arg_count(count: usize, output_ptr: bool) -> u8 {
+    let total = count + usize::from(output_ptr);
+    assert!(
+        total <= u8::MAX as usize,
+        "argument count {} exceeds the 8-bit encoding",
+        total
+    );
+    total as u8
+}
+
+fn too_many_params(what: &str, count: usize) -> String {
+    format!(
+        "{} has {} parameters (limit is {})",
+        what, count, MAX_PARAMS
+    )
+}
+
+/// Parameter count of the first function type inside `ty` (a parameter,
+/// field or global annotation) that takes more than `MAX_PARAMS` parameters.
+fn oversized_func_type(ty: TypeID) -> Option<usize> {
+    match &*ty {
+        Type::Func(dom, rng) => {
+            let count = match &**dom {
+                Type::Tuple(params) => params.len(),
+                _ => 1,
+            };
+            if count > MAX_PARAMS {
+                Some(count)
+            } else {
+                oversized_func_type(*dom).or_else(|| oversized_func_type(*rng))
+            }
+        }
+        Type::Tuple(elems) => elems.iter().find_map(|t| oversized_func_type(*t)),
+        Type::Name(_, args) => args.iter().find_map(|t| oversized_func_type(*t)),
+        Type::Array(elem, _) | Type::Slice(elem) | Type::Reference(elem) => {
+            oversized_func_type(*elem)
+        }
+        _ => None,
+    }
+}
+
+/// Rejects functions, lambdas and function types with more than
+/// `MAX_PARAMS` parameters, which the VM backends can't call. Function types
+/// are checked where they're written (parameters, return types, fields and
+/// globals): any other value of such a type comes from a function or lambda
+/// that is reported itself.
+pub fn check_param_counts(decls: &DeclTable) -> Vec<(Loc, String)> {
+    let mut errors = vec![];
+    let mut check_annotation = |ty: TypeID, loc: Loc, errors: &mut Vec<(Loc, String)>| {
+        if let Some(count) = oversized_func_type(ty) {
+            errors.push((loc, too_many_params("function type", count)));
+        }
+    };
+    for decl in &decls.decls {
+        match decl {
+            Decl::Func(f) => {
+                if f.params.len() > MAX_PARAMS {
+                    let fn_name = f.name.split('$').next().unwrap_or_default();
+                    errors.push((
+                        f.loc,
+                        too_many_params(&format!("function `{}`", fn_name), f.params.len()),
+                    ));
+                }
+                for param in &f.params {
+                    if let Some(ty) = param.ty {
+                        check_annotation(ty, f.loc, &mut errors);
+                    }
+                }
+                check_annotation(f.ret, f.loc, &mut errors);
+                for (id, expr) in f.arena.exprs.iter().enumerate() {
+                    let Expr::Lambda { params, .. } = expr else {
+                        continue;
+                    };
+                    let loc = f.arena.locs.get(id).copied().unwrap_or(f.loc);
+                    if params.len() > MAX_PARAMS {
+                        errors.push((loc, too_many_params("lambda", params.len())));
+                    }
+                    for param in params {
+                        if let Some(ty) = param.ty {
+                            check_annotation(ty, loc, &mut errors);
+                        }
+                    }
+                }
+            }
+            Decl::Struct(st) => {
+                for field in &st.fields {
+                    check_annotation(field.ty, field.loc, &mut errors);
+                }
+            }
+            Decl::Global { ty, loc, .. } => check_annotation(*ty, *loc, &mut errors),
+            _ => {}
+        }
+    }
+    errors
+}
+
 /// Bytes of stack storage the backends allocate for expression `id`, or 0 if
 /// it lives in registers or borrows storage it doesn't own. Mirrors the
 /// stack slots `jit.rs` creates: `var`s, `let`s that copy an aggregate
@@ -890,6 +997,13 @@ impl Compiler {
             has_errors = true;
         }
 
+        // Reject calls with more arguments than the VM backends encode.
+        // Monomorphization can't add parameters, so this runs only here.
+        let param_errors = check_param_counts(&self.decls);
+        if !self.report_decl_errors(&param_errors) {
+            has_errors = true;
+        }
+
         // Static safety checks (array bounds, division by zero).
         let mut safety_checker = SafetyChecker::new();
         if self.no_recursion {
@@ -917,7 +1031,13 @@ impl Compiler {
     /// prints errors; returns false if any were found.
     fn report_type_size_errors(&mut self) -> bool {
         let errors = check_type_sizes(&self.decls);
-        for (loc, msg) in &errors {
+        self.report_decl_errors(&errors)
+    }
+
+    /// Records and prints errors found by a check over the declarations
+    /// (type sizes, parameter counts); returns false if there were any.
+    fn report_decl_errors(&mut self, errors: &[(Loc, String)]) -> bool {
+        for (loc, msg) in errors {
             if !self.quiet {
                 print_error_with_context(*loc, msg);
             }

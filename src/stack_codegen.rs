@@ -215,7 +215,7 @@ impl StackCodegen {
     /// Compile a single function.
     fn compile_function(&mut self, decl: &FuncDecl, decls: &DeclTable) -> Result<u32, String> {
         let mut func = StackFunction::new(&*decl.name);
-        func.param_count = decl.params.len() as u32;
+        func.param_count = crate::compiler::encoded_arg_count(decl.params.len(), false);
 
         let mut translator = FunctionTranslator::new(
             decl,
@@ -2393,7 +2393,8 @@ impl<'a> FunctionTranslator<'a> {
             }
 
             // Emit call.
-            let arg_count = arg_ids.len() as u32 + u32::from(output_slot.is_some());
+            let arg_count =
+                crate::compiler::encoded_arg_count(arg_ids.len(), output_slot.is_some());
 
             self.pending_functions.push(name);
             let instr_idx = func.pos();
@@ -2462,7 +2463,7 @@ impl<'a> FunctionTranslator<'a> {
         self.push_closure_args(fn_id, arg_ids, func);
         self.translate_expr(fn_id, func); // pushes fat_ptr_addr
 
-        let args = arg_ids.len() as u32 + u32::from(output_slot.is_some());
+        let args = crate::compiler::encoded_arg_count(arg_ids.len(), output_slot.is_some());
         func.emit(StackOp::CallClosure { args });
 
         if let Some(slot) = output_slot {

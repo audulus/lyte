@@ -198,7 +198,7 @@ impl VMCodegen {
     /// Compile a single function.
     fn compile_function(&mut self, decl: &FuncDecl, decls: &DeclTable) -> Result<FuncIdx, String> {
         let mut func = VMFunction::new(&*decl.name);
-        func.param_count = decl.params.len() as u8;
+        func.param_count = crate::compiler::encoded_arg_count(decl.params.len(), false);
 
         let mut translator = FunctionTranslator::new(
             decl,
@@ -2890,11 +2890,8 @@ impl<'a> FunctionTranslator<'a> {
             self.pending_functions.push(*name);
 
             // Calculate arg count (including output pointer if present).
-            let arg_count = if output_slot.is_some() {
-                arg_ids.len() as u8 + 1
-            } else {
-                arg_ids.len() as u8
-            };
+            let arg_count =
+                crate::compiler::encoded_arg_count(arg_ids.len(), output_slot.is_some());
 
             // Emit the call with a placeholder function index.
             // Record the instruction index for later patching.
@@ -3037,7 +3034,7 @@ impl<'a> FunctionTranslator<'a> {
         func.emit(Opcode::CallClosure {
             fat_ptr: fat_ptr_reg,
             args_start,
-            arg_count: arg_ids.len() as u8 + u8::from(output_slot.is_some()),
+            arg_count: crate::compiler::encoded_arg_count(arg_ids.len(), output_slot.is_some()),
         });
 
         // sret callees return void; the result is the address of the output
