@@ -1123,6 +1123,16 @@ fn spill_vregs(
             code.push(Opcode::Load64 { dst: t, addr: t });
             op.replace_src_reg(v, t);
         }
+        // A source the rename missed would read a register that no longer
+        // holds the value: fail loudly instead of miscompiling.
+        op.for_each_src(|r| {
+            assert!(
+                !slot_of.contains_key(&r),
+                "spilling r{} left {:?} reading it",
+                r,
+                op
+            );
+        });
 
         // Write: define a fresh register and store it after.
         let store = match op.get_dst() {
@@ -1445,6 +1455,211 @@ fn live_at(point: u32, intervals: &[(Reg, u32, u32)], pinned: &[bool]) -> Vec<Re
 mod tests {
     use super::*;
     use crate::vm::Opcode;
+
+    /// One instance of every opcode, with distinct register operands
+    /// (r10, r11, ...) and zero for everything else, so calls pass no
+    /// arguments and only their function/closure register is a source.
+    fn every_opcode() -> Vec<Opcode> {
+        vec![
+            Opcode::Nop,
+            Opcode::Halt,
+            Opcode::Move { dst: 10, src: 11 },
+            Opcode::LoadImm { dst: 10, value: 0 },
+            Opcode::LoadF32 { dst: 10, value: 0.0 },
+            Opcode::LoadF64 { dst: 10, value: 0.0 },
+            Opcode::LoadConst { dst: 10, idx: 0 },
+            Opcode::IAdd { dst: 10, a: 11, b: 12 },
+            Opcode::ISub { dst: 10, a: 11, b: 12 },
+            Opcode::IMul { dst: 10, a: 11, b: 12 },
+            Opcode::IDiv { dst: 10, a: 11, b: 12 },
+            Opcode::UDiv { dst: 10, a: 11, b: 12 },
+            Opcode::IRem { dst: 10, a: 11, b: 12 },
+            Opcode::IPow { dst: 10, a: 11, b: 12 },
+            Opcode::INeg { dst: 10, src: 11 },
+            Opcode::IAddImm { dst: 10, src: 11, imm: 0 },
+            Opcode::FAdd { dst: 10, a: 11, b: 12 },
+            Opcode::FSub { dst: 10, a: 11, b: 12 },
+            Opcode::FMul { dst: 10, a: 11, b: 12 },
+            Opcode::FDiv { dst: 10, a: 11, b: 12 },
+            Opcode::FNeg { dst: 10, src: 11 },
+            Opcode::FPow { dst: 10, a: 11, b: 12 },
+            Opcode::FMulAdd { dst: 10, a: 11, b: 12, c: 13 },
+            Opcode::FMulSub { dst: 10, a: 11, b: 12, c: 13 },
+            Opcode::FNMulAdd { dst: 10, a: 11, b: 12, c: 13 },
+            Opcode::DAdd { dst: 10, a: 11, b: 12 },
+            Opcode::DSub { dst: 10, a: 11, b: 12 },
+            Opcode::DMul { dst: 10, a: 11, b: 12 },
+            Opcode::DDiv { dst: 10, a: 11, b: 12 },
+            Opcode::DNeg { dst: 10, src: 11 },
+            Opcode::DPow { dst: 10, a: 11, b: 12 },
+            Opcode::DMulAdd { dst: 10, a: 11, b: 12, c: 13 },
+            Opcode::DMulSub { dst: 10, a: 11, b: 12, c: 13 },
+            Opcode::DNMulAdd { dst: 10, a: 11, b: 12, c: 13 },
+            Opcode::F32x4Add { dst: 10, a: 11, b: 12 },
+            Opcode::F32x4Sub { dst: 10, a: 11, b: 12 },
+            Opcode::F32x4Mul { dst: 10, a: 11, b: 12 },
+            Opcode::F32x4Div { dst: 10, a: 11, b: 12 },
+            Opcode::F32x4Neg { dst: 10, src: 11 },
+            Opcode::And { dst: 10, a: 11, b: 12 },
+            Opcode::Or { dst: 10, a: 11, b: 12 },
+            Opcode::Xor { dst: 10, a: 11, b: 12 },
+            Opcode::Not { dst: 10, src: 11 },
+            Opcode::Shl { dst: 10, a: 11, b: 12 },
+            Opcode::Shr { dst: 10, a: 11, b: 12 },
+            Opcode::UShr { dst: 10, a: 11, b: 12 },
+            Opcode::IEq { dst: 10, a: 11, b: 12 },
+            Opcode::INe { dst: 10, a: 11, b: 12 },
+            Opcode::ILt { dst: 10, a: 11, b: 12 },
+            Opcode::ILe { dst: 10, a: 11, b: 12 },
+            Opcode::ULt { dst: 10, a: 11, b: 12 },
+            Opcode::FEq { dst: 10, a: 11, b: 12 },
+            Opcode::FNe { dst: 10, a: 11, b: 12 },
+            Opcode::FLt { dst: 10, a: 11, b: 12 },
+            Opcode::FLe { dst: 10, a: 11, b: 12 },
+            Opcode::MemEq { dst: 10, a: 11, b: 12, size: 0 },
+            Opcode::MemNe { dst: 10, a: 11, b: 12, size: 0 },
+            Opcode::SliceEq { dst: 10, a: 11, b: 12, elem_size: 0 },
+            Opcode::SliceNe { dst: 10, a: 11, b: 12, elem_size: 0 },
+            Opcode::DEq { dst: 10, a: 11, b: 12 },
+            Opcode::DLt { dst: 10, a: 11, b: 12 },
+            Opcode::DLe { dst: 10, a: 11, b: 12 },
+            Opcode::I32ToF32 { dst: 10, src: 11 },
+            Opcode::F32ToI32 { dst: 10, src: 11 },
+            Opcode::I32ToF64 { dst: 10, src: 11 },
+            Opcode::F64ToI32 { dst: 10, src: 11 },
+            Opcode::F32ToF64 { dst: 10, src: 11 },
+            Opcode::F64ToF32 { dst: 10, src: 11 },
+            Opcode::I32ToI8 { dst: 10, src: 11 },
+            Opcode::I8ToI32 { dst: 10, src: 11 },
+            Opcode::I64ToU32 { dst: 10, src: 11 },
+            Opcode::I64ToI32 { dst: 10, src: 11 },
+            Opcode::Load8 { dst: 10, addr: 11 },
+            Opcode::Load32 { dst: 10, addr: 11 },
+            Opcode::Load64 { dst: 10, addr: 11 },
+            Opcode::Load32Off { dst: 10, base: 11, offset: 0 },
+            Opcode::Load64Off { dst: 10, base: 11, offset: 0 },
+            Opcode::Store8 { addr: 10, src: 11 },
+            Opcode::Store32 { addr: 10, src: 11 },
+            Opcode::Store64 { addr: 10, src: 11 },
+            Opcode::Store8Off { base: 10, offset: 0, src: 11 },
+            Opcode::Store32Off { base: 10, offset: 0, src: 11 },
+            Opcode::Store64Off { base: 10, offset: 0, src: 11 },
+            Opcode::LocalAddr { dst: 10, slot: 0 },
+            Opcode::GlobalAddr { dst: 10, offset: 0 },
+            Opcode::Jump { offset: 0 },
+            Opcode::JumpIfZero { cond: 10, offset: 0 },
+            Opcode::JumpIfNotZero { cond: 10, offset: 0 },
+            Opcode::ILtJump { a: 10, b: 11, offset: 0 },
+            Opcode::FLtJump { a: 10, b: 11, offset: 0 },
+            Opcode::LoadSlot32 { dst: 10, slot: 0 },
+            Opcode::StoreSlot32 { slot: 0, src: 10 },
+            Opcode::SliceLoad32 { dst: 10, slice: 11, index: 12 },
+            Opcode::SliceStore32 { slice: 10, index: 11, src: 12 },
+            Opcode::Call { func: 0, args_start: 10, arg_count: 0 },
+            Opcode::CallIndirect { func_reg: 10, args_start: 11, arg_count: 0 },
+            Opcode::CallClosure { fat_ptr: 10, args_start: 11, arg_count: 0 },
+            Opcode::CallExtern { args_start: 10, arg_count: 0, globals_offset: 0 },
+            Opcode::GetClosurePtr { dst: 10 },
+            Opcode::Return,
+            Opcode::ReturnReg { src: 10 },
+            Opcode::AllocLocals { size: 0 },
+            Opcode::MemCopy { dst: 10, src: 11, size: 0 },
+            Opcode::MemZero { dst: 10, size: 0 },
+            Opcode::SaveRegs { start_reg: 10, count: 0, slot: 0 },
+            Opcode::RestoreRegs { start_reg: 10, count: 0, slot: 0 },
+            Opcode::PrintI32 { src: 10 },
+            Opcode::PrintF32 { src: 10 },
+            Opcode::Assert { src: 10 },
+            Opcode::Putc { src: 10 },
+            Opcode::SinF32 { dst: 10, src: 11 },
+            Opcode::CosF32 { dst: 10, src: 11 },
+            Opcode::TanF32 { dst: 10, src: 11 },
+            Opcode::AsinF32 { dst: 10, src: 11 },
+            Opcode::AcosF32 { dst: 10, src: 11 },
+            Opcode::AtanF32 { dst: 10, src: 11 },
+            Opcode::SinhF32 { dst: 10, src: 11 },
+            Opcode::CoshF32 { dst: 10, src: 11 },
+            Opcode::TanhF32 { dst: 10, src: 11 },
+            Opcode::AsinhF32 { dst: 10, src: 11 },
+            Opcode::AcoshF32 { dst: 10, src: 11 },
+            Opcode::AtanhF32 { dst: 10, src: 11 },
+            Opcode::LnF32 { dst: 10, src: 11 },
+            Opcode::ExpF32 { dst: 10, src: 11 },
+            Opcode::Exp2F32 { dst: 10, src: 11 },
+            Opcode::Log10F32 { dst: 10, src: 11 },
+            Opcode::Log2F32 { dst: 10, src: 11 },
+            Opcode::SqrtF32 { dst: 10, src: 11 },
+            Opcode::AbsF32 { dst: 10, src: 11 },
+            Opcode::FloorF32 { dst: 10, src: 11 },
+            Opcode::CeilF32 { dst: 10, src: 11 },
+            Opcode::SinF64 { dst: 10, src: 11 },
+            Opcode::CosF64 { dst: 10, src: 11 },
+            Opcode::TanF64 { dst: 10, src: 11 },
+            Opcode::AsinF64 { dst: 10, src: 11 },
+            Opcode::AcosF64 { dst: 10, src: 11 },
+            Opcode::AtanF64 { dst: 10, src: 11 },
+            Opcode::SinhF64 { dst: 10, src: 11 },
+            Opcode::CoshF64 { dst: 10, src: 11 },
+            Opcode::TanhF64 { dst: 10, src: 11 },
+            Opcode::AsinhF64 { dst: 10, src: 11 },
+            Opcode::AcoshF64 { dst: 10, src: 11 },
+            Opcode::AtanhF64 { dst: 10, src: 11 },
+            Opcode::LnF64 { dst: 10, src: 11 },
+            Opcode::ExpF64 { dst: 10, src: 11 },
+            Opcode::Exp2F64 { dst: 10, src: 11 },
+            Opcode::Log10F64 { dst: 10, src: 11 },
+            Opcode::Log2F64 { dst: 10, src: 11 },
+            Opcode::SqrtF64 { dst: 10, src: 11 },
+            Opcode::AbsF64 { dst: 10, src: 11 },
+            Opcode::FloorF64 { dst: 10, src: 11 },
+            Opcode::CeilF64 { dst: 10, src: 11 },
+            Opcode::IsinfF32 { dst: 10, src: 11 },
+            Opcode::IsinfF64 { dst: 10, src: 11 },
+            Opcode::IsnanF32 { dst: 10, src: 11 },
+            Opcode::IsnanF64 { dst: 10, src: 11 },
+            Opcode::PowF32 { dst: 10, a: 11, b: 12 },
+            Opcode::Atan2F32 { dst: 10, a: 11, b: 12 },
+            Opcode::MinF32 { dst: 10, a: 11, b: 12 },
+            Opcode::MaxF32 { dst: 10, a: 11, b: 12 },
+            Opcode::PowF64 { dst: 10, a: 11, b: 12 },
+            Opcode::Atan2F64 { dst: 10, a: 11, b: 12 },
+            Opcode::MinF64 { dst: 10, a: 11, b: 12 },
+            Opcode::MaxF64 { dst: 10, a: 11, b: 12 },
+        ]
+    }
+
+    /// Spilling and copy propagation find sources with `for_each_src` and
+    /// rename them with `replace_src_reg`, and redirect destinations with
+    /// `set_dst`. The helpers must agree for every opcode, or a rewrite
+    /// silently leaves an instruction reading the old register.
+    #[test]
+    fn test_register_helpers_agree_for_every_opcode() {
+        for op in every_opcode() {
+            let mut srcs = Vec::new();
+            op.for_each_src(|r| srcs.push(r));
+            for &r in &srcs {
+                let mut renamed = op;
+                renamed.replace_src_reg(r, 99);
+                let mut after = Vec::new();
+                renamed.for_each_src(|x| after.push(x));
+                let expected: Vec<Reg> = srcs.iter().map(|&x| if x == r { 99 } else { x }).collect();
+                assert_eq!(after, expected, "replace_src_reg({}, 99) on {:?}", r, op);
+                assert_eq!(renamed.get_dst(), op.get_dst(), "replace_src_reg changed the dst of {:?}", op);
+            }
+            if let Some(d) = op.get_dst() {
+                let mut redirected = op;
+                if redirected.set_dst(98) {
+                    assert_eq!(redirected.get_dst(), Some(98), "set_dst on {:?}", op);
+                    let mut after = Vec::new();
+                    redirected.for_each_src(|x| after.push(x));
+                    assert_eq!(after, srcs, "set_dst changed the sources of {:?}", op);
+                } else {
+                    // Only calls, whose implicit r0 result can't move, refuse.
+                    assert_eq!(d, 0, "set_dst refused {:?}", op);
+                }
+            }
+        }
+    }
 
     // ========== spilling tests ==========
 

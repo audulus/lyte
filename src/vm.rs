@@ -333,6 +333,13 @@ pub const MAX_CALL_DEPTH: usize = 4096;
 
 /// Maximum total byte size of one function's declared locals. Larger
 /// frames are rejected at compile time so every backend agrees.
+///
+/// The register VM's actual frame is a little bigger than what's checked:
+/// it adds the register save area (8 bytes per register, at most 2 KB) and,
+/// in functions needing more than 256 registers, 8 bytes per spilled
+/// register (see `vm_optimize::spill_vregs`). `LOCALS_STACK_BYTES` leaves
+/// room for that, and a frame that still doesn't fit traps with "stack
+/// overflow" rather than overrunning the stack.
 pub const MAX_LOCALS_BYTES: usize = 1024 * 1024;
 
 /// Size of the interpreters' locals stack. A call that would push the
