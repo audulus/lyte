@@ -115,6 +115,145 @@ pub fn check_type_sizes(decls: &DeclTable) -> Vec<(Loc, String)> {
     errors
 }
 
+/// Most parameters a function, lambda or function type may have. The VM
+/// backends encode argument counts in 8 bits (plus one for the hidden
+/// output pointer of calls that return aggregates). The register VM also
+/// can't spill: a call's arguments take a contiguous block of its 256
+/// registers alongside every other live value. A 64-argument call still
+/// leaves room for about 190 other live values
+/// (`tests/cases/checker/params_at_limit_live.lyte` checks 150).
+pub const MAX_PARAMS: usize = 64;
+
+/// An argument or parameter count (plus one for a hidden output pointer)
+/// as the 8-bit field the VM backends encode it in. `check_param_counts`
+/// keeps counts far below this, so the assert is a backstop: a missed case
+/// panics instead of silently passing the wrong number of arguments.
+pub(crate) fn encoded_arg_count(count: usize, output_ptr: bool) -> u8 {
+    let total = count + usize::from(output_ptr);
+    assert!(
+        total <= u8::MAX as usize,
+        "argument count {} exceeds the 8-bit encoding",
+        total
+    );
+    total as u8
+}
+
+/// Most C-level arguments an extern function may take, not counting the
+/// context pointer every call passes first. A slice parameter is two C
+/// arguments (data pointer and length), and an aggregate result adds a
+/// trailing output pointer. The stack backend's C interpreter and codegen
+/// support 8; the register VM's libffi path supports 15.
+pub const MAX_EXTERN_C_ARGS: usize = 8;
+
+/// C-level arguments a call to extern function `f` passes, excluding the
+/// context pointer. Mirrors the expansion in the VM and stack codegen.
+fn extern_c_arg_count(f: &FuncDecl) -> usize {
+    let params: usize = f
+        .params
+        .iter()
+        .map(|p| match p.ty.as_deref() {
+            Some(Type::Slice(_)) => 2,
+            _ => 1,
+        })
+        .sum();
+    params + usize::from(f.ret.extern_returns_via_pointer())
+}
+
+fn too_many_params(what: &str, count: usize) -> String {
+    format!(
+        "{} has {} parameters (limit is {})",
+        what, count, MAX_PARAMS
+    )
+}
+
+/// Parameter count of the first function type inside `ty` (a parameter,
+/// field or global annotation) that takes more than `MAX_PARAMS` parameters.
+fn oversized_func_type(ty: TypeID) -> Option<usize> {
+    match &*ty {
+        Type::Func(dom, rng) => {
+            let count = match &**dom {
+                Type::Tuple(params) => params.len(),
+                _ => 1,
+            };
+            if count > MAX_PARAMS {
+                Some(count)
+            } else {
+                oversized_func_type(*dom).or_else(|| oversized_func_type(*rng))
+            }
+        }
+        Type::Tuple(elems) => elems.iter().find_map(|t| oversized_func_type(*t)),
+        Type::Name(_, args) => args.iter().find_map(|t| oversized_func_type(*t)),
+        Type::Array(elem, _) | Type::Slice(elem) | Type::Reference(elem) => {
+            oversized_func_type(*elem)
+        }
+        _ => None,
+    }
+}
+
+/// Rejects functions, lambdas and function types with more than
+/// `MAX_PARAMS` parameters, which the VM backends can't call. Function types
+/// are checked where they're written (parameters, return types, fields and
+/// globals): any other value of such a type comes from a function or lambda
+/// that is reported itself.
+pub fn check_param_counts(decls: &DeclTable) -> Vec<(Loc, String)> {
+    let mut errors = vec![];
+    let check_annotation = |ty: TypeID, loc: Loc, errors: &mut Vec<(Loc, String)>| {
+        if let Some(count) = oversized_func_type(ty) {
+            errors.push((loc, too_many_params("function type", count)));
+        }
+    };
+    for decl in &decls.decls {
+        match decl {
+            Decl::Func(f) => {
+                let c_args = if f.is_extern { extern_c_arg_count(f) } else { 0 };
+                if c_args > MAX_EXTERN_C_ARGS {
+                    errors.push((
+                        f.loc,
+                        format!(
+                            "extern function `{}` passes {} C-level arguments (limit is {}; a slice counts as 2 and an aggregate result adds 1)",
+                            f.name, c_args, MAX_EXTERN_C_ARGS
+                        ),
+                    ));
+                } else if f.params.len() > MAX_PARAMS {
+                    let fn_name = f.name.split('$').next().unwrap_or_default();
+                    errors.push((
+                        f.loc,
+                        too_many_params(&format!("function `{}`", fn_name), f.params.len()),
+                    ));
+                }
+                for param in &f.params {
+                    if let Some(ty) = param.ty {
+                        check_annotation(ty, f.loc, &mut errors);
+                    }
+                }
+                check_annotation(f.ret, f.loc, &mut errors);
+                for (id, expr) in f.arena.exprs.iter().enumerate() {
+                    let Expr::Lambda { params, .. } = expr else {
+                        continue;
+                    };
+                    let loc = f.arena.locs.get(id).copied().unwrap_or(f.loc);
+                    if params.len() > MAX_PARAMS {
+                        errors.push((loc, too_many_params("lambda", params.len())));
+                    }
+                    for param in params {
+                        if let Some(ty) = param.ty {
+                            check_annotation(ty, loc, &mut errors);
+                        }
+                    }
+                }
+            }
+            Decl::Struct(st) => {
+                for field in &st.fields {
+                    check_annotation(field.ty, field.loc, &mut errors);
+                }
+            }
+            Decl::Global { ty, loc, .. } => check_annotation(*ty, *loc, &mut errors),
+            _ => {}
+        }
+    }
+    errors
+}
+
 /// Bytes of stack storage the backends allocate for expression `id`, or 0 if
 /// it lives in registers or borrows storage it doesn't own. Mirrors the
 /// stack slots `jit.rs` creates: `var`s, `let`s that copy an aggregate
@@ -890,6 +1029,13 @@ impl Compiler {
             has_errors = true;
         }
 
+        // Reject calls with more arguments than the VM backends encode.
+        // Monomorphization can't add parameters, so this runs only here.
+        let param_errors = check_param_counts(&self.decls);
+        if !self.report_decl_errors(&param_errors) {
+            has_errors = true;
+        }
+
         // Static safety checks (array bounds, division by zero).
         let mut safety_checker = SafetyChecker::new();
         if self.no_recursion {
@@ -917,7 +1063,13 @@ impl Compiler {
     /// prints errors; returns false if any were found.
     fn report_type_size_errors(&mut self) -> bool {
         let errors = check_type_sizes(&self.decls);
-        for (loc, msg) in &errors {
+        self.report_decl_errors(&errors)
+    }
+
+    /// Records and prints errors found by a check over the declarations
+    /// (type sizes, parameter counts); returns false if there were any.
+    fn report_decl_errors(&mut self, errors: &[(Loc, String)]) -> bool {
+        for (loc, msg) in errors {
             if !self.quiet {
                 print_error_with_context(*loc, msg);
             }
@@ -1383,6 +1535,35 @@ mod tests {
         compiler.specialize().unwrap();
         assert!(compiler.decls.decls.len() > 0);
         compiler.run_vm().expect("VM execution failed");
+    }
+
+    /// Extern functions at the C-argument limit (8 plain arguments, four
+    /// slices, or 7 arguments plus an aggregate result's output pointer)
+    /// pass the check and compile on the register VM and stack backends.
+    #[test]
+    fn extern_c_args_at_limit_compile() {
+        let code = r#"
+            struct P { a: i32, b: i32 }
+            extern fn ok8(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32, a7: i32) -> i32
+            extern fn ok_slices(a: [f32], b: [f32], c: [f32], d: [f32])
+            extern fn ok_ret(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32) -> P
+            var b0: [f32; 4]
+            var b1: [f32; 4]
+            var b2: [f32; 4]
+            var b3: [f32; 4]
+            fn main() {
+                var r = ok8(0, 1, 2, 3, 4, 5, 6, 7)
+                ok_slices(b0, b1, b2, b3)
+                let p = ok_ret(0, 1, 2, 3, 4, 5, 6)
+            }
+        "#;
+        let mut compiler = Compiler::new();
+        compiler.quiet = true;
+        compiler.parse(code, "extern_limit.lyte");
+        assert!(compiler.check(), "check failed: {:?}", compiler.last_errors);
+        compiler.specialize().expect("specialize failed");
+        compiler.compile_vm().expect("VM compile failed");
+        compiler.compile_stack().expect("stack compile failed");
     }
 
     #[cfg(target_arch = "aarch64")]
