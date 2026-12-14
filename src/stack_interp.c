@@ -733,7 +733,7 @@ HANDLER(op_call) {
     // through DISPATCH.
 
     uint32_t target = (uint32_t)pc->imm[0];
-    uint32_t nargs  = (uint32_t)(pc->imm[1] & 0xFF);
+    uint32_t nargs  = (uint32_t)pc->imm[1]; // low 32 bits; preserve is above
 
     if (ctx->call_depth >= ctx->call_stack_cap) {
         ctx->error = "call stack overflow";

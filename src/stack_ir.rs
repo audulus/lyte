@@ -176,7 +176,7 @@ pub enum StackOp {
     /// depth; codegen emits 0 as a placeholder.
     Call {
         func: u32,
-        args: u8,
+        args: u32,
         preserve: u8,
     },
     /// Pop N C-level args (first arg deepest), call extern function from globals, push result.
@@ -187,11 +187,11 @@ pub enum StackOp {
     },
     /// Pop func_idx, pop N args, call, push result.
     CallIndirect {
-        args: u8,
+        args: u32,
     },
     /// Pop fat_ptr_addr, pop N args, call closure, push result.
     CallClosure {
-        args: u8,
+        args: u32,
     },
     /// Pop result value, return to caller.
     Return,
@@ -663,7 +663,7 @@ pub enum StackOp {
 /// A compiled stack-based function.
 pub struct StackFunction {
     pub name: String,
-    pub param_count: u8,
+    pub param_count: u32,
     /// Number of scalar local slots (includes params).
     pub local_count: u32,
     /// Bytes of memory-backed local storage.
