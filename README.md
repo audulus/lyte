@@ -417,6 +417,8 @@ processEP.call(globals: globals)  // run on audio thread
 
 Entry point handles are resolved once at compile time and called with zero overhead — no string lookups on the hot path.
 
+On the JIT backends, Lyte locals live on the calling thread's stack. The compiler allows stack frames up to 1 MB, so call entry points from a thread whose stack is larger than that, with headroom for nested calls. The 512 KB default for secondary pthreads on macOS is too small.
+
 ## Releasing
 
 Run the **Release xcframework** workflow from the Actions tab (or with `gh`),
