@@ -40,18 +40,18 @@ struct SavedBindings {
     variables: HashMap<Name, LocalKind>,
     variable_types: HashMap<Name, TypeID>,
     captured_vars: HashSet<Name>,
-    captured_slots: HashMap<Name, u16>,
+    captured_slots: HashMap<Name, u32>,
 }
 
 /// How a local variable is stored.
 #[derive(Clone, Copy, Debug)]
 enum LocalKind {
     /// Scalar value in a numbered local slot.
-    Scalar(u16),
+    Scalar(u32),
     /// Memory-backed local; LocalAddr(slot) gives its address.
-    Memory(u16),
+    Memory(u32),
     /// Thin reference stored as an address in a scalar local slot.
-    Reference(u16),
+    Reference(u32),
 }
 
 /// Code generator for the stack-based VM.
@@ -316,10 +316,10 @@ struct FunctionTranslator<'a> {
     variable_types: HashMap<Name, TypeID>,
 
     /// Next available scalar local slot.
-    next_scalar: u16,
+    next_scalar: u32,
 
     /// Next available memory slot (in 8-byte units).
-    next_memory_slot: u16,
+    next_memory_slot: u32,
 
     /// Functions that are called and need to be compiled.
     pending_functions: &'a mut Vec<Name>,
@@ -343,7 +343,7 @@ struct FunctionTranslator<'a> {
     globals: &'a HashMap<Name, i32>,
 
     /// Memory slot for the sret output pointer (if returning ptr type).
-    output_ptr_slot: Option<u16>,
+    output_ptr_slot: Option<u32>,
 
     /// Whether a return has been emitted.
     has_returned: bool,
@@ -359,7 +359,7 @@ struct FunctionTranslator<'a> {
     lambda_referenced: HashSet<Name>,
 
     /// Memory slot indices for captured variables (stores pointer-to-storage).
-    captured_slots: HashMap<Name, u16>,
+    captured_slots: HashMap<Name, u32>,
 
     /// True when the current expression's result will be discarded.
     void_ctx: bool,
@@ -403,7 +403,7 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Allocate a scalar local slot.
-    fn alloc_scalar(&mut self) -> u16 {
+    fn alloc_scalar(&mut self) -> u32 {
         let slot = self.next_scalar;
         self.next_scalar += 1;
         slot
@@ -411,9 +411,9 @@ impl<'a> FunctionTranslator<'a> {
 
     /// Allocate a memory-backed local slot. Returns the memory slot index.
     /// size is in bytes; we round up to 8-byte units.
-    fn alloc_memory(&mut self, size: u32) -> u16 {
+    fn alloc_memory(&mut self, size: u32) -> u32 {
         let slot = self.next_memory_slot;
-        let slots_needed = ((size + 7) / 8) as u16;
+        let slots_needed = ((size + 7) / 8) as u32;
         self.next_memory_slot += slots_needed;
         slot
     }
@@ -487,9 +487,9 @@ impl<'a> FunctionTranslator<'a> {
         }
 
         // Reserve scalar locals for parameters.
-        let param_offset = if has_sret { 1u16 } else { 0u16 };
+        let param_offset = if has_sret { 1u32 } else { 0u32 };
         for (i, param) in self.decl.params.iter().enumerate() {
-            let param_slot = param_offset + i as u16;
+            let param_slot = param_offset + i as u32;
             let ty = param.ty.expect("parameter must have type");
 
             if let Type::Reference(inner) = &*ty {
@@ -1380,7 +1380,7 @@ impl<'a> FunctionTranslator<'a> {
     /// The frame slot holding `expr`, computing it into a fresh temp slot
     /// first when it isn't already a memory-backed local. Only valid when
     /// [`Self::f32x4_slot_form`] holds.
-    fn f32x4_operand_slot(&mut self, expr: ExprID, func: &mut StackFunction) -> u16 {
+    fn f32x4_operand_slot(&mut self, expr: ExprID, func: &mut StackFunction) -> u32 {
         if let Some(slot) = self.get_memory_slot(expr) {
             return slot;
         }
@@ -1392,7 +1392,7 @@ impl<'a> FunctionTranslator<'a> {
     /// Emit `expr` computed into 16-byte frame slot `dst` using the
     /// three-address vector ops. Only valid when [`Self::f32x4_slot_form`]
     /// holds for `expr`.
-    fn emit_f32x4_into_slot(&mut self, expr: ExprID, dst: u16, func: &mut StackFunction) {
+    fn emit_f32x4_into_slot(&mut self, expr: ExprID, dst: u32, func: &mut StackFunction) {
         // A bare local: the caller wanted the value in `dst`, so copy it.
         if let Some(src) = self.get_memory_slot(expr) {
             if src != dst {
@@ -1826,7 +1826,7 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// If this expr is an Id that resolves to a memory-backed local, return the slot index.
-    fn get_memory_slot(&self, expr: ExprID) -> Option<u16> {
+    fn get_memory_slot(&self, expr: ExprID) -> Option<u32> {
         if let Expr::Id(name) = &self.decl.arena.exprs[expr] {
             if let Some(LocalKind::Memory(slot)) = self.variables.get(name) {
                 return Some(*slot);
@@ -1836,7 +1836,7 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// If this expr is an Id that resolves to a scalar local, return the local index.
-    fn get_scalar_local(&self, expr: ExprID) -> Option<u16> {
+    fn get_scalar_local(&self, expr: ExprID) -> Option<u32> {
         if let Expr::Id(name) = &self.decl.arena.exprs[expr] {
             if let Some(LocalKind::Scalar(local)) = self.variables.get(name) {
                 return Some(*local);
@@ -1852,7 +1852,7 @@ impl<'a> FunctionTranslator<'a> {
     /// `translate_expr(rhs_id) + LocalSet(dst_slot)` sequence otherwise.
     fn try_emit_binop_set(
         &mut self,
-        dst_slot: u16,
+        dst_slot: u32,
         rhs_id: ExprID,
         func: &mut StackFunction,
     ) -> bool {
@@ -2201,14 +2201,14 @@ impl<'a> FunctionTranslator<'a> {
                 // Local set/get for the a/b temps: f32 goes through the
                 // f32 lives in the float window (LocalSetF/LocalGetF),
                 // f64 in the double window (LocalSetD/LocalGetD).
-                let local_set = |slot: u16| {
+                let local_set = |slot: u32| {
                     if is_f64 {
                         StackOp::LocalSetD(slot)
                     } else {
                         StackOp::LocalSetF(slot)
                     }
                 };
-                let local_get = |slot: u16| {
+                let local_get = |slot: u32| {
                     if is_f64 {
                         StackOp::LocalGetD(slot)
                     } else {
@@ -3204,7 +3204,7 @@ impl<'a> FunctionTranslator<'a> {
 
     /// Emit the window-appropriate `local.get` for a scalar of `ty`:
     /// f32 → float window, f64 → double window, everything else → int.
-    fn emit_local_get(&self, ty: &TypeID, slot: u16, func: &mut StackFunction) {
+    fn emit_local_get(&self, ty: &TypeID, slot: u32, func: &mut StackFunction) {
         match &**ty {
             Type::Float32 => func.emit(StackOp::LocalGetF(slot)),
             Type::Float64 => func.emit(StackOp::LocalGetD(slot)),
@@ -3213,7 +3213,7 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Window-appropriate `local.set` (see `emit_local_get`).
-    fn emit_local_set(&self, ty: &TypeID, slot: u16, func: &mut StackFunction) {
+    fn emit_local_set(&self, ty: &TypeID, slot: u32, func: &mut StackFunction) {
         match &**ty {
             Type::Float32 => func.emit(StackOp::LocalSetF(slot)),
             Type::Float64 => func.emit(StackOp::LocalSetD(slot)),
@@ -3222,7 +3222,7 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Window-appropriate `local.tee` (see `emit_local_get`).
-    fn emit_local_tee(&self, ty: &TypeID, slot: u16, func: &mut StackFunction) {
+    fn emit_local_tee(&self, ty: &TypeID, slot: u32, func: &mut StackFunction) {
         match &**ty {
             Type::Float32 => func.emit(StackOp::LocalTeeF(slot)),
             Type::Float64 => func.emit(StackOp::LocalTeeD(slot)),
@@ -3283,7 +3283,7 @@ impl<'a> FunctionTranslator<'a> {
     /// `offset` within `slot`, ready for a following `emit_store_offset`.
     /// Composite types are stored with MemCopy, which has no offset operand,
     /// so the offset is folded into the address here.
-    fn emit_dest_addr(&self, slot: u16, ty: &TypeID, offset: i32, func: &mut StackFunction) {
+    fn emit_dest_addr(&self, slot: u32, ty: &TypeID, offset: i32, func: &mut StackFunction) {
         func.emit(StackOp::LocalAddr(slot));
         if self.is_ptr_type(ty) && offset != 0 {
             func.emit(StackOp::IAddImm(offset));

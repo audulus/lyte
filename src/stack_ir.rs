@@ -51,13 +51,13 @@ pub enum StackOp {
 
     // === Local variables ===
     /// Push the value of scalar local N onto the stack.
-    LocalGet(u16),
+    LocalGet(u32),
     /// Pop the top of stack into scalar local N.
-    LocalSet(u16),
+    LocalSet(u32),
     /// Copy top of stack into scalar local N (don't pop).
-    LocalTee(u16),
+    LocalTee(u32),
     /// Push the memory address of local slot N.
-    LocalAddr(u16),
+    LocalAddr(u32),
 
     // === Global variables ===
     /// Push the address of a global at the given byte offset.
@@ -254,15 +254,15 @@ pub enum StackOp {
     // all removed. f32 fusion happens in F-variants only, in the
     // float-window section below.)
     /// locals[a] + locals[b] (i64). Pop 0, push 1.
-    FusedGetGetIAdd(u16, u16),
+    FusedGetGetIAdd(u32, u32),
     /// locals[a] < locals[b] (i64 signed). Pop 0, push 1.
-    FusedGetGetILt(u16, u16),
+    FusedGetGetILt(u32, u32),
     /// Push *(i32*)(lm + slot*8 + offset). Pop 0, push 1.
-    FusedAddrLoad32Off(u16, i32),
+    FusedAddrLoad32Off(u32, i32),
     /// locals[dst] = locals[src] + imm. Pop 0, push 0.
-    FusedGetAddImmSet(u16, i32, u16),
+    FusedGetAddImmSet(u32, i32, u32),
     /// if !(locals[a] < locals[b]) jump. Pop 0, push 0.
-    FusedGetGetILtJumpIfZero(u16, u16, i32),
+    FusedGetGetILtJumpIfZero(u32, u32, i32),
     /// if any packed `(idx < len)` check fails, jump. Pop 0, push 0.
     FusedBoundsCheck1JumpIfZero([u8; 2], i32),
     FusedBoundsCheck2JumpIfZero([u8; 4], i32),
@@ -273,45 +273,45 @@ pub enum StackOp {
     FusedBoundsCheck7JumpIfZero([u8; 14], i32),
     FusedBoundsCheck8JumpIfZero([u8; 16], i32),
     /// locals[n] = const. Pop 0, push 0.
-    FusedConstSet(i64, u16),
+    FusedConstSet(i64, u32),
     /// locals[n] = f32 const. Pop 0, push 0.
-    FusedF32ConstSet(f32, u16),
+    FusedF32ConstSet(f32, u32),
     /// Push slice_data[locals[idx] * 4] from slice at lm+slot*8. Pop 0, push 1.
-    FusedAddrGetSliceLoad32(u16, u16),
+    FusedAddrGetSliceLoad32(u32, u32),
     /// *(i32*)(slice_data + locals[idx]*4) = TOS. Pop 1, push 0.
-    FusedAddrGetSliceStore32(u16, u16),
+    FusedAddrGetSliceStore32(u32, u32),
     /// Push *(i32*)((uint8_t*)(locals + slot) + locals[idx]*4). Pop 0, push 1.
     /// Fast load from an inline local fixed-size array (no fat-pointer
     /// indirection like the slice variant — the data is inline in the frame).
-    FusedLocalArrayLoad32(u16, u16),
+    FusedLocalArrayLoad32(u32, u32),
     /// *(i32*)((uint8_t*)(locals + slot) + locals[idx]*4) = TOS. Pop 1, push 0.
-    FusedLocalArrayStore32(u16, u16),
+    FusedLocalArrayStore32(u32, u32),
 
     /// locals[b] = locals[a]. Pop 0, push 0.
-    FusedGetSet(u16, u16),
+    FusedGetSet(u32, u32),
     /// locals[dst] = *(i32*)(lm + slot*8 + off). Pop 0, push 0.
-    FusedAddrLoad32OffSet(u16, i32, u16),
+    FusedAddrLoad32OffSet(u32, i32, u32),
     /// *(i32*)(lm + slot*8 + off) = locals[src]. Pop 0, push 0.
-    FusedAddrImmGetStore32(u16, i32, u16),
+    FusedAddrImmGetStore32(u32, i32, u32),
     /// locals[dst] = locals[a] + locals[b] (f32). Pop 0, push 0.
-    FusedGetGetFAddSet(u16, u16, u16),
+    FusedGetGetFAddSet(u32, u32, u32),
     /// locals[dst] = locals[a] - locals[b] (f32). Pop 0, push 0.
-    FusedGetGetFSubSet(u16, u16, u16),
+    FusedGetGetFSubSet(u32, u32, u32),
     /// locals[dst] = locals[a] * locals[b] (f32). Pop 0, push 0.
-    FusedGetGetFMulSet(u16, u16, u16),
+    FusedGetGetFMulSet(u32, u32, u32),
     /// locals[dst] = locals[a] / locals[b] (f32). Pop 0, push 0.
-    FusedGetGetFDivSet(u16, u16, u16),
+    FusedGetGetFDivSet(u32, u32, u32),
     /// locals[dst] = locals[a] + locals[b] (i64). Pop 0, push 0.
-    FusedGetGetIAddSet(u16, u16, u16),
+    FusedGetGetIAddSet(u32, u32, u32),
     /// locals[dst] = locals[a] - locals[b] (i64). Pop 0, push 0.
-    FusedGetGetISubSet(u16, u16, u16),
+    FusedGetGetISubSet(u32, u32, u32),
     /// locals[dst] = locals[a] * locals[b] (i64). Pop 0, push 0.
-    FusedGetGetIMulSet(u16, u16, u16),
+    FusedGetGetIMulSet(u32, u32, u32),
     /// Copy struct field: *(i32*)(lm+s*8+dst_off) = *(i32*)(lm+s*8+src_off). Pop 0, push 0.
-    FusedFieldCopy32(u16, i32, i32),
+    FusedFieldCopy32(u32, i32, i32),
     /// locals[n] = TOS; slice[locals[idx]*4] = TOS; pop. Combines local.tee + slice store.
     /// Args: n (local to tee), s (slice slot), idx (index local).
-    FusedTeeSliceStore32(u16, u16, u16),
+    FusedTeeSliceStore32(u32, u32, u32),
     // (FusedTeeSinCosSet removed — the twiddle-factor fusion matched
     // int-window CosF32/SinF32, which no longer exist. The F-variant
     // fusion for the same pattern is a future optimization.)
@@ -332,11 +332,11 @@ pub enum StackOp {
     /// Push an f32 constant onto the float window.
     F32ConstF(f32),
     /// Push the value of scalar local N (interpreted as f32) onto the float window.
-    LocalGetF(u16),
+    LocalGetF(u32),
     /// Pop top of float window into scalar local N (stored as f32 bit pattern).
-    LocalSetF(u16),
+    LocalSetF(u32),
     /// Copy top of float window into scalar local N (don't pop).
-    LocalTeeF(u16),
+    LocalTeeF(u32),
     /// Pop and discard top of float window.
     DropF,
 
@@ -415,29 +415,29 @@ pub enum StackOp {
 
     // === Float-window fused superinstructions (Phase 5) ===
     /// f0 = locals[a] + locals[b] (f32). Pop 0, push 1.
-    FusedGetGetFAddF(u16, u16),
+    FusedGetGetFAddF(u32, u32),
     /// f0 = locals[a] - locals[b] (f32).
-    FusedGetGetFSubF(u16, u16),
+    FusedGetGetFSubF(u32, u32),
     /// f0 = locals[a] * locals[b] (f32).
-    FusedGetGetFMulF(u16, u16),
+    FusedGetGetFMulF(u32, u32),
     /// f0 = f0 * locals[a] (f32). Pop 0, push 0.
-    FusedGetFMulF(u16),
+    FusedGetFMulF(u32),
     /// f0 = f0 + locals[a] (f32).
-    FusedGetFAddF(u16),
+    FusedGetFAddF(u32),
     /// f0 = f0 - locals[a] (f32).
-    FusedGetFSubF(u16),
+    FusedGetFSubF(u32),
     /// Pop f0=b, f1=a, f2=c (in f-window), push c + a*b. 3→1.
     FusedFMulFAddF,
     /// Same but a*b - c — i.e. push c - a*b.
     FusedFMulFSubF,
     /// Pop f0=b, f1=a, f2=c; locals[dst] = c + a*b. 3→0.
-    FusedFMulFAddSetF(u16),
+    FusedFMulFAddSetF(u32),
     /// Pop f0=b, f1=a, f2=c; locals[dst] = c - a*b. 3→0.
-    FusedFMulFSubSetF(u16),
+    FusedFMulFSubSetF(u32),
     /// f0 = f0 + locals[a] * locals[b] (f32). Pop 0, push 0.
-    FusedGetGetFMulFAddF(u16, u16),
+    FusedGetGetFMulFAddF(u32, u32),
     /// f0 = f0 - locals[a] * locals[b] (f32). Pop 0, push 0.
-    FusedGetGetFMulFSubF(u16, u16),
+    FusedGetGetFMulFSubF(u32, u32),
     /// f0 = sum of 2 signed local-local products. `sub_mask` bits select subtraction.
     FusedGetGetFMulSum2F([u8; 4], u8),
     /// f0 = sum of 3 signed local-local products. `sub_mask` bits select subtraction.
@@ -453,23 +453,23 @@ pub enum StackOp {
     /// f0 = sum of 8 signed local-local products. `sub_mask` bits select subtraction.
     FusedGetGetFMulSum8F([u8; 16], u8),
     /// f0 = f0 + locals[a] * load_f32(slot, off). Pop 0, push 0.
-    FusedGetAddrFMulFAddF(u16, u16, i32),
+    FusedGetAddrFMulFAddF(u32, u32, i32),
     /// f0 = f0 - locals[a] * load_f32(slot, off).
-    FusedGetAddrFMulFSubF(u16, u16, i32),
+    FusedGetAddrFMulFSubF(u32, u32, i32),
     /// f0 = load_f32(slot, off). Pop 0, push 1.
-    FusedAddrLoad32OffF(u16, i32),
+    FusedAddrLoad32OffF(u32, i32),
     /// f0 = slice[locals[idx] * 4] from slice at slot (f32).
-    FusedAddrGetSliceLoad32F(u16, u16),
+    FusedAddrGetSliceLoad32F(u32, u32),
     /// Pop f0, store to slice[locals[idx] * 4] at slot.
-    FusedAddrGetSliceStore32F(u16, u16),
+    FusedAddrGetSliceStore32F(u32, u32),
     /// Float-window mirror of FusedTeeSliceStore32: pop f0, write its bits
     /// to locals[n], and also store it as f32 to slice[locals[idx]*4] at
     /// `slot`. Order: (local_idx_n, slot, idx_local). Pops 1 from f-window.
-    FusedTeeSliceStore32F(u16, u16, u16),
+    FusedTeeSliceStore32F(u32, u32, u32),
     /// f0 = local_array[locals[idx] * 4] at slot.
-    FusedLocalArrayLoad32F(u16, u16),
+    FusedLocalArrayLoad32F(u32, u32),
     /// Pop f0, store to local_array[locals[idx] * 4] at slot.
-    FusedLocalArrayStore32F(u16, u16),
+    FusedLocalArrayStore32F(u32, u32),
     /// locals[dst] = locals[src] (f32). No stack change.
     FusedGetSetF(u8, u8),
     /// Sequential float local copies packed as src0,dst0,src1,dst1,...
@@ -483,7 +483,7 @@ pub enum StackOp {
     /// if !(f0 > const) jump. Pop 1 (f-window), conditionally jump.
     FusedF32ConstFGtJumpIfZeroF(f32, i32),
     /// if !(locals[n] > const) jump. Pop 0, conditionally jump.
-    FusedGetF32ConstFGtJumpIfZeroF(u16, f32, i32),
+    FusedGetF32ConstFGtJumpIfZeroF(u32, f32, i32),
 
     // === Double-window (D) ops — the f64 analogue of the float window ===
     // f64 values live in a parallel 4-slot FP register window (d0..d3),
@@ -493,11 +493,11 @@ pub enum StackOp {
     /// Push an f64 constant onto the double window.
     F64ConstD(f64),
     /// Push scalar local N (interpreted as f64) onto the double window.
-    LocalGetD(u16),
+    LocalGetD(u32),
     /// Pop top of double window into scalar local N (stored as f64 bits).
-    LocalSetD(u16),
+    LocalSetD(u32),
     /// Copy top of double window into scalar local N (don't pop).
-    LocalTeeD(u16),
+    LocalTeeD(u32),
     /// Pop and discard top of double window.
     DropD,
 
@@ -572,11 +572,11 @@ pub enum StackOp {
 
     // === Double-window fused superinstructions (mirror the F-window set) ===
     /// Push locals[a] * locals[b] onto the d-window.
-    FusedGetGetDMulD(u16, u16),
+    FusedGetGetDMulD(u32, u32),
     /// d0 += locals[a] * locals[b] (accumulate; net 0 on the d-window).
-    FusedGetGetDMulDAddD(u16, u16),
+    FusedGetGetDMulDAddD(u32, u32),
     /// d0 -= locals[a] * locals[b].
-    FusedGetGetDMulDSubD(u16, u16),
+    FusedGetGetDMulDSubD(u32, u32),
     /// Fused multiply-accumulate sum: read N (local,local) pairs, multiply
     /// each, sum with per-term add/sub from the mask, push one result.
     FusedGetGetDMulSum2D([u8; 4], u8),
@@ -598,7 +598,7 @@ pub enum StackOp {
     /// if !(d0 > const) jump; pops d0.
     FusedF64ConstDGtJumpIfZeroD(f64, i32),
     /// if !(locals[n] > const) jump. Pop 0, conditionally jump.
-    FusedGetF64ConstDGtJumpIfZeroD(u16, f64, i32),
+    FusedGetF64ConstDGtJumpIfZeroD(u32, f64, i32),
 
     // === f32x4 SIMD ops ===
     //
@@ -614,19 +614,19 @@ pub enum StackOp {
     // an assignment lands in its destination without a temp + 16-byte copy.
     /// locals[dst] = a <op> b, where b and a are addresses popped from the
     /// int window. Pushes the address of `dst`. Pop 2, push 1.
-    F32x4Add(u16),
-    F32x4Sub(u16),
-    F32x4Mul(u16),
-    F32x4Div(u16),
+    F32x4Add(u32),
+    F32x4Sub(u32),
+    F32x4Mul(u32),
+    F32x4Div(u32),
     /// locals[dst] = -a. Pop 1, push 1.
-    F32x4Neg(u16),
+    F32x4Neg(u32),
     /// locals[dst] = the four lanes on the float window (lane 0 pushed
     /// first, so f0 holds lane 3). Pops 4 from the float window, pushes
     /// the destination address.
-    F32x4Build(u16),
+    F32x4Build(u32),
     /// locals[dst] = splat(f0). Pops 1 from the float window, pushes the
     /// destination address.
-    F32x4Splat(u16),
+    F32x4Splat(u32),
     /// Pop dst, b, a (dst on top); *dst = a <op> b. Pop 3, push 0.
     F32x4AddStore,
     F32x4SubStore,
@@ -644,17 +644,17 @@ pub enum StackOp {
     // stack at all: these read and write `locals` directly and are the
     // f32x4 analogue of FusedGetGetFMulSet and friends. Pop 0, push 0.
     /// locals[dst] = locals[a] <op> locals[b].
-    F32x4Add3(u16, u16, u16),
-    F32x4Sub3(u16, u16, u16),
-    F32x4Mul3(u16, u16, u16),
-    F32x4Div3(u16, u16, u16),
+    F32x4Add3(u32, u32, u32),
+    F32x4Sub3(u32, u32, u32),
+    F32x4Mul3(u32, u32, u32),
+    F32x4Div3(u32, u32, u32),
     /// locals[dst] = -locals[a].
-    F32x4Neg2(u16, u16),
+    F32x4Neg2(u32, u32),
     /// locals[dst] = locals[a] * locals[b] + locals[c] — the DSP workhorse,
     /// and one instruction (`fmla.4s`) once the C compiler contracts it.
-    F32x4MulAddSet(u16, u16, u16, u16),
+    F32x4MulAddSet(u32, u32, u32, u32),
     /// locals[dst] = locals[a] * locals[b] - locals[c].
-    F32x4MulSubSet(u16, u16, u16, u16),
+    F32x4MulSubSet(u32, u32, u32, u32),
 
     Halt,
     Nop,
@@ -665,7 +665,7 @@ pub struct StackFunction {
     pub name: String,
     pub param_count: u8,
     /// Number of scalar local slots (includes params).
-    pub local_count: u16,
+    pub local_count: u32,
     /// Bytes of memory-backed local storage.
     pub local_memory: u32,
     /// The instruction stream.

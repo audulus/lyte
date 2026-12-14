@@ -2529,16 +2529,16 @@ HANDLER(op_f32x4_neg2) {
 HANDLER(op_f32x4_muladd_set) {
     v4f a = load_v4f(locals + pc->imm[0]);
     v4f b = load_v4f(locals + pc->imm[1]);
-    v4f c = load_v4f(locals + (pc->imm[2] & 0xFFFFu));
-    store_v4f(locals + (pc->imm[2] >> 16), a * b + c);
+    v4f c = load_v4f(locals + (pc->imm[2] & 0xFFFFFFFFu));
+    store_v4f(locals + (pc->imm[2] >> 32), a * b + c);
     NEXT();
 }
 
 HANDLER(op_f32x4_mulsub_set) {
     v4f a = load_v4f(locals + pc->imm[0]);
     v4f b = load_v4f(locals + pc->imm[1]);
-    v4f c = load_v4f(locals + (pc->imm[2] & 0xFFFFu));
-    store_v4f(locals + (pc->imm[2] >> 16), a * b - c);
+    v4f c = load_v4f(locals + (pc->imm[2] & 0xFFFFFFFFu));
+    store_v4f(locals + (pc->imm[2] >> 32), a * b - c);
     NEXT();
 }
 
