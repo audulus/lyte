@@ -1,0 +1,37 @@
+// Just under the 1 MB locals cap (the other lets in main count too).
+// The VM's local slot indices used to be u16 (8-byte units), so a frame
+// of 512 KB or more wrapped: the frame looked tiny and a callee's frame
+// landed on top of the caller's big array.
+//
+// The stack backend still has u16 slot operands and fails this.
+// skip-backend: stack
+//
+// expected stdout:
+// compilation successful
+// ok
+
+fill(n: i32) -> i32 {
+    var y: [i32; 16]
+    for i in 0 .. 16 {
+        y[i] = n
+    }
+    y[3]
+}
+
+main {
+    var x: [i32; 262000]
+    for i in 0 .. 64 {
+        x[i] = 7
+    }
+    x[261999] = 7
+    let z = fill(99)
+    var bad = 0
+    for i in 0 .. 64 {
+        if x[i] != 7 {
+            bad = bad + 1
+        }
+    }
+    if bad == 0 && z == 99 && x[261999] == 7 {
+        println("ok")
+    }
+}

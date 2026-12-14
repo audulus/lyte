@@ -1,0 +1,12 @@
+// expected stdout:
+// compilation successful
+// ok
+
+// A local at the 1 MB locals cap must run on every backend. The VM used
+// to pack frame sizes and slot indices into 16 bits.
+main {
+    var x: [f32; 262144]
+    x[0] = 1.0
+    x[262143] = 2.0
+    println("ok")
+}

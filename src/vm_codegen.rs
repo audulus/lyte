@@ -337,7 +337,7 @@ fn is_inline_expr(id: ExprID, arena: &ExprArena) -> bool {
 struct SavedBindings {
     variables: HashMap<Name, Reg>,
     variable_types: HashMap<Name, TypeID>,
-    local_slots: HashMap<Name, u16>,
+    local_slots: HashMap<Name, u32>,
     reg_promoted: HashSet<Name>,
     reference_vars: HashSet<Name>,
     captured_vars: HashSet<Name>,
@@ -378,7 +378,7 @@ struct FunctionTranslator<'a> {
     reference_vars: HashSet<Name>,
 
     /// Map from variable names to their local slot indices (for addressable vars).
-    local_slots: HashMap<Name, u16>,
+    local_slots: HashMap<Name, u32>,
 
     /// `Expr::Let` ids whose value-copy is unobservable, so the binding can
     /// alias the initializer's storage instead. See `crate::copy_elision`.
@@ -388,7 +388,7 @@ struct FunctionTranslator<'a> {
     next_reg: Reg,
 
     /// Next available local slot.
-    next_slot: u16,
+    next_slot: u32,
 
     /// Total size of local variables in bytes.
     locals_size: u32,
@@ -424,7 +424,7 @@ struct FunctionTranslator<'a> {
     output_ptr: Option<Reg>,
 
     /// Local slot where the output pointer is saved (survives across calls).
-    output_ptr_slot: Option<u16>,
+    output_ptr_slot: Option<u32>,
 
     /// Tracks if a return has been emitted (so we don't emit epilogue).
     has_returned: bool,
@@ -686,7 +686,7 @@ impl<'a> FunctionTranslator<'a> {
         // Now that translation is complete, place the save area after all variable
         // slots and patch SaveRegs/RestoreRegs with the actual count and offset.
         let reg_count = self.next_reg;
-        self.save_regs_offset = self.next_slot as u32 * 8;
+        self.save_regs_offset = self.next_slot * 8;
         self.locals_size = self.save_regs_offset + (reg_count as u32) * 8;
 
         for op in &mut func.code {
@@ -730,11 +730,11 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Allocate a local slot for a variable.
-    fn alloc_local(&mut self, size: u32) -> u16 {
+    fn alloc_local(&mut self, size: u32) -> u32 {
         let slot = self.next_slot;
-        let slots_needed = ((size + 7) / 8) as u16; // Round up to 8-byte slots.
+        let slots_needed = (size + 7) / 8; // Round up to 8-byte slots.
         self.next_slot += slots_needed;
-        self.locals_size += slots_needed as u32 * 8;
+        self.locals_size += slots_needed * 8;
         slot
     }
 

@@ -359,7 +359,7 @@ fn redundant_local_addr(code: &mut [Opcode]) {
 
     // Track slot → register that holds its address
     // Key: slot, Value: register
-    let mut slot_reg: std::collections::HashMap<u16, Reg> = std::collections::HashMap::new();
+    let mut slot_reg: std::collections::HashMap<u32, Reg> = std::collections::HashMap::new();
 
     for i in 0..code.len() {
         // Clear tracking at jump targets (control flow merge point)
@@ -469,6 +469,11 @@ fn fuse_local_access(code: &mut Vec<Opcode>) {
             if uses[addr_reg as usize] != 1 {
                 continue;
             }
+            // The fused ops encode the slot in 16 bits; leave far slots unfused.
+            if slot > u16::MAX as u32 {
+                continue;
+            }
+            let slot = slot as u16;
             match code[i + 1] {
                 Opcode::Load32 { dst, addr } if addr == addr_reg => {
                     code[i] = Opcode::LoadSlot32 { dst, slot };

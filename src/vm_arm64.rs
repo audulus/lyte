@@ -236,6 +236,13 @@ impl VM {
             return 0;
         }
 
+        // The entry frame must fit in the locals buffer; later frames are
+        // checked by CALL.
+        if linked.func_locals[program.entry as usize] as usize > self.locals.len() {
+            self.trap = Some("stack overflow");
+            return 0;
+        }
+
         // Pre-allocate call stack
         let mut call_stack = Vec::with_capacity(MAX_CALL_DEPTH);
         call_stack.resize(
@@ -306,6 +313,13 @@ impl VM {
         self.registers = [0; 256];
         self.cancelled = false;
         self.trap = None;
+
+        // The entry frame must fit in the locals buffer; later frames are
+        // checked by CALL.
+        if linked.func_locals[func_idx as usize] as usize > self.locals.len() {
+            self.trap = Some("stack overflow");
+            return 0;
+        }
 
         // Pre-allocate call stack
         let mut call_stack = Vec::with_capacity(MAX_CALL_DEPTH);

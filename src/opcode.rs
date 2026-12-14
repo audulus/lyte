@@ -593,7 +593,7 @@ pub enum Opcode {
     /// Get address of local variable slot
     LocalAddr {
         dst: Reg,
-        slot: u16,
+        slot: u32,
     },
 
     /// Get address of global variable at offset

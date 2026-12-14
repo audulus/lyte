@@ -319,6 +319,8 @@ pub(crate) mod tags {
     pub const F32X4_NEG: u8 = 174; // AB: A=dst, B=src
     pub const I64_TO_I32: u8 = 175; // AB: A=dst, B=src (sign-extend low 32 bits)
     pub const MEM_ZERO_WIDE: u8 = 176; // A+data: A=dst, next word=size
+    pub const LOCAL_ADDR_WIDE: u8 = 177; // A+data: A=dst, next word=slot
+    pub const ALLOC_LOCALS_WIDE: u8 = 178; // data: next word=size
     pub const CALL_EXTERN: u8 = 160; // AD: A=args_start|arg_count, D=extern_index
 }
 
@@ -329,12 +331,18 @@ pub(crate) const MAX_EXTERN_ARGS: usize = 16;
 /// Must be a hard cap — an unbounded Vec would grow until OOM.
 pub const MAX_CALL_DEPTH: usize = 4096;
 
-/// Maximum byte size of the locals stack before the VM traps with
-/// "stack overflow". Caps the dynamic resize of `self.locals` so a
-/// function with a big local array can't eat all RAM through recursion.
-/// Matches the asm backend's pre-allocated 1 MB locals buffer so the
-/// same recursive program traps the same way on both.
+/// Maximum total byte size of one function's declared locals. Larger
+/// frames are rejected at compile time so every backend agrees.
 pub const MAX_LOCALS_BYTES: usize = 1024 * 1024;
+
+/// Size of the interpreters' locals stack. A call that would push the
+/// stack past this traps with "stack overflow", which catches runaway
+/// recursion. It is bigger than `MAX_LOCALS_BYTES` so a function at the
+/// locals cap still has room for its temporaries, saved registers and
+/// callees. Both the Rust and asm interpreters preallocate it (zeroed
+/// pages, so untouched memory isn't committed) and never reallocate it:
+/// registers hold raw pointers into it.
+pub const LOCALS_STACK_BYTES: usize = 2 * MAX_LOCALS_BYTES;
 
 /// Call an extern function pointer using libffi's low-level API (no heap allocation).
 ///
@@ -751,7 +759,15 @@ impl LinkedProgram {
                 }
             }
             // Addressing — AD
-            Opcode::LocalAddr { dst, slot } => PackedOp::ad(tags::LOCAL_ADDR, r(dst), slot as i16),
+            Opcode::LocalAddr { dst, slot } => {
+                if slot <= u16::MAX as u32 {
+                    PackedOp::ad(tags::LOCAL_ADDR, r(dst), slot as u16 as i16)
+                } else {
+                    ops.push(PackedOp::abc(tags::LOCAL_ADDR_WIDE, r(dst), 0, 0));
+                    ops.push(PackedOp::data(slot));
+                    return;
+                }
+            }
             Opcode::GlobalAddr { dst, offset } => {
                 if (0..=u16::MAX as i32).contains(&offset) {
                     PackedOp::ad(tags::GLOBAL_ADDR, r(dst), offset as i16)
@@ -825,12 +841,13 @@ impl LinkedProgram {
             Opcode::ReturnReg { src } => PackedOp::abc(tags::RETURN_REG, r(src), 0, 0),
             // Stack frame — AD or ABC
             Opcode::AllocLocals { size } => {
-                assert!(
-                    size <= u16::MAX as u32,
-                    "AllocLocals size {} out of u16 range",
-                    size
-                );
-                PackedOp::ad(tags::ALLOC_LOCALS, 0, size as u16 as i16)
+                if size <= u16::MAX as u32 {
+                    PackedOp::ad(tags::ALLOC_LOCALS, 0, size as u16 as i16)
+                } else {
+                    ops.push(PackedOp::abc(tags::ALLOC_LOCALS_WIDE, 0, 0, 0));
+                    ops.push(PackedOp::data(size));
+                    return;
+                }
             }
             Opcode::MemCopy { dst, src, size } => {
                 if size <= 255 {
@@ -960,7 +977,7 @@ pub struct VMFunction {
     pub param_count: u8,
 
     /// Number of local variable slots (in 8-byte units)
-    pub local_slots: u16,
+    pub local_slots: u32,
 
     /// Size of locals area in bytes
     pub locals_size: u32,
@@ -972,7 +989,7 @@ pub struct VMFunction {
     pub reg_names: Vec<(Reg, String)>,
 
     /// Debug info: local slot → variable name (for slot-based variables)
-    pub slot_names: Vec<(u16, String)>,
+    pub slot_names: Vec<(u32, String)>,
 }
 
 impl VMFunction {
@@ -1156,7 +1173,7 @@ impl VM {
     pub fn new() -> Self {
         Self {
             registers: [0; 256],
-            locals: vec![0; 1024 * 1024], // 1MB stack
+            locals: vec![0; LOCALS_STACK_BYTES],
             call_stack: Vec::with_capacity(1024),
             heap: vec![0; 1024 * 1024], // 1MB heap
             globals: Vec::new(),        // Allocated when program runs
@@ -1362,6 +1379,10 @@ impl VM {
         let regs = self.registers.as_mut_ptr();
         let mut ip: usize = linked.func_offsets[func_idx as usize];
         let mut locals_base: usize = 0;
+        if linked.func_locals[func_idx as usize] as usize > self.locals.len() {
+            self.trap = Some("stack overflow");
+            return 0;
+        }
         let mut cancel_counter: i32 = crate::cancel::CANCEL_CHECK_INTERVAL;
 
         loop {
@@ -1811,6 +1832,12 @@ impl VM {
                         let offset = locals_base + (op.d_u16() as usize) * 8;
                         r_set!(op.a(), self.locals.as_ptr().add(offset) as u64);
                     }
+                    tags::LOCAL_ADDR_WIDE => {
+                        let slot = (*ops.add(ip)).0 as usize;
+                        ip += 1;
+                        let offset = locals_base + slot * 8;
+                        r_set!(op.a(), self.locals.as_ptr().add(offset) as u64);
+                    }
                     tags::LOAD_SLOT32 => {
                         let offset = locals_base + (op.d_u16() as usize) * 8;
                         let ptr = self.locals.as_ptr().add(offset);
@@ -2037,12 +2064,9 @@ impl VM {
                         }
 
                         let needed = locals_base + linked.func_locals[func as usize] as usize;
-                        if needed > MAX_LOCALS_BYTES {
+                        if needed > self.locals.len() {
                             self.trap = Some("stack overflow");
                             return 0;
-                        }
-                        if needed > self.locals.len() {
-                            self.locals.resize(needed * 2, 0);
                         }
                     }
 
@@ -2122,7 +2146,8 @@ impl VM {
 
                         let needed = locals_base + linked.func_locals[func_idx as usize] as usize;
                         if needed > self.locals.len() {
-                            self.locals.resize(needed * 2, 0);
+                            self.trap = Some("stack overflow");
+                            return 0;
                         }
                     }
 
@@ -2210,15 +2235,20 @@ impl VM {
                         }
                     }
 
-                    tags::ALLOC_LOCALS => {
-                        let size = op.d_u16() as usize;
+                    tags::ALLOC_LOCALS | tags::ALLOC_LOCALS_WIDE => {
+                        let size = if op.tag() == tags::ALLOC_LOCALS {
+                            op.d_u16() as usize
+                        } else {
+                            let size = (*ops.add(ip)).0 as usize;
+                            ip += 1;
+                            size
+                        };
                         let needed = locals_base + size;
                         if needed > self.locals.len() {
-                            self.locals.resize(needed * 2, 0);
+                            self.trap = Some("stack overflow");
+                            return 0;
                         }
-                        for i in 0..size {
-                            self.locals[locals_base + i] = 0;
-                        }
+                        self.locals[locals_base..needed].fill(0);
                     }
 
                     tags::MEM_COPY => {
@@ -2603,7 +2633,7 @@ impl fmt::Display for VMFunction {
         }
 
         // Build slot → name map.
-        let mut slot_name: std::collections::HashMap<u16, &str> = std::collections::HashMap::new();
+        let mut slot_name: std::collections::HashMap<u32, &str> = std::collections::HashMap::new();
         for (slot, name) in &self.slot_names {
             slot_name.insert(*slot, name);
         }
@@ -2611,7 +2641,7 @@ impl fmt::Display for VMFunction {
         for (i, op) in self.code.iter().enumerate() {
             let marker = if targets.contains(&i) { "=>" } else { "  " };
             let comment = match op {
-                Opcode::LocalAddr { slot, .. } => slot_name.get(&(*slot as u16)).copied(),
+                Opcode::LocalAddr { slot, .. } => slot_name.get(slot).copied(),
                 _ => None,
             };
             match comment {
@@ -3145,6 +3175,65 @@ mod tests {
         let mut vm = VM::new();
         let result = vm.run(&program);
         assert_eq!(result, 12345);
+    }
+
+    /// Program with a 1 MB frame that exercises the wide AllocLocals and
+    /// LocalAddr encodings: stores `value` (if any) to a far slot, then
+    /// returns what that slot holds.
+    fn wide_frame_program(value: Option<i64>) -> VMProgram {
+        let size = MAX_LOCALS_BYTES as u32;
+        let slot = 100_000; // > u16::MAX, < size / 8
+        let mut func = VMFunction::new("test");
+        func.locals_size = size;
+        func.emit(Opcode::AllocLocals { size });
+        func.emit(Opcode::LocalAddr { dst: 1, slot });
+        if let Some(value) = value {
+            func.emit(Opcode::LoadImm { dst: 0, value });
+            func.emit(Opcode::Store32 { addr: 1, src: 0 });
+        }
+        func.emit(Opcode::Load32 { dst: 0, addr: 1 });
+        func.emit(Opcode::Return);
+        let mut program = VMProgram::new();
+        program.entry = program.add_function(func);
+        program
+    }
+
+    #[test]
+    fn test_wide_alloc_locals_and_local_addr() {
+        let mut vm = VM::new();
+        assert_eq!(vm.run(&wide_frame_program(Some(777))), 777);
+        assert_eq!(vm.trap, None);
+        // AllocLocals must re-zero the slot the first run wrote.
+        assert_eq!(vm.run(&wide_frame_program(None)), 0);
+        assert_eq!(vm.trap, None);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn test_wide_alloc_locals_and_local_addr_asm() {
+        let mut vm = VM::new();
+        assert_eq!(vm.run_asm(&wide_frame_program(Some(777))), 777);
+        assert_eq!(vm.trap, None);
+        assert_eq!(vm.run_asm(&wide_frame_program(None)), 0);
+        assert_eq!(vm.trap, None);
+    }
+
+    #[test]
+    fn test_entry_frame_too_large_traps() {
+        let mut func = VMFunction::new("test");
+        func.locals_size = LOCALS_STACK_BYTES as u32 + 8;
+        func.emit(Opcode::Return);
+        let mut program = VMProgram::new();
+        program.entry = program.add_function(func);
+        let mut vm = VM::new();
+        vm.run(&program);
+        assert_eq!(vm.trap, Some("stack overflow"));
+        #[cfg(target_arch = "aarch64")]
+        {
+            let mut vm = VM::new();
+            vm.run_asm(&program);
+            assert_eq!(vm.trap, Some("stack overflow"));
+        }
     }
 
     #[test]
