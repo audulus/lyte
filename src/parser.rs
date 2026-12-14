@@ -297,6 +297,9 @@ fn binop(tok: &Token, lhs: ExprID, rhs: ExprID) -> Expr {
 }
 
 fn parse_lambda(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
+    // A lambda's location is its opening `|` (or `||`), not the end of its
+    // body, so errors about the lambda point at its parameter list.
+    let loc = cx.lex.loc;
     if cx.lex.tok == Token::Or {
         // || is a zero-arg lambda
         cx.next();
@@ -306,7 +309,7 @@ fn parse_lambda(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext)
                 params: vec![],
                 body,
             },
-            cx.lex.loc,
+            loc,
         )
     } else if cx.lex.tok == Token::Pipe {
         cx.next();
@@ -315,7 +318,7 @@ fn parse_lambda(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext)
 
         let body = parse_lambda(arena, typevars, cx);
 
-        arena.add(Expr::Lambda { params, body }, cx.lex.loc)
+        arena.add(Expr::Lambda { params, body }, loc)
     } else {
         parse_expr(arena, typevars, cx)
     }
