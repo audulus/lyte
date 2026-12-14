@@ -1,0 +1,39 @@
+// expected stdout:
+// compilation successful
+// 41
+// 8
+// 8
+
+// Unaligned struct fields in globals: i32 at 545, f64 at 549, f32x4 at 558
+// in the globals buffer. Globals belong to the host, so unlike locals the
+// optimizer can't fold these loads and stores away, and backends must emit
+// real unaligned accesses. (unaligned_fields.lyte uses locals, which LLVM
+// folds to constants.) The LLVM backend marks the f32x4 store 16-byte
+// aligned; on x86 an aligned vector store to this address can fault.
+
+struct B { c: u8, n: i32, d: f64 }
+struct C { c: u8, v: f32x4 }
+
+var pad: u8
+var gb: B
+var gc: C
+
+setup {
+    gb.n = 40
+    gb.d = 4.25f64
+    gc.v = f32x4(1.0, 2.0, 3.0, 4.0)
+}
+
+step {
+    gc.v = gc.v + gc.v
+    gb.d = gb.d * 2.0f64
+    gb.n = gb.n + 1
+}
+
+main {
+    setup()
+    step()
+    print(gb.n)
+    print(gb.d as i32)
+    print(gc.v.w as i32)
+}
