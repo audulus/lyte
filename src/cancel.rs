@@ -35,6 +35,22 @@ pub const CANCEL_CHECK_INTERVAL: i32 = 1024;
 /// reflects the CURRENT depth (not total call count).
 pub const MAX_CALL_DEPTH: i32 = 4096;
 
+/// Frame bytes that cost one extra unit of the call-depth budget.
+pub const CALL_DEPTH_UNIT_BYTES: usize = 1024;
+
+/// How much of the `MAX_CALL_DEPTH` budget a call to a function with an
+/// estimated `frame_bytes` frame takes: 1, plus 1 per KB of frame. Small
+/// frames cost 1, so ordinary recursion traps at the same depth as before.
+/// Large frames cost more, so recursion through them traps with "call stack
+/// overflow" before it overruns the native stack: the budget bounds frames
+/// counted this way to about `MAX_CALL_DEPTH` KB (4 MB).
+pub fn call_depth_cost(frame_bytes: usize) -> i32 {
+    let units = frame_bytes / CALL_DEPTH_UNIT_BYTES;
+    // Frames are capped at MAX_LOCALS_BYTES (1024 units) at compile time;
+    // the clamp just keeps the i32 conversion safe.
+    1 + units.min(MAX_CALL_DEPTH as usize) as i32
+}
+
 /// Trap reason codes written to the globals TRAP_REASON_OFFSET slot
 /// before the helper longjmps back to the host entry point.
 /// Must stay in sync with the VM and stack backends.

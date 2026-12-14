@@ -162,6 +162,52 @@ fn check_frame_sizes(f: &FuncDecl, decls: &DeclTable, errors: &mut Vec<(Loc, Str
     errors.extend(frame_size_errors(f, decls, &elidable_lets));
 }
 
+/// Estimated stack bytes of the native frame whose body is `root` (the
+/// function's body, or a lambda's). Lambdas inside it are left out, since
+/// each runs in its own frame. The JIT backends use this to weight their
+/// call-depth budget by frame size.
+pub fn estimated_frame_bytes(
+    f: &FuncDecl,
+    root: ExprID,
+    elidable_lets: &std::collections::HashSet<ExprID>,
+    decls: &DeclTable,
+) -> usize {
+    measure_frame(f, root, elidable_lets, decls, &mut vec![]).0
+}
+
+/// Sums the stack slots of the frame whose body is `root`. Returns the
+/// total and where it first went over `MAX_LOCALS_BYTES`, and appends the
+/// bodies of lambdas found inside to `lambdas` instead of counting them.
+fn measure_frame(
+    f: &FuncDecl,
+    root: ExprID,
+    elidable_lets: &std::collections::HashSet<ExprID>,
+    decls: &DeclTable,
+    lambdas: &mut Vec<ExprID>,
+) -> (usize, Option<Loc>) {
+    let mut total: usize = 0;
+    let mut first_over: Option<Loc> = None;
+    // Explicit worklist: deeply nested expressions must not overflow the
+    // compiler's own stack. Children are pushed in reverse so they pop in
+    // source order, and the error points at the expression that takes the
+    // frame over the limit.
+    let mut work = vec![root];
+    while let Some(id) = work.pop() {
+        let expr = &f.arena.exprs[id];
+        if let Expr::Lambda { body, .. } = expr {
+            // The lambda's body runs in its own frame, not this one.
+            lambdas.push(*body);
+            continue;
+        }
+        total = total.saturating_add(frame_slot_bytes(f, id, elidable_lets, decls));
+        if total > crate::vm::MAX_LOCALS_BYTES && first_over.is_none() {
+            first_over = Some(f.arena.locs.get(id).copied().unwrap_or(f.loc));
+        }
+        work.extend(expr.subexprs().into_iter().rev());
+    }
+    (total, first_over)
+}
+
 /// The frame-size errors for `f` and its lambdas, treating the `let`s in
 /// `elidable_lets` as taking no stack space.
 fn frame_size_errors(
@@ -181,26 +227,9 @@ fn frame_size_errors(
     let mut next_root = 0;
     while let Some(&(root, is_lambda)) = roots.get(next_root) {
         next_root += 1;
-        let mut total: usize = 0;
-        let mut first_over: Option<Loc> = None;
-        // Explicit worklist: deeply nested expressions must not overflow
-        // the compiler's own stack. Children are pushed in reverse so they
-        // pop in source order, and the error points at the expression that
-        // takes the frame over the limit.
-        let mut work = vec![root];
-        while let Some(id) = work.pop() {
-            let expr = &f.arena.exprs[id];
-            if let Expr::Lambda { body, .. } = expr {
-                // The lambda's body runs in its own frame, not this one.
-                roots.push((*body, true));
-                continue;
-            }
-            total = total.saturating_add(frame_slot_bytes(f, id, elidable_lets, decls));
-            if total > crate::vm::MAX_LOCALS_BYTES && first_over.is_none() {
-                first_over = Some(f.arena.locs.get(id).copied().unwrap_or(f.loc));
-            }
-            work.extend(expr.subexprs().into_iter().rev());
-        }
+        let mut lambdas = vec![];
+        let (total, first_over) = measure_frame(f, root, elidable_lets, decls, &mut lambdas);
+        roots.extend(lambdas.into_iter().map(|body| (body, true)));
         if let Some(loc) = first_over {
             let what = if is_lambda {
                 format!("a lambda in `{}`", fn_name)
