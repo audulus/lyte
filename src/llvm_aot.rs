@@ -28,7 +28,7 @@
 
 use crate::decl::*;
 use crate::llvm_jit::{
-    build_module, run_default_passes, AotConfig, LLVMJITState,
+    build_module, relax_memory_alignment, run_default_passes, AotConfig, LLVMJITState,
 };
 use crate::{DeclTable, Name};
 
@@ -188,6 +188,8 @@ pub fn compile_aot(
     emit_entry_wrappers(&mut state, &entries, prefix, &mut public_names)?;
     emit_weak_hooks(&mut state, prefix, &mut public_names);
     set_internal_linkage(&mut state, &public_names);
+    // The wrappers read and write entry-point arguments through pointers.
+    relax_memory_alignment(&state.module);
 
     // Verify after our edits so problems surface here, not after opt.
     state

@@ -1557,8 +1557,8 @@ impl VM {
                         let a_ptr = r!(op.b()) as *const f32;
                         let b_ptr = r!(op.c()) as *const f32;
                         for lane in 0..4 {
-                            let a_val = *a_ptr.add(lane);
-                            let b_val = *b_ptr.add(lane);
+                            let a_val = std::ptr::read_unaligned(a_ptr.add(lane));
+                            let b_val = std::ptr::read_unaligned(b_ptr.add(lane));
                             let result = match op.tag() {
                                 tags::F32X4_ADD => a_val + b_val,
                                 tags::F32X4_SUB => a_val - b_val,
@@ -1566,14 +1566,14 @@ impl VM {
                                 tags::F32X4_DIV => a_val / b_val,
                                 _ => unreachable!(),
                             };
-                            *dst_ptr.add(lane) = result;
+                            std::ptr::write_unaligned(dst_ptr.add(lane), result);
                         }
                     }
                     tags::F32X4_NEG => {
                         let dst_ptr = r!(op.a()) as *mut f32;
                         let src_ptr = r!(op.b()) as *const f32;
                         for lane in 0..4 {
-                            *dst_ptr.add(lane) = -*src_ptr.add(lane);
+                            std::ptr::write_unaligned(dst_ptr.add(lane), -std::ptr::read_unaligned(src_ptr.add(lane)));
                         }
                     }
 
@@ -1666,10 +1666,10 @@ impl VM {
                         let fat_b = r!(op.c()) as *const u8;
                         let elem_size = (*ops.add(ip)).0 as usize;
                         ip += 1;
-                        let ptr_a = *(fat_a as *const u64) as *const u8;
-                        let len_a = *(fat_a.add(8) as *const u32) as usize;
-                        let ptr_b = *(fat_b as *const u64) as *const u8;
-                        let len_b = *(fat_b.add(8) as *const u32) as usize;
+                        let ptr_a = std::ptr::read_unaligned(fat_a as *const u64) as *const u8;
+                        let len_a = std::ptr::read_unaligned(fat_a.add(8) as *const u32) as usize;
+                        let ptr_b = std::ptr::read_unaligned(fat_b as *const u64) as *const u8;
+                        let len_b = std::ptr::read_unaligned(fat_b.add(8) as *const u32) as usize;
                         let eq = len_a == len_b
                             && std::slice::from_raw_parts(ptr_a, len_a * elem_size)
                                 == std::slice::from_raw_parts(ptr_b, len_b * elem_size);
@@ -1681,10 +1681,10 @@ impl VM {
                         let fat_b = r!(op.c()) as *const u8;
                         let elem_size = (*ops.add(ip)).0 as usize;
                         ip += 1;
-                        let ptr_a = *(fat_a as *const u64) as *const u8;
-                        let len_a = *(fat_a.add(8) as *const u32) as usize;
-                        let ptr_b = *(fat_b as *const u64) as *const u8;
-                        let len_b = *(fat_b.add(8) as *const u32) as usize;
+                        let ptr_a = std::ptr::read_unaligned(fat_a as *const u64) as *const u8;
+                        let len_a = std::ptr::read_unaligned(fat_a.add(8) as *const u32) as usize;
+                        let ptr_b = std::ptr::read_unaligned(fat_b as *const u64) as *const u8;
+                        let len_b = std::ptr::read_unaligned(fat_b.add(8) as *const u32) as usize;
                         let ne = len_a != len_b
                             || std::slice::from_raw_parts(ptr_a, len_a * elem_size)
                                 != std::slice::from_raw_parts(ptr_b, len_b * elem_size);
@@ -1695,17 +1695,17 @@ impl VM {
                     tags::SLICE_LOAD32 => {
                         // B = slice fat pointer, C = index
                         let fat_ptr = r!(op.b()) as *const u8;
-                        let data_ptr = *(fat_ptr as *const *const u8);
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const *const u8);
                         let idx = r!(op.c()) as usize;
-                        let elem = *(data_ptr.add(idx * 4) as *const i32);
+                        let elem = std::ptr::read_unaligned(data_ptr.add(idx * 4) as *const i32);
                         r_set!(op.a(), elem as i64 as u64);
                     }
                     tags::SLICE_STORE32 => {
                         // A = src value, B = slice fat pointer, C = index
                         let fat_ptr = r!(op.b()) as *const u8;
-                        let data_ptr = *(fat_ptr as *const *mut u8);
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const *mut u8);
                         let idx = r!(op.c()) as usize;
-                        *(data_ptr.add(idx * 4) as *mut i32) = r!(op.a()) as i32;
+                        std::ptr::write_unaligned(data_ptr.add(idx * 4) as *mut i32, r!(op.a()) as i32);
                     }
 
                     // Type conversions — AB
@@ -1749,36 +1749,36 @@ impl VM {
                     tags::LOAD32 => {
                         let ptr = r!(op.b());
                         self.check_ptr(ptr, 4);
-                        set_i64!(op.a(), *(ptr as *const i32) as i64);
+                        set_i64!(op.a(), std::ptr::read_unaligned(ptr as *const i32) as i64);
                     }
                     tags::LOAD64 => {
                         let ptr = r!(op.b());
                         self.check_ptr(ptr, 8);
-                        set_i64!(op.a(), *(ptr as *const i64));
+                        set_i64!(op.a(), std::ptr::read_unaligned(ptr as *const i64));
                     }
                     tags::LOAD32_OFF => {
                         let ptr = r!(op.b()).wrapping_add(op.c() as u64);
                         self.check_ptr(ptr, 4);
-                        set_i64!(op.a(), *(ptr as *const i32) as i64);
+                        set_i64!(op.a(), std::ptr::read_unaligned(ptr as *const i32) as i64);
                     }
                     tags::LOAD32_OFF_WIDE => {
                         let off = (*ops.add(ip)).0 as i64;
                         ip += 1;
                         let ptr = (r!(op.b()) as i64 + off) as u64;
                         self.check_ptr(ptr, 4);
-                        set_i64!(op.a(), *(ptr as *const i32) as i64);
+                        set_i64!(op.a(), std::ptr::read_unaligned(ptr as *const i32) as i64);
                     }
                     tags::LOAD64_OFF => {
                         let ptr = r!(op.b()).wrapping_add(op.c() as u64);
                         self.check_ptr(ptr, 8);
-                        set_i64!(op.a(), *(ptr as *const i64));
+                        set_i64!(op.a(), std::ptr::read_unaligned(ptr as *const i64));
                     }
                     tags::LOAD64_OFF_WIDE => {
                         let off = (*ops.add(ip)).0 as i64;
                         ip += 1;
                         let ptr = (r!(op.b()) as i64 + off) as u64;
                         self.check_ptr(ptr, 8);
-                        set_i64!(op.a(), *(ptr as *const i64));
+                        set_i64!(op.a(), std::ptr::read_unaligned(ptr as *const i64));
                     }
                     tags::STORE8 => {
                         let ptr = r!(op.a());
@@ -1788,12 +1788,12 @@ impl VM {
                     tags::STORE32 => {
                         let ptr = r!(op.a());
                         self.check_ptr(ptr, 4);
-                        *(ptr as *mut i32) = get_i64!(op.b()) as i32;
+                        std::ptr::write_unaligned(ptr as *mut i32, get_i64!(op.b()) as i32);
                     }
                     tags::STORE64 => {
                         let ptr = r!(op.a());
                         self.check_ptr(ptr, 8);
-                        *(ptr as *mut i64) = get_i64!(op.b());
+                        std::ptr::write_unaligned(ptr as *mut i64, get_i64!(op.b()));
                     }
                     tags::STORE8_OFF => {
                         let ptr = r!(op.a()).wrapping_add(op.c() as u64);
@@ -1810,26 +1810,26 @@ impl VM {
                     tags::STORE32_OFF => {
                         let ptr = r!(op.a()).wrapping_add(op.c() as u64);
                         self.check_ptr(ptr, 4);
-                        *(ptr as *mut i32) = get_i64!(op.b()) as i32;
+                        std::ptr::write_unaligned(ptr as *mut i32, get_i64!(op.b()) as i32);
                     }
                     tags::STORE32_OFF_WIDE => {
                         let off = (*ops.add(ip)).0 as i64;
                         ip += 1;
                         let ptr = (r!(op.a()) as i64 + off) as u64;
                         self.check_ptr(ptr, 4);
-                        *(ptr as *mut i32) = get_i64!(op.b()) as i32;
+                        std::ptr::write_unaligned(ptr as *mut i32, get_i64!(op.b()) as i32);
                     }
                     tags::STORE64_OFF => {
                         let ptr = r!(op.a()).wrapping_add(op.c() as u64);
                         self.check_ptr(ptr, 8);
-                        *(ptr as *mut i64) = get_i64!(op.b());
+                        std::ptr::write_unaligned(ptr as *mut i64, get_i64!(op.b()));
                     }
                     tags::STORE64_OFF_WIDE => {
                         let off = (*ops.add(ip)).0 as i64;
                         ip += 1;
                         let ptr = (r!(op.a()) as i64 + off) as u64;
                         self.check_ptr(ptr, 8);
-                        *(ptr as *mut i64) = get_i64!(op.b());
+                        std::ptr::write_unaligned(ptr as *mut i64, get_i64!(op.b()));
                     }
 
                     tags::LOCAL_ADDR => {
@@ -1845,12 +1845,12 @@ impl VM {
                     tags::LOAD_SLOT32 => {
                         let offset = locals_base + (op.d_u16() as usize) * 8;
                         let ptr = self.locals.as_ptr().add(offset);
-                        set_i64!(op.a(), *(ptr as *const i32) as i64);
+                        set_i64!(op.a(), std::ptr::read_unaligned(ptr as *const i32) as i64);
                     }
                     tags::STORE_SLOT32 => {
                         let offset = locals_base + (op.d_u16() as usize) * 8;
                         let ptr = self.locals.as_mut_ptr().add(offset);
-                        *(ptr as *mut i32) = get_i64!(op.a()) as i32;
+                        std::ptr::write_unaligned(ptr as *mut i32, get_i64!(op.a()) as i32);
                     }
 
                     tags::GLOBAL_ADDR => {
@@ -2113,8 +2113,8 @@ impl VM {
                     // fat_ptr points to {func_idx: i64, closure_ptr: i64}
                     tags::CALL_CLOSURE => {
                         let fat_ptr = r!(op.a()) as *const u64;
-                        let func_idx = *fat_ptr as FuncIdx;
-                        let closure_ptr_val = *fat_ptr.add(1);
+                        let func_idx = std::ptr::read_unaligned(fat_ptr) as FuncIdx;
+                        let closure_ptr_val = std::ptr::read_unaligned(fat_ptr.add(1));
                         let args_start = op.b() as usize;
                         let arg_count = op.c() as usize;
 
