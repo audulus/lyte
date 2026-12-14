@@ -55,6 +55,12 @@ struct Ctx {
     trap_reason: u32,
 }
 
+/// Frame stack size in u64 units (4 MB): room for a frame at the 1 MB
+/// declared-locals cap plus its callees. At least as big as the register
+/// VM's runtime locals stack.
+const FRAME_STACK_CAP: usize = 512 * 1024;
+const _: () = assert!(FRAME_STACK_CAP * 8 >= crate::vm::LOCALS_STACK_BYTES);
+
 extern "C" {
     fn stack_interp_run(ctx: *mut Ctx, entry_func: u32) -> i64;
 
@@ -970,9 +976,9 @@ fn encode_imm(op: &StackOp, func_idx: u32) -> [u64; 3] {
         | StackOp::F32x4Mul3(a, b, d)
         | StackOp::F32x4Div3(a, b, d) => [*a as u64, *b as u64, *d as u64],
         StackOp::F32x4Neg2(a, d) => [*a as u64, *d as u64, 0],
-        // imm[2] packs c in the low half, dst in the high half.
+        // imm[2] packs c in the low 32 bits, dst in the high 32 bits.
         StackOp::F32x4MulAddSet(a, b, c, d) | StackOp::F32x4MulSubSet(a, b, c, d) => {
-            [*a as u64, *b as u64, (*c as u64) | ((*d as u64) << 16)]
+            [*a as u64, *b as u64, (*c as u64) | ((*d as u64) << 32)]
         }
 
         _ => [0, 0, 0],
@@ -1051,7 +1057,7 @@ impl StackBackend {
             })
             .collect();
         let mut operand_stack: Vec<u64> = vec![0u64; 64 * 1024];
-        let frame_stack_cap: usize = 512 * 1024;
+        let frame_stack_cap: usize = FRAME_STACK_CAP;
         let mut frame_stack: Vec<u64> = vec![0u64; frame_stack_cap];
         let float_stack_cap: usize = 64 * 1024;
         let mut float_stack: Vec<f32> = vec![0.0f32; float_stack_cap];

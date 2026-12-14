@@ -3,6 +3,12 @@
 use crate::stack_ir::{StackExternRet, StackOp, StackProgram};
 use crate::vm::{print_output, println_output};
 
+/// Size of the memory-backed locals buffer. Matches the C stack
+/// interpreter's frame stack: room for a frame at the 1 MB declared-locals
+/// cap (`crate::vm::MAX_LOCALS_BYTES`) plus its callees.
+const LOCAL_MEMORY_BYTES: usize = 4 * 1024 * 1024;
+const _: () = assert!(LOCAL_MEMORY_BYTES >= crate::vm::LOCALS_STACK_BYTES);
+
 struct CallFrame {
     func_idx: u32,
     ip: usize,
@@ -15,11 +21,19 @@ pub struct StackVM {
     operand_stack: Vec<u64>,
     call_stack: Vec<CallFrame>,
     globals: Vec<u8>,
+    /// Bump-allocated memory-backed locals. Allocated once at a fixed size
+    /// and never resized: `LocalAddr` hands out raw pointers into it, which
+    /// a reallocation would leave dangling.
     local_memory: Vec<u8>,
+    /// Bytes of `local_memory` in use by live frames.
+    local_memory_top: usize,
     closure_ptr: u64,
 
     /// Set to true if execution was cancelled via the callback.
     pub cancelled: bool,
+
+    /// Set when execution stopped on a trap, such as "stack overflow".
+    pub error: Option<&'static str>,
 
     /// Cancel callback, polled at backward jumps. Returns true to cancel.
     cancel_callback: Option<unsafe extern "C" fn(*mut u8) -> bool>,
@@ -46,9 +60,11 @@ impl StackVM {
             operand_stack: Vec::with_capacity(1024),
             call_stack: Vec::with_capacity(256),
             globals: Vec::new(),
-            local_memory: Vec::with_capacity(64 * 1024),
+            local_memory: vec![0; LOCAL_MEMORY_BYTES],
+            local_memory_top: 0,
             closure_ptr: 0,
             cancelled: false,
+            error: None,
             cancel_callback: None,
             cancel_userdata: std::ptr::null_mut(),
         }
@@ -109,22 +125,34 @@ impl StackVM {
         program: &StackProgram,
         func_idx: u32,
         args: &[u64],
-    ) -> (Vec<u64>, usize) {
+    ) -> Option<(Vec<u64>, usize)> {
         let func = &program.functions[func_idx as usize];
         let alloc_count = (func.local_count as usize).max(3);
         let mut new_locals = vec![0u64; alloc_count];
         for (i, &arg) in args.iter().enumerate() {
             new_locals[i] = arg;
         }
-        let lm_base = self.local_memory.len();
-        self.local_memory
-            .resize(lm_base + func.local_memory as usize, 0);
-        (new_locals, lm_base)
+        let lm_base = self.local_memory_top;
+        let lm_top = lm_base + func.local_memory as usize;
+        if lm_top > self.local_memory.len() {
+            self.error = Some("stack overflow");
+            return None;
+        }
+        // Frames reuse memory freed by returned callees, so zero it.
+        self.local_memory[lm_base..lm_top].fill(0);
+        self.local_memory_top = lm_top;
+        Some((new_locals, lm_base))
     }
 
     pub fn run(&mut self, program: &StackProgram) -> i64 {
         self.globals.resize(program.globals_size, 0);
         self.cancelled = false;
+        self.error = None;
+        // A cancelled or trapped run returns mid-call and leaves its frames
+        // behind; start clean so they can't be resumed.
+        self.call_stack.clear();
+        self.operand_stack.clear();
+        self.local_memory_top = 0;
 
         // Nothing to run: no entry point was resolved at compile time, so
         // program.entry is a meaningless default.
@@ -133,7 +161,9 @@ impl StackVM {
         }
 
         let mut func_idx = program.entry;
-        let (mut locals, mut lm_base) = self.enter_function(program, func_idx, &[]);
+        let Some((mut locals, mut lm_base)) = self.enter_function(program, func_idx, &[]) else {
+            return 0;
+        };
         let mut ip: usize = 0;
         let mut os_base = self.operand_stack.len();
         let mut cancel_counter: i32 = crate::cancel::CANCEL_CHECK_INTERVAL;
@@ -143,7 +173,7 @@ impl StackVM {
             if ip >= func.ops.len() {
                 // Implicit return void at end of function.
                 if let Some(frame) = self.call_stack.pop() {
-                    self.local_memory.truncate(lm_base);
+                    self.local_memory_top = lm_base;
                     self.operand_stack.truncate(frame.operand_stack_base);
                     func_idx = frame.func_idx;
                     ip = frame.ip;
@@ -624,8 +654,11 @@ impl StackVM {
                     func_idx = func;
                     ip = 0;
                     os_base = self.operand_stack.len();
-                    let (new_locals, new_lm_base) =
-                        self.enter_function(program, func_idx, &arg_values);
+                    let Some((new_locals, new_lm_base)) =
+                        self.enter_function(program, func_idx, &arg_values)
+                    else {
+                        return 0;
+                    };
                     locals = new_locals;
                     lm_base = new_lm_base;
                 }
@@ -771,8 +804,11 @@ impl StackVM {
                     func_idx = target;
                     ip = 0;
                     os_base = self.operand_stack.len();
-                    let (new_locals, new_lm_base) =
-                        self.enter_function(program, func_idx, &arg_values);
+                    let Some((new_locals, new_lm_base)) =
+                        self.enter_function(program, func_idx, &arg_values)
+                    else {
+                        return 0;
+                    };
                     locals = new_locals;
                     lm_base = new_lm_base;
                 }
@@ -801,8 +837,11 @@ impl StackVM {
                     func_idx = target;
                     ip = 0;
                     os_base = self.operand_stack.len();
-                    let (new_locals, new_lm_base) =
-                        self.enter_function(program, func_idx, &arg_values);
+                    let Some((new_locals, new_lm_base)) =
+                        self.enter_function(program, func_idx, &arg_values)
+                    else {
+                        return 0;
+                    };
                     locals = new_locals;
                     lm_base = new_lm_base;
                 }
@@ -810,7 +849,7 @@ impl StackVM {
                 StackOp::Return => {
                     let retval = self.pop();
                     if let Some(frame) = self.call_stack.pop() {
-                        self.local_memory.truncate(lm_base);
+                        self.local_memory_top = lm_base;
                         self.operand_stack.truncate(frame.operand_stack_base);
                         func_idx = frame.func_idx;
                         ip = frame.ip;
@@ -830,7 +869,7 @@ impl StackVM {
                 }
                 StackOp::ReturnVoid => {
                     if let Some(frame) = self.call_stack.pop() {
-                        self.local_memory.truncate(lm_base);
+                        self.local_memory_top = lm_base;
                         self.operand_stack.truncate(frame.operand_stack_base);
                         func_idx = frame.func_idx;
                         ip = frame.ip;
@@ -1023,5 +1062,110 @@ mod tests {
 
         vm.run(&program);
         assert!(vm.cancelled, "expected the infinite loop to be cancelled");
+    }
+
+    /// A pointer into a caller's memory-backed locals must stay valid after
+    /// a callee pushes a large frame. `local_memory` used to be a `Vec`
+    /// grown with `resize`, so a big callee frame could move it.
+    #[test]
+    fn test_local_addr_stable_across_large_callee() {
+        // callee: 3 MB of local memory, does nothing. (The old code broke
+        // only when the allocator moved the Vec to grow it; 3 MB did on
+        // macOS where 1 MB grew in place. The buffer-address check below
+        // doesn't depend on that.)
+        let mut callee = StackFunction::new("callee");
+        callee.local_count = 0;
+        callee.local_memory = 3 * 1024 * 1024;
+        callee.emit(StackOp::ReturnVoid);
+
+        // entry: scalar slot 0 holds the address of memory slot 0 (rebased
+        // to slot 1). Store 42 through it, call the callee, then compare
+        // the address and value afterward.
+        let mut entry = StackFunction::new("entry");
+        entry.local_count = 1;
+        entry.local_memory = 8;
+        entry.emit(StackOp::LocalAddr(1));
+        entry.emit(StackOp::LocalTee(0));
+        entry.emit(StackOp::I64Const(42));
+        entry.emit(StackOp::Store64);
+        entry.emit(StackOp::Call { func: 1, args: 0, preserve: 0 });
+        entry.emit(StackOp::LocalGet(0));
+        entry.emit(StackOp::LocalAddr(1));
+        entry.emit(StackOp::IEq);
+        entry.emit(StackOp::LocalGet(0));
+        entry.emit(StackOp::Load64);
+        entry.emit(StackOp::I64Const(42));
+        entry.emit(StackOp::IEq);
+        entry.emit(StackOp::And);
+        entry.emit(StackOp::Return);
+
+        let mut program = StackProgram::new();
+        program.entry = program.add_function(entry);
+        program.add_function(callee);
+
+        let mut vm = StackVM::new();
+        let buf = (vm.local_memory.as_ptr(), vm.local_memory.len());
+        assert_eq!(vm.run(&program), 1);
+        // The buffer itself must not move or resize, whatever the allocator
+        // does with a growing Vec.
+        assert_eq!((vm.local_memory.as_ptr(), vm.local_memory.len()), buf);
+    }
+
+    #[test]
+    fn test_local_memory_overflow_traps() {
+        let mut entry = StackFunction::new("entry");
+        entry.local_memory = (LOCAL_MEMORY_BYTES + 8) as u32;
+        entry.emit(StackOp::ReturnVoid);
+
+        let mut program = StackProgram::new();
+        program.entry = program.add_function(entry);
+        let mut vm = StackVM::new();
+        vm.run(&program);
+        assert_eq!(vm.error, Some("stack overflow"));
+    }
+
+    /// A run cancelled inside a callee must not leave its frame for the next
+    /// run on the same VM to return into.
+    #[test]
+    fn test_rerun_after_cancel_starts_clean() {
+        // callee: spins forever.
+        let mut callee = StackFunction::new("callee");
+        callee.emit(StackOp::Jump(-1));
+
+        // entry: on the first run sets global byte 0 and calls the callee,
+        // which gets cancelled. A second run sees the flag and returns 7. If
+        // the first run's frame were left on the call stack, that Return
+        // would resume it after the Call and return 99 instead.
+        let mut entry = StackFunction::new("entry");
+        entry.emit(StackOp::GlobalAddr(0));
+        entry.emit(StackOp::Load8);
+        entry.emit(StackOp::JumpIfNotZero(6));
+        entry.emit(StackOp::GlobalAddr(0));
+        entry.emit(StackOp::I64Const(1));
+        entry.emit(StackOp::Store8);
+        entry.emit(StackOp::Call { func: 1, args: 0, preserve: 0 });
+        entry.emit(StackOp::I64Const(99));
+        entry.emit(StackOp::Return);
+        entry.emit(StackOp::I64Const(7));
+        entry.emit(StackOp::Return);
+
+        let mut program = StackProgram::new();
+        program.globals_size = 8;
+        program.entry = program.add_function(entry);
+        program.add_function(callee);
+
+        static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        unsafe extern "C" fn cancel_while_flagged(_user_data: *mut u8) -> bool {
+            CANCEL.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        let mut vm = StackVM::new();
+        vm.set_cancel_callback(Some(cancel_while_flagged), std::ptr::null_mut());
+        vm.run(&program);
+        assert!(vm.cancelled);
+
+        CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(vm.run(&program), 7);
+        assert!(!vm.cancelled);
     }
 }

@@ -18,7 +18,7 @@ fn trivial_inline_body(func: &StackFunction) -> Option<Vec<StackOp>> {
     if func.local_memory != 0 {
         return None;
     }
-    if func.local_count as u8 != func.param_count {
+    if func.local_count != func.param_count as u32 {
         return None;
     }
 

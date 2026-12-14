@@ -1,0 +1,39 @@
+// f32x4 three-address ops on vectors that sit past 512 KB in the frame.
+// The stack backend packs two slot numbers into one operand for
+// multiply-add/subtract; slots past 65535 (8-byte units) need the full
+// 32 bits of each half.
+
+// expected stdout:
+// compilation successful
+// 15
+// 45
+// 95
+// 165
+// 5
+// 35
+// 85
+// 155
+// 7
+
+main {
+    var big: [i32; 160000]
+    big[0] = 7
+    big[159999] = 7
+    var a = f32x4(1.0, 2.0, 3.0, 4.0)
+    var b = f32x4(10.0, 20.0, 30.0, 40.0)
+    var c = f32x4(5.0, 5.0, 5.0, 5.0)
+    var d = a * b + c
+    show(d)
+    var e = a * b - c
+    show(e)
+    if big[0] == 7 && big[159999] == 7 {
+        println("7")
+    }
+}
+
+show(v: f32x4) {
+    print(v[0] as i32)
+    print(v[1] as i32)
+    print(v[2] as i32)
+    print(v[3] as i32)
+}
