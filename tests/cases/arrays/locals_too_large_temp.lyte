@@ -1,0 +1,14 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/locals_too_large_temp.lyte:13:12: stack frame of `main` is too large (16000000 bytes, limit is 1048576 bytes); use a global for large buffers
+//         assert(get()[0] == 0.0)
+//                ^
+
+// A large call result gets a stack slot even though it's never bound.
+var buf: [f32; 4000000]
+
+get -> [f32; 4000000] { buf }
+
+main {
+    assert(get()[0] == 0.0)
+}

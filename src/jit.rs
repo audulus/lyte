@@ -577,6 +577,10 @@ struct FunctionTranslator<'a> {
     /// When true, skip emission of call-depth prologue/epilogue.
     no_recursion: bool,
 
+    /// How much of the call-depth budget this function's frame takes; see
+    /// `crate::cancel::call_depth_cost`. Set in `translate_fn`.
+    call_depth_cost: i32,
+
     /// `Expr::Let` ids whose value-copy is unobservable, so the binding can
     /// alias the initializer's storage instead. See `crate::copy_elision`.
     elidable_lets: HashSet<ExprID>,
@@ -613,6 +617,7 @@ impl<'a> FunctionTranslator<'a> {
             lambda_counter,
             loop_stack: Vec::new(),
             no_recursion,
+            call_depth_cost: 1,
             elidable_lets: HashSet::new(),
             lambda_referenced: HashSet::new(),
         }
@@ -625,14 +630,20 @@ impl<'a> FunctionTranslator<'a> {
         // With --no-recursion the safety checker has proved the call graph
         // is a DAG, so the counter traffic is unnecessary.
         if !self.no_recursion {
+            self.call_depth_cost = call_depth_cost(crate::compiler::estimated_frame_bytes(
+                decl,
+                decl.body.unwrap(),
+                &self.elidable_lets,
+                decls,
+            ));
             self.emit_call_depth_check();
         }
         self.emit_cancel_check();
         self.translate_expr(decl.body.unwrap(), decl, decls)
     }
 
-    /// Decrement the call-depth counter at function entry. If it goes
-    /// negative, longjmp out via lyte_stack_overflow_trap. Mirrors the
+    /// Take this function's cost out of the call-depth budget at function
+    /// entry. If it goes negative, longjmp out via lyte_stack_overflow_trap. Mirrors the
     /// emit_cancel_check pattern. Called once per function entry.
     fn emit_call_depth_check(&mut self) {
         let trap_block = self.builder.create_block();
@@ -645,8 +656,8 @@ impl<'a> FunctionTranslator<'a> {
             .builder
             .ins()
             .load(I32, MemFlags::trusted(), base, CALL_DEPTH_OFFSET);
-        let one = self.builder.ins().iconst(I32, 1);
-        let new_depth = self.builder.ins().isub(depth, one);
+        let cost = self.builder.ins().iconst(I32, self.call_depth_cost as i64);
+        let new_depth = self.builder.ins().isub(depth, cost);
         self.builder
             .ins()
             .store(MemFlags::trusted(), new_depth, base, CALL_DEPTH_OFFSET);
@@ -678,17 +689,17 @@ impl<'a> FunctionTranslator<'a> {
         self.builder.seal_block(continue_block);
     }
 
-    /// Increment the call-depth counter at function exit so the depth
-    /// reflects current recursion (not total call count). Emitted just
-    /// before the function returns.
+    /// Give this function's cost back to the call-depth budget at function
+    /// exit so it reflects current recursion (not total call count).
+    /// Emitted just before the function returns.
     fn emit_call_depth_release(&mut self) {
         let base = self.globals_base.expect("globals_base not set");
         let depth = self
             .builder
             .ins()
             .load(I32, MemFlags::trusted(), base, CALL_DEPTH_OFFSET);
-        let one = self.builder.ins().iconst(I32, 1);
-        let new_depth = self.builder.ins().iadd(depth, one);
+        let cost = self.builder.ins().iconst(I32, self.call_depth_cost as i64);
+        let new_depth = self.builder.ins().iadd(depth, cost);
         self.builder
             .ins()
             .store(MemFlags::trusted(), new_depth, base, CALL_DEPTH_OFFSET);

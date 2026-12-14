@@ -1,0 +1,13 @@
+// expected stdout:
+// compilation successful
+// assert(true)
+// ok
+
+// Exactly at the 1 MB locals limit: compiles and runs on every backend.
+main {
+    var x: [f32; 262144]
+    x[0] = 1.0
+    x[262143] = 2.0
+    assert(x[0] + x[262143] == 3.0)
+    println("ok")
+}

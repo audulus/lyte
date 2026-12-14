@@ -1,0 +1,15 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/locals_too_large_lambda.lyte:10:9: stack frame of a lambda in `main` is too large (1600000 bytes, limit is 1048576 bytes); use a global for large buffers
+//             var b: [f32; 400000]
+//             ^
+
+// A lambda's locals are checked against its own frame.
+main {
+    let f = |x: i32| {
+        var b: [f32; 400000]
+        b[0] = 1.0
+        b[0]
+    }
+    assert(f(1) == 1.0)
+}

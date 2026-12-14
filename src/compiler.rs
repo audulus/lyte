@@ -108,8 +108,145 @@ pub fn check_type_sizes(decls: &DeclTable) -> Vec<(Loc, String)> {
             let loc = f.arena.locs.get(id).copied().unwrap_or(f.loc);
             check(*ty, loc, &mut errors);
         }
+
+        check_frame_sizes(f, decls, &mut errors);
     }
 
+    errors
+}
+
+/// Bytes of stack storage the backends allocate for expression `id`, or 0 if
+/// it lives in registers or borrows storage it doesn't own. Mirrors the
+/// stack slots `jit.rs` creates: `var`s, `let`s that copy an aggregate
+/// (unless copy elision proved the copy unobservable), aggregate literals,
+/// and the output slot of a call that returns through a pointer.
+fn frame_slot_bytes(
+    f: &FuncDecl,
+    id: ExprID,
+    elidable_lets: &std::collections::HashSet<ExprID>,
+    decls: &DeclTable,
+) -> usize {
+    let Some(ty) = f.types.get(id) else {
+        return 0;
+    };
+    let owns_storage = match &f.arena.exprs[id] {
+        Expr::Var(..) => true,
+        Expr::Let(..) => {
+            crate::copy_elision::is_value_aggregate(ty) && !elidable_lets.contains(&id)
+        }
+        Expr::StructLit(..) | Expr::ArrayLiteral(..) | Expr::Array(..) | Expr::Tuple(..) => true,
+        Expr::Call(..) => ty.is_ptr() && !matches!(**ty, Type::Float32x4),
+        _ => false,
+    };
+    if !owns_storage {
+        return 0;
+    }
+    ty.checked_size(decls).map_or(0, |sz| sz.max(0) as usize)
+}
+
+/// Rejects functions (and lambdas, which compile to their own functions)
+/// whose stack frame exceeds the VM's locals limit. Locals live on the
+/// native stack in the JIT backends, so a frame bigger than the thread's
+/// stack segfaults at runtime; capping it at compile time gives every
+/// backend the same error.
+fn check_frame_sizes(f: &FuncDecl, decls: &DeclTable, errors: &mut Vec<(Loc, String)>) {
+    // Without elision every aggregate `let` counts, an upper bound on the
+    // real frame. Most functions pass on that alone, so the copy-elision
+    // analysis (quadratic in block length, and recursive) only runs for
+    // frames that might be too large.
+    let no_elision = std::collections::HashSet::new();
+    if frame_size_errors(f, decls, &no_elision).is_empty() {
+        return;
+    }
+    let elidable_lets = crate::copy_elision::elidable_let_copies(f);
+    errors.extend(frame_size_errors(f, decls, &elidable_lets));
+}
+
+/// Estimated stack bytes of the native frame whose body is `root` (the
+/// function's body, or a lambda's). Lambdas inside it are left out, since
+/// each runs in its own frame. The JIT backends use this to weight their
+/// call-depth budget by frame size.
+pub fn estimated_frame_bytes(
+    f: &FuncDecl,
+    root: ExprID,
+    elidable_lets: &std::collections::HashSet<ExprID>,
+    decls: &DeclTable,
+) -> usize {
+    measure_frame(f, root, elidable_lets, decls, &mut vec![]).0
+}
+
+/// Sums the stack slots of the frame whose body is `root`. Returns the
+/// total and where it first went over `MAX_LOCALS_BYTES`, and appends the
+/// bodies of lambdas found inside to `lambdas` instead of counting them.
+fn measure_frame(
+    f: &FuncDecl,
+    root: ExprID,
+    elidable_lets: &std::collections::HashSet<ExprID>,
+    decls: &DeclTable,
+    lambdas: &mut Vec<ExprID>,
+) -> (usize, Option<Loc>) {
+    let mut total: usize = 0;
+    let mut first_over: Option<Loc> = None;
+    // Explicit worklist: deeply nested expressions must not overflow the
+    // compiler's own stack. Children are pushed in reverse so they pop in
+    // source order, and the error points at the expression that takes the
+    // frame over the limit.
+    let mut work = vec![root];
+    while let Some(id) = work.pop() {
+        let expr = &f.arena.exprs[id];
+        if let Expr::Lambda { body, .. } = expr {
+            // The lambda's body runs in its own frame, not this one.
+            lambdas.push(*body);
+            continue;
+        }
+        total = total.saturating_add(frame_slot_bytes(f, id, elidable_lets, decls));
+        if total > crate::vm::MAX_LOCALS_BYTES && first_over.is_none() {
+            first_over = Some(f.arena.locs.get(id).copied().unwrap_or(f.loc));
+        }
+        work.extend(expr.subexprs().into_iter().rev());
+    }
+    (total, first_over)
+}
+
+/// The frame-size errors for `f` and its lambdas, treating the `let`s in
+/// `elidable_lets` as taking no stack space.
+fn frame_size_errors(
+    f: &FuncDecl,
+    decls: &DeclTable,
+    elidable_lets: &std::collections::HashSet<ExprID>,
+) -> Vec<(Loc, String)> {
+    let mut errors = vec![];
+    let Some(body) = f.body else { return errors };
+    // Strip monomorphization/overload mangling (`copy$f32$4`).
+    let fn_name = f.name.split('$').next().unwrap_or_default();
+
+    // Each root is the body of one native frame: the function, then any
+    // lambdas found inside it.
+    // Processed in discovery order so errors come out in source order.
+    let mut roots = vec![(body, false)];
+    let mut next_root = 0;
+    while let Some(&(root, is_lambda)) = roots.get(next_root) {
+        next_root += 1;
+        let mut lambdas = vec![];
+        let (total, first_over) = measure_frame(f, root, elidable_lets, decls, &mut lambdas);
+        roots.extend(lambdas.into_iter().map(|body| (body, true)));
+        if let Some(loc) = first_over {
+            let what = if is_lambda {
+                format!("a lambda in `{}`", fn_name)
+            } else {
+                format!("`{}`", fn_name)
+            };
+            errors.push((
+                loc,
+                format!(
+                    "stack frame of {} is too large ({} bytes, limit is {} bytes); use a global for large buffers",
+                    what,
+                    total,
+                    crate::vm::MAX_LOCALS_BYTES
+                ),
+            ));
+        }
+    }
     errors
 }
 

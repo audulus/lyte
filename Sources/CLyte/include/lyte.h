@@ -111,6 +111,10 @@ bool lyte_program_has_entry_point(const LyteProgram* program, size_t entry_point
 /// The buffer must be at least lyte_program_get_globals_size() bytes.
 /// Returns true on success, false if cancelled, error, invalid index, or if
 /// the entry point wasn't defined in the source.
+/// On JIT backends, Lyte locals live on the calling thread's stack. The
+/// compiler allows stack frames up to 1 MB, so call from a thread with a
+/// stack larger than that, plus headroom for nested calls. A secondary
+/// pthread's 512 KB default on macOS is not enough.
 bool lyte_entry_point_call(LyteProgram* program, size_t entry_point, uint8_t* globals);
 
 // ============ Globals helpers ============

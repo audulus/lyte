@@ -1,0 +1,28 @@
+// Recursion through large frames traps before it overruns the native
+// stack. Each call weighs its frame against the call-depth budget (1 unit
+// plus 1 per KB), so twenty nested 1 MB frames trap long before using the
+// thread's 8 MB stack.
+//
+// The interpreters keep their own locals stack and report this as
+// "stack overflow" (see frame_overflow.lyte).
+//
+// skip-backend: vm
+// skip-backend: asm
+// skip-backend: stack
+//
+// expected stdout:
+// compilation successful
+//
+// expected stderr:
+// trap: call stack overflow
+
+fn recurse(n: i32) -> f32 {
+    var a: [f32; 250000]
+    a[0] = 1.0
+    if n > 0 { a[0] + recurse(n - 1) } else { a[0] }
+}
+
+main {
+    let x = recurse(20)
+    assert(x > 0.0)
+}
