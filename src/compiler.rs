@@ -116,10 +116,12 @@ pub fn check_type_sizes(decls: &DeclTable) -> Vec<(Loc, String)> {
 }
 
 /// Most parameters a function, lambda or function type may have. The VM
-/// backends encode argument counts in 8 bits, and the register VM places a
-/// call's arguments in a contiguous block of its 256 registers next to
-/// whatever else is live, so the limit leaves plenty of headroom (including
-/// for the hidden output-pointer argument of calls that return aggregates).
+/// backends encode argument counts in 8 bits (plus one for the hidden
+/// output pointer of calls that return aggregates). The register VM also
+/// can't spill: a call's arguments take a contiguous block of its 256
+/// registers alongside every other live value. A 64-argument call still
+/// leaves room for about 190 other live values
+/// (`tests/cases/checker/params_at_limit_live.lyte` checks 150).
 pub const MAX_PARAMS: usize = 64;
 
 /// An argument or parameter count (plus one for a hidden output pointer)
@@ -134,6 +136,27 @@ pub(crate) fn encoded_arg_count(count: usize, output_ptr: bool) -> u8 {
         total
     );
     total as u8
+}
+
+/// Most C-level arguments an extern function may take, not counting the
+/// context pointer every call passes first. A slice parameter is two C
+/// arguments (data pointer and length), and an aggregate result adds a
+/// trailing output pointer. The stack backend's C interpreter and codegen
+/// support 8; the register VM's libffi path supports 15.
+pub const MAX_EXTERN_C_ARGS: usize = 8;
+
+/// C-level arguments a call to extern function `f` passes, excluding the
+/// context pointer. Mirrors the expansion in the VM and stack codegen.
+fn extern_c_arg_count(f: &FuncDecl) -> usize {
+    let params: usize = f
+        .params
+        .iter()
+        .map(|p| match p.ty.as_deref() {
+            Some(Type::Slice(_)) => 2,
+            _ => 1,
+        })
+        .sum();
+    params + usize::from(f.ret.extern_returns_via_pointer())
 }
 
 fn too_many_params(what: &str, count: usize) -> String {
@@ -174,7 +197,7 @@ fn oversized_func_type(ty: TypeID) -> Option<usize> {
 /// that is reported itself.
 pub fn check_param_counts(decls: &DeclTable) -> Vec<(Loc, String)> {
     let mut errors = vec![];
-    let mut check_annotation = |ty: TypeID, loc: Loc, errors: &mut Vec<(Loc, String)>| {
+    let check_annotation = |ty: TypeID, loc: Loc, errors: &mut Vec<(Loc, String)>| {
         if let Some(count) = oversized_func_type(ty) {
             errors.push((loc, too_many_params("function type", count)));
         }
@@ -182,7 +205,16 @@ pub fn check_param_counts(decls: &DeclTable) -> Vec<(Loc, String)> {
     for decl in &decls.decls {
         match decl {
             Decl::Func(f) => {
-                if f.params.len() > MAX_PARAMS {
+                let c_args = if f.is_extern { extern_c_arg_count(f) } else { 0 };
+                if c_args > MAX_EXTERN_C_ARGS {
+                    errors.push((
+                        f.loc,
+                        format!(
+                            "extern function `{}` passes {} C-level arguments (limit is {}; a slice counts as 2 and an aggregate result adds 1)",
+                            f.name, c_args, MAX_EXTERN_C_ARGS
+                        ),
+                    ));
+                } else if f.params.len() > MAX_PARAMS {
                     let fn_name = f.name.split('$').next().unwrap_or_default();
                     errors.push((
                         f.loc,
@@ -1503,6 +1535,35 @@ mod tests {
         compiler.specialize().unwrap();
         assert!(compiler.decls.decls.len() > 0);
         compiler.run_vm().expect("VM execution failed");
+    }
+
+    /// Extern functions at the C-argument limit (8 plain arguments, four
+    /// slices, or 7 arguments plus an aggregate result's output pointer)
+    /// pass the check and compile on the register VM and stack backends.
+    #[test]
+    fn extern_c_args_at_limit_compile() {
+        let code = r#"
+            struct P { a: i32, b: i32 }
+            extern fn ok8(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32, a7: i32) -> i32
+            extern fn ok_slices(a: [f32], b: [f32], c: [f32], d: [f32])
+            extern fn ok_ret(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32) -> P
+            var b0: [f32; 4]
+            var b1: [f32; 4]
+            var b2: [f32; 4]
+            var b3: [f32; 4]
+            fn main() {
+                var r = ok8(0, 1, 2, 3, 4, 5, 6, 7)
+                ok_slices(b0, b1, b2, b3)
+                let p = ok_ret(0, 1, 2, 3, 4, 5, 6)
+            }
+        "#;
+        let mut compiler = Compiler::new();
+        compiler.quiet = true;
+        compiler.parse(code, "extern_limit.lyte");
+        assert!(compiler.check(), "check failed: {:?}", compiler.last_errors);
+        compiler.specialize().expect("specialize failed");
+        compiler.compile_vm().expect("VM compile failed");
+        compiler.compile_stack().expect("stack compile failed");
     }
 
     #[cfg(target_arch = "aarch64")]

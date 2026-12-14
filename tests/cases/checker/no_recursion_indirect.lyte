@@ -1,8 +1,8 @@
 // args: --check --no-recursion
 // expected stdout:
-// ❌ ../tests/cases/checker/no_recursion_indirect.lyte:22:27: --no-recursion: lambda in `main` is recursive
+// ❌ ../tests/cases/checker/no_recursion_indirect.lyte:22:10: --no-recursion: lambda in `main` is recursive
 //         g = (|n: i32| g(n - 1))
-//                               ^
+//              ^
 //
 // `apply(f, x)` does an indirect call through a parameter and
 // `call_it(|n| n+y, ...)` passes a lambda with a non-fn capture: both
