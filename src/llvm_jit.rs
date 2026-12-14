@@ -496,6 +496,8 @@ pub(crate) fn build_module<'ctx>(
         state.compile_function(decls, ep_decl)?;
     }
 
+    relax_memory_alignment(&state.module);
+
     if print_ir {
         print_module_ir(&state.module, "LLVM IR:");
     }
@@ -506,6 +508,45 @@ pub(crate) fn build_module<'ctx>(
         .map_err(|e| format!("LLVM module verification failed: {}", e))?;
 
     Ok((state, compile_start.elapsed()))
+}
+
+/// Marks every load and store whose address isn't directly an `alloca` as
+/// 1-byte aligned. Lyte packs struct fields and globals with no padding, so
+/// an f64 after an i32 sits at offset 4 and an f32x4 after a u8 at offset
+/// 1. LLVM otherwise assumes each access has its type's natural alignment
+/// (16 for f32x4), which is undefined behavior at those addresses and on
+/// x86 can become an aligned vector instruction that faults. A direct
+/// `alloca` access keeps its alignment: LLVM aligns the alloca for its
+/// type. On ARM64 and x86, unaligned scalar and vector loads and stores
+/// use the same instructions, so this costs nothing there.
+pub(crate) fn relax_memory_alignment(module: &Module<'_>) {
+    use inkwell::values::{InstructionOpcode, Operand};
+    let mut func = module.get_first_function();
+    while let Some(f) = func {
+        for bb in f.get_basic_blocks() {
+            let mut inst = bb.get_first_instruction();
+            while let Some(i) = inst {
+                let addr_operand = match i.get_opcode() {
+                    InstructionOpcode::Load => Some(0),
+                    InstructionOpcode::Store => Some(1),
+                    _ => None,
+                };
+                if let Some(idx) = addr_operand {
+                    let direct_alloca = matches!(
+                        i.get_operand(idx),
+                        Some(Operand::Value(BasicValueEnum::PointerValue(p)))
+                            if p.as_instruction().map(|a| a.get_opcode())
+                                == Some(InstructionOpcode::Alloca)
+                    );
+                    if !direct_alloca {
+                        i.set_alignment(1).expect("load/store alignment");
+                    }
+                }
+                inst = i.get_next_instruction();
+            }
+        }
+        func = f.get_next_function();
+    }
 }
 
 fn print_module_ir(module: &Module<'_>, header: &str) {

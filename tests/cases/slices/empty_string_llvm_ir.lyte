@@ -17,18 +17,18 @@
 //   %s = alloca ptr, align 8
 //   %s_storage = alloca i8, i64 1, align 1
 //   %gep = getelementptr inbounds i8, ptr %0, i64 4
-//   %call_depth = load i32, ptr %gep, align 4
+//   %call_depth = load i32, ptr %gep, align 1
 //   %new_depth = sub i32 %call_depth, 1
-//   store i32 %new_depth, ptr %gep, align 4
+//   store i32 %new_depth, ptr %gep, align 1
 //   %depth_neg = icmp slt i32 %new_depth, 0
 //   br i1 %depth_neg, label %call_depth_trap, label %call_depth_cont
 // call_depth_trap:                                  ; preds = %entry
 //   call void @__llvm_lyte_stack_overflow_trap(ptr %0)
 //   unreachable
 // call_depth_cont:                                  ; preds = %entry
-//   %cancel_counter = load i32, ptr %0, align 4
+//   %cancel_counter = load i32, ptr %0, align 1
 //   %new_counter = sub i32 %cancel_counter, 1
-//   store i32 %new_counter, ptr %0, align 4
+//   store i32 %new_counter, ptr %0, align 1
 //   %counter_expired = icmp sle i32 %new_counter, 0
 //   br i1 %counter_expired, label %cancel_check, label %cont
 // cancel_check:                                     ; preds = %call_depth_cont
@@ -40,7 +40,7 @@
 //   call void @llvm.memcpy.p0.p0.i64(ptr align 1 %s_storage, ptr align 1 %str, i64 1, i1 false)
 //   store ptr @__llvm_lyte_assert, ptr %fat_ptr, align 8
 //   %gep1 = getelementptr inbounds i8, ptr %fat_ptr, i64 8
-//   store ptr null, ptr %gep1, align 8
+//   store ptr null, ptr %gep1, align 1
 //   %builtin_fn_ptr = load ptr, ptr %fat_ptr, align 8
 //   %s2 = load ptr, ptr %s, align 8
 //   %ptr_add = getelementptr inbounds i8, ptr %s2, i64 0
@@ -50,7 +50,7 @@
 //   call void %builtin_fn_ptr(ptr %0, i8 %zext)
 //   store ptr @__llvm_lyte_assert, ptr %fat_ptr3, align 8
 //   %gep4 = getelementptr inbounds i8, ptr %fat_ptr3, i64 8
-//   store ptr null, ptr %gep4, align 8
+//   store ptr null, ptr %gep4, align 1
 //   %builtin_fn_ptr5 = load ptr, ptr %fat_ptr3, align 8
 //   %s6 = load ptr, ptr %s, align 8
 //   store i8 0, ptr %str7, align 1
@@ -59,9 +59,9 @@
 //   %zext8 = zext i1 %eq to i8
 //   call void %builtin_fn_ptr5(ptr %0, i8 %zext8)
 //   %gep9 = getelementptr inbounds i8, ptr %0, i64 4
-//   %call_depth_rel = load i32, ptr %gep9, align 4
+//   %call_depth_rel = load i32, ptr %gep9, align 1
 //   %new_depth_rel = add i32 %call_depth_rel, 1
-//   store i32 %new_depth_rel, ptr %gep9, align 4
+//   store i32 %new_depth_rel, ptr %gep9, align 1
 //   ret void
 // }
 // declare void @__llvm_lyte_stack_overflow_trap(ptr)
@@ -77,18 +77,18 @@
 // define void @main(ptr %0, ptr nocapture readnone %1) local_unnamed_addr {
 // entry:
 //   %gep = getelementptr inbounds i8, ptr %0, i64 4
-//   %call_depth = load i32, ptr %gep, align 4
+//   %call_depth = load i32, ptr %gep, align 1
 //   %new_depth = add i32 %call_depth, -1
-//   store i32 %new_depth, ptr %gep, align 4
+//   store i32 %new_depth, ptr %gep, align 1
 //   %depth_neg = icmp slt i32 %new_depth, 0
 //   br i1 %depth_neg, label %call_depth_trap, label %call_depth_cont
 // call_depth_trap:                                  ; preds = %entry
 //   tail call void @__llvm_lyte_stack_overflow_trap(ptr nonnull %0)
 //   unreachable
 // call_depth_cont:                                  ; preds = %entry
-//   %cancel_counter = load i32, ptr %0, align 4
+//   %cancel_counter = load i32, ptr %0, align 1
 //   %new_counter = add i32 %cancel_counter, -1
-//   store i32 %new_counter, ptr %0, align 4
+//   store i32 %new_counter, ptr %0, align 1
 //   %counter_expired = icmp slt i32 %new_counter, 1
 //   br i1 %counter_expired, label %cancel_check, label %cont
 // cancel_check:                                     ; preds = %call_depth_cont
@@ -97,9 +97,9 @@
 // cont:                                             ; preds = %cancel_check, %call_depth_cont
 //   tail call void @__llvm_lyte_assert(ptr nonnull %0, i8 1)
 //   tail call void @__llvm_lyte_assert(ptr nonnull %0, i8 1)
-//   %call_depth_rel = load i32, ptr %gep, align 4
+//   %call_depth_rel = load i32, ptr %gep, align 1
 //   %new_depth_rel = add i32 %call_depth_rel, 1
-//   store i32 %new_depth_rel, ptr %gep, align 4
+//   store i32 %new_depth_rel, ptr %gep, align 1
 //   ret void
 // }
 // declare void @__llvm_lyte_stack_overflow_trap(ptr) local_unnamed_addr
