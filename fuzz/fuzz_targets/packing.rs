@@ -11,7 +11,10 @@ struct Gen<'a> {
 }
 
 const NUM_SLOTS: u16 = 8;
-const LOCALS_SIZE: u32 = NUM_SLOTS as u32 * 8;
+/// A slot past u16::MAX, so `LocalAddr` sometimes needs the wide encoding.
+const FAR_SLOT: u32 = u16::MAX as u32 + 1;
+/// Size of locals area in bytes (covers FAR_SLOT, so AllocLocals is wide too).
+const LOCALS_SIZE: u32 = (FAR_SLOT + 1) * 8;
 
 impl<'a> Gen<'a> {
     fn new(data: &'a [u8]) -> Self {
@@ -58,6 +61,15 @@ impl<'a> Gen<'a> {
 
     fn slot(&mut self) -> u16 {
         self.next() as u16 % NUM_SLOTS
+    }
+
+    /// Slot for `LocalAddr`: usually a near slot, sometimes FAR_SLOT.
+    fn addr_slot(&mut self) -> u32 {
+        if self.next() % 4 == 0 {
+            FAR_SLOT
+        } else {
+            self.slot() as u32
+        }
     }
 
     fn gen_program(&mut self) -> Vec<Opcode> {
@@ -129,7 +141,7 @@ impl<'a> Gen<'a> {
             15 => Opcode::FMul { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
 
             // --- Memory ops (test LocalAddr / slot packing) ---
-            16 => Opcode::LocalAddr { dst: self.reg(nr), slot: self.slot() as u32 },
+            16 => Opcode::LocalAddr { dst: self.reg(nr), slot: self.addr_slot() },
             17 => Opcode::LoadSlot32 { dst: self.reg(nr), slot: self.slot() },
             18 => Opcode::StoreSlot32 { slot: self.slot(), src: self.reg(nr) },
 
@@ -237,9 +249,17 @@ fn make_memory_safe(code: &mut Vec<Opcode>) {
 
 /// Count expected packed words for a sequence of opcodes.
 fn expected_packed_count(code: &[Opcode]) -> usize {
-    // All instructions pack to 1 word, except MemEq/MemNe/SliceEq/SliceNe (2 words).
-    // Our generator doesn't produce those, so every instruction is 1 word.
-    code.len()
+    // Most instructions pack to 1 word. The 2-word forms the generator
+    // produces: ILtJump/FLtJump (always wide), and LocalAddr/AllocLocals
+    // with an operand past u16::MAX.
+    code.iter()
+        .map(|op| match op {
+            Opcode::ILtJump { .. } | Opcode::FLtJump { .. } => 2,
+            Opcode::LocalAddr { slot, .. } if *slot > u16::MAX as u32 => 2,
+            Opcode::AllocLocals { size } if *size > u16::MAX as u32 => 2,
+            _ => 1,
+        })
+        .sum()
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -257,7 +277,7 @@ fuzz_target!(|data: &[u8]| {
     // === Test 1: Packing doesn't panic ===
     let mut func = VMFunction::new("fuzz_pack");
     func.locals_size = LOCALS_SIZE;
-    func.local_slots = NUM_SLOTS as u32;
+    func.local_slots = FAR_SLOT + 1;
     func.code = code.clone();
     let mut program = VMProgram::new();
     program.entry = program.add_function(func);

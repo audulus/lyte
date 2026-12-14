@@ -13,8 +13,10 @@ struct Gen<'a> {
 
 /// Number of 8-byte local slots available to the generated program.
 const NUM_SLOTS: u16 = 8;
-/// Size of locals area in bytes.
-const LOCALS_SIZE: u32 = NUM_SLOTS as u32 * 8;
+/// A slot past u16::MAX, so `LocalAddr` sometimes needs the wide encoding.
+const FAR_SLOT: u32 = u16::MAX as u32 + 1;
+/// Size of locals area in bytes (covers FAR_SLOT, so AllocLocals is wide too).
+const LOCALS_SIZE: u32 = (FAR_SLOT + 1) * 8;
 
 impl<'a> Gen<'a> {
     fn new(data: &'a [u8]) -> Self {
@@ -45,6 +47,15 @@ impl<'a> Gen<'a> {
     /// Pick a local slot in 0..NUM_SLOTS.
     fn slot(&mut self) -> u16 {
         self.next() as u16 % NUM_SLOTS
+    }
+
+    /// Slot for `LocalAddr`: usually a near slot, sometimes FAR_SLOT.
+    fn addr_slot(&mut self) -> u32 {
+        if self.next() % 4 == 0 {
+            FAR_SLOT
+        } else {
+            self.slot() as u32
+        }
     }
 
     /// Generate a single-function program with random arithmetic,
@@ -95,7 +106,7 @@ impl<'a> Gen<'a> {
             4  => Opcode::LoadImm { dst: self.reg(nr), value: self.next_i32() as i64 },
             // IAddImm (used by fuse_offset_access)
             5  => Opcode::IAddImm { dst: self.reg(nr), src: self.reg(nr), imm: self.next() as i32 - 128 },
-            6  => Opcode::IAddImm { dst: self.reg(nr), src: self.reg(nr), imm: self.next() as i32 },
+            6  => Opcode::IAddImm { dst: self.reg(nr), src: self.reg(nr), imm: (self.next() % 128) as i32 },
             // Bitwise
             7  => Opcode::And { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
             8  => Opcode::Or  { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
@@ -122,7 +133,7 @@ impl<'a> Gen<'a> {
             }
             // === Memory operations (exercise fuse_local_access) ===
             // LocalAddr (the key instruction for fuse_local_access)
-            17 => Opcode::LocalAddr { dst: self.reg(nr), slot: self.slot() as u32 },
+            17 => Opcode::LocalAddr { dst: self.reg(nr), slot: self.addr_slot() },
             // LocalAddr + Load32 pair (fuse_local_access target)
             18 => {
                 let addr_reg = self.reg(nr);
@@ -289,7 +300,7 @@ fuzz_target!(|data: &[u8]| {
     // Build the unoptimized program.
     let mut func_unopt = VMFunction::new("fuzz");
     func_unopt.locals_size = LOCALS_SIZE;
-    func_unopt.local_slots = NUM_SLOTS as u32;
+    func_unopt.local_slots = FAR_SLOT + 1;
     func_unopt.code = code.clone();
     let mut prog_unopt = VMProgram::new();
     prog_unopt.entry = prog_unopt.add_function(func_unopt);
@@ -302,7 +313,7 @@ fuzz_target!(|data: &[u8]| {
 
     let mut func_opt = VMFunction::new("fuzz");
     func_opt.locals_size = LOCALS_SIZE;
-    func_opt.local_slots = NUM_SLOTS as u32;
+    func_opt.local_slots = FAR_SLOT + 1;
     func_opt.code = opt_code;
     let mut prog_opt = VMProgram::new();
     prog_opt.entry = prog_opt.add_function(func_opt);
