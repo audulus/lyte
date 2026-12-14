@@ -4,7 +4,7 @@
 //! Uses NOP replacement (not removal) so jump offsets stay valid.
 
 use crate::vm::{Opcode, Reg};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Sentinel value for unassigned registers in mapping vectors.
 const UNASSIGNED: Reg = Reg::MAX;
@@ -43,9 +43,25 @@ fn num_vregs(code: &[Opcode]) -> usize {
     max_r as usize + 1
 }
 
-/// Phase 1: Peephole optimizations (NOP-safe, preserves instruction indices).
-/// Returns (new_reg_count, vreg_to_preg_mapping) after register allocation.
-pub fn optimize(code: &mut Vec<Opcode>, param_count: u8) -> Option<(u8, Vec<Reg>)> {
+/// Result of register allocation.
+pub struct Allocation {
+    /// Number of physical registers used (r0..count).
+    pub reg_count: u8,
+    /// Virtual register → physical register (`UNASSIGNED` if unused).
+    pub mapping: Vec<Reg>,
+    /// 8-byte frame slots added for spilled registers. They sit right after
+    /// the function's `local_slots`, and the register save area moves past
+    /// them.
+    pub spill_slots: u32,
+    /// If spilling inserted instructions: the new index of each original
+    /// instruction, for callers that recorded instruction indices to patch.
+    pub index_map: Option<Vec<usize>>,
+}
+
+/// Phase 1: Peephole optimizations, then register allocation.
+/// `local_slots` is the number of 8-byte variable slots in the frame;
+/// spilled registers get slots after them.
+pub fn optimize(code: &mut Vec<Opcode>, param_count: u8, local_slots: u32) -> Option<Allocation> {
     if code.is_empty() {
         return None;
     }
@@ -65,8 +81,7 @@ pub fn optimize(code: &mut Vec<Opcode>, param_count: u8) -> Option<(u8, Vec<Reg>
     // Fuse compare+branch into single instructions
     fuse_compare_branch(code);
     // Register allocation: compact register numbering via linear scan
-    let (count, mapping) = register_allocation(code, param_count);
-    Some((count, mapping))
+    Some(allocate_registers(code, param_count, local_slots))
 }
 
 /// Dead code elimination: NOP any instruction that writes to a register
@@ -884,20 +899,285 @@ fn rewrite_coalesced_reg(op: &mut Opcode, old: Reg, new: Reg) {
     }
 }
 
-/// Linear scan register allocation.
+/// Register allocation for a function with no variable slots (unit tests).
+#[cfg(test)]
+fn register_allocation(code: &mut Vec<Opcode>, param_count: u8) -> (u8, Vec<Reg>) {
+    let alloc = allocate_registers(code, param_count, 0);
+    (alloc.reg_count, alloc.mapping)
+}
+
+/// Physical registers kept free when choosing how much to spill, for the
+/// short-lived registers that spill code itself loads and stores through.
+const SPILL_RESERVE: usize = 16;
+
+/// Linear scan register allocation with spilling.
 ///
 /// Maps virtual registers (0..N, potentially sparse and high-numbered) to
 /// compacted physical registers (0..M where M << N). This reduces SaveRegs
 /// count and improves cache utilization of the register file.
-fn register_allocation(code: &mut Vec<Opcode>, param_count: u8) -> (u8, Vec<Reg>) {
+///
+/// The VM has 256 registers. When a function needs more, some virtual
+/// registers are spilled to frame slots (see `spill_vregs`) and allocation
+/// is retried. Functions that fit are allocated exactly as without
+/// spilling.
+fn allocate_registers(code: &mut Vec<Opcode>, param_count: u8, local_slots: u32) -> Allocation {
     if code.is_empty() {
-        return (0, Vec::new());
+        return Allocation {
+            reg_count: 0,
+            mapping: Vec::new(),
+            spill_slots: 0,
+            index_map: None,
+        };
     }
 
     // Pre-pass: copy coalescing to eliminate moves.
     copy_coalesce(code, param_count);
 
+    // Registers created by spill code: already as short-lived as possible.
+    let mut spill_temps: HashSet<Reg> = HashSet::new();
+    let mut spill_slots: u32 = 0;
+    let mut index_map: Option<Vec<usize>> = None;
+    loop {
+        match try_assign(code, param_count, &spill_temps) {
+            Ok((new_count, mapping)) => {
+                // Patch SaveRegs/RestoreRegs BEFORE rewriting (start_reg still has
+                // virtual numbers). The save area moves past the spill slots.
+                let shift = spill_slots * 8;
+                for op in code.iter_mut() {
+                    match op {
+                        Opcode::SaveRegs { count, slot, .. } => {
+                            *count = new_count;
+                            *slot += shift;
+                        }
+                        Opcode::RestoreRegs {
+                            start_reg,
+                            count,
+                            slot,
+                        } => {
+                            if *start_reg == 1 {
+                                *count = if new_count > 1 { new_count - 1 } else { 0 };
+                            } else {
+                                *count = new_count;
+                            }
+                            *slot += shift;
+                        }
+                        _ => {}
+                    }
+                }
+
+                // Rewrite all instructions with the new register mapping.
+                for op in code.iter_mut() {
+                    op.rewrite_regs(&mapping);
+                }
+
+                return Allocation {
+                    reg_count: new_count,
+                    mapping,
+                    spill_slots,
+                    index_map,
+                };
+            }
+            Err(to_spill) => {
+                let first_slot = local_slots
+                    .checked_add(spill_slots)
+                    .expect("VM frame slots exceed u32");
+                let moved = spill_vregs(code, &to_spill, first_slot, &mut spill_temps);
+                index_map = Some(match index_map {
+                    Some(map) => map.into_iter().map(|i| moved[i]).collect(),
+                    None => moved,
+                });
+                spill_slots += to_spill.len() as u32;
+            }
+        }
+    }
+}
+
+/// Virtual registers that must stay in registers: r0 (return value), the
+/// parameters (which arrive in r0..param_count), call arguments (which
+/// must sit in a contiguous register block at the call), sources of
+/// `ReturnReg` (which run after `RestoreRegs`, when a spill load would
+/// clobber a restored caller register), and spill temporaries.
+fn unspillable_vregs(code: &[Opcode], n: usize, param_count: u8, spill_temps: &HashSet<Reg>) -> Vec<bool> {
+    let mut keep = vec![false; n];
+    for r in 0..(param_count as usize).max(1).min(n) {
+        keep[r] = true;
+    }
+    for &t in spill_temps {
+        if (t as usize) < n {
+            keep[t as usize] = true;
+        }
+    }
+    for op in code {
+        let args = match op {
+            Opcode::Call {
+                args_start,
+                arg_count,
+                ..
+            }
+            | Opcode::CallIndirect {
+                args_start,
+                arg_count,
+                ..
+            }
+            | Opcode::CallClosure {
+                args_start,
+                arg_count,
+                ..
+            }
+            | Opcode::CallExtern {
+                args_start,
+                arg_count,
+                ..
+            } => Some((*args_start as usize, *arg_count as usize)),
+            Opcode::ReturnReg { src } => Some((*src as usize, 1)),
+            _ => None,
+        };
+        if let Some((start, count)) = args {
+            for r in start..(start + count).min(n) {
+                keep[r] = true;
+            }
+        }
+    }
+    keep
+}
+
+/// Chooses registers to spill when `live` (virtual registers live at the
+/// point where allocation failed) needs `live.len()` registers but only
+/// `budget` remain. Spills the longest-lived spillable ones, enough to fit
+/// with `SPILL_RESERVE` registers to spare for the spill code's own
+/// temporaries.
+fn choose_spills(
+    mut live: Vec<Reg>,
+    budget: usize,
+    def_point: &[u32],
+    last_use: &[u32],
+    keep: &[bool],
+) -> Vec<Reg> {
+    // Unspillable registers still take room, so count them in what's needed.
+    let needed = (live.len() + SPILL_RESERVE).saturating_sub(budget).max(1);
+    live.retain(|&r| !keep[r as usize]);
+    live.sort_by_key(|&r| {
+        let r = r as usize;
+        std::cmp::Reverse(last_use[r].saturating_sub(def_point[r]))
+    });
+    live.truncate(needed);
+    assert!(
+        !live.is_empty(),
+        "register allocation: out of registers and nothing left to spill"
+    );
+    live
+}
+
+/// Rewrites `code` so each register in `vregs` lives in an 8-byte frame
+/// slot (`first_slot`, `first_slot + 1`, ...) instead of a register. Every
+/// read loads the slot into a fresh register just before the instruction;
+/// every write goes to a fresh register that is stored to the slot just
+/// after. Jump offsets are fixed up so jumps land on the inserted loads.
+/// The fresh registers are added to `temps`. Returns the new index of each
+/// original instruction.
+fn spill_vregs(
+    code: &mut Vec<Opcode>,
+    vregs: &[Reg],
+    first_slot: u32,
+    temps: &mut HashSet<Reg>,
+) -> Vec<usize> {
+    let mut slot_of: HashMap<Reg, u32> = HashMap::new();
+    for (k, &v) in vregs.iter().enumerate() {
+        slot_of.insert(v, first_slot + k as u32);
+    }
+    let mut next_vreg = num_vregs(code);
+    let mut fresh = |temps: &mut HashSet<Reg>| -> Reg {
+        assert!(
+            next_vreg <= Reg::MAX as usize - 1,
+            "register allocation: too many virtual registers to spill"
+        );
+        let r = next_vreg as Reg;
+        next_vreg += 1;
+        temps.insert(r);
+        r
+    };
+
+    let old = std::mem::take(code);
+    // group_start[i] = new index of the first instruction emitted for old
+    // instruction i (its spill loads, if any).
+    let mut group_start = Vec::with_capacity(old.len() + 1);
+    // new_index[i] = new index of old instruction i itself.
+    let mut new_index = Vec::with_capacity(old.len());
+    for op in old.iter() {
+        group_start.push(code.len());
+        let mut op = *op;
+
+        // Reads: load each spilled source into a fresh register.
+        let mut srcs = Vec::new();
+        op.for_each_src(|r| {
+            if slot_of.contains_key(&r) && !srcs.contains(&r) {
+                srcs.push(r);
+            }
+        });
+        for v in srcs {
+            let t = fresh(temps);
+            code.push(Opcode::LocalAddr {
+                dst: t,
+                slot: slot_of[&v],
+            });
+            code.push(Opcode::Load64 { dst: t, addr: t });
+            op.replace_src_reg(v, t);
+        }
+
+        // Write: define a fresh register and store it after.
+        let store = match op.get_dst() {
+            Some(d) if slot_of.contains_key(&d) => {
+                let t = fresh(temps);
+                assert!(op.set_dst(t), "spilled destination could not be redirected");
+                Some((t, slot_of[&d]))
+            }
+            _ => None,
+        };
+
+        new_index.push(code.len());
+        code.push(op);
+        if let Some((t, slot)) = store {
+            let addr = fresh(temps);
+            code.push(Opcode::LocalAddr { dst: addr, slot });
+            code.push(Opcode::Store64 { addr, src: t });
+        }
+    }
+    group_start.push(code.len());
+
+    // Fix jump offsets: a jump to old instruction t now goes to the start
+    // of t's group, so t's spill loads run first.
+    for (i, op) in old.iter().enumerate() {
+        let target = match op {
+            Opcode::Jump { offset }
+            | Opcode::JumpIfZero { offset, .. }
+            | Opcode::JumpIfNotZero { offset, .. }
+            | Opcode::ILtJump { offset, .. }
+            | Opcode::FLtJump { offset, .. } => (i as i32 + 1 + *offset) as usize,
+            _ => continue,
+        };
+        let at = new_index[i];
+        let new_offset = group_start[target] as i32 - (at as i32 + 1);
+        match &mut code[at] {
+            Opcode::Jump { offset }
+            | Opcode::JumpIfZero { offset, .. }
+            | Opcode::JumpIfNotZero { offset, .. }
+            | Opcode::ILtJump { offset, .. }
+            | Opcode::FLtJump { offset, .. } => *offset = new_offset,
+            _ => unreachable!(),
+        }
+    }
+    new_index
+}
+
+/// One linear-scan pass. Returns the register count and mapping, or the
+/// virtual registers to spill if the function needs more than 256.
+fn try_assign(
+    code: &[Opcode],
+    param_count: u8,
+    spill_temps: &HashSet<Reg>,
+) -> Result<(u8, Vec<Reg>), Vec<Reg>> {
     let n = num_vregs(code);
+    let keep = unspillable_vregs(code, n, param_count, spill_temps);
 
     // Step 1: Find live ranges.
     let (def_point, last_use, is_used) = compute_live_ranges(code);
@@ -1047,10 +1327,13 @@ fn register_allocation(code: &mut Vec<Opcode>, param_count: u8) -> (u8, Vec<Reg>
             }
 
             // Find a contiguous block of `group_size` free physical registers.
-            let block_start = (0..=(255 - group_size + 1))
-                .find(|&p| (0..group_size).all(|j| preg_free[(p + j) as usize]))
-                .expect("register allocation: no contiguous block for call args")
-                as u8;
+            let Some(block_start) = (0..=(256 - group_size as usize))
+                .find(|&p| (0..group_size as usize).all(|j| preg_free[p + j]))
+                .map(|p| p as u8)
+            else {
+                let live = live_at(start, &intervals, &pinned);
+                return Err(choose_spills(live, 256 - group_size as usize, &def_point, &last_use, &keep));
+            };
 
             // Assign the entire group.
             for j in 0..group_size {
@@ -1072,12 +1355,11 @@ fn register_allocation(code: &mut Vec<Opcode>, param_count: u8) -> (u8, Vec<Reg>
             };
             let preg = if hinted_preg != UNASSIGNED && preg_free[hinted_preg as usize] {
                 hinted_preg as u8
+            } else if let Some(p) = preg_free.iter().position(|&free| free) {
+                p as u8
             } else {
-                preg_free
-                    .iter()
-                    .position(|&free| free)
-                    .expect("register allocation: ran out of physical registers")
-                    as u8
+                let live = live_at(start, &intervals, &pinned);
+                return Err(choose_spills(live, 256, &def_point, &last_use, &keep));
             };
             preg_free[preg as usize] = false;
             mapping[vreg as usize] = preg as Reg;
@@ -1086,31 +1368,40 @@ fn register_allocation(code: &mut Vec<Opcode>, param_count: u8) -> (u8, Vec<Reg>
     }
 
     // Step 4b: Assign cross-call registers above the compacted range.
-    // Find max physical register assigned so far.
-    let mut max_compact: u8 = 0;
-    for r in 0..n {
-        if mapping[r] != UNASSIGNED {
-            max_compact = max_compact.max(mapping[r] as u8);
-        }
+    // Each gets its own register, so if they don't all fit, spill some:
+    // values live across calls are the natural ones to keep in memory.
+    let max_compact = (0..n)
+        .filter(|&r| mapping[r] != UNASSIGNED)
+        .map(|r| mapping[r] as usize)
+        .max()
+        .unwrap_or(0);
+    let cross_call: Vec<Reg> = (0..n)
+        .filter(|&r| pinned[r] && is_used[r] && mapping[r] == UNASSIGNED)
+        .map(|r| r as Reg)
+        .collect();
+    if max_compact + 1 + cross_call.len() > 256 {
+        return Err(choose_spills(
+            cross_call,
+            256 - (max_compact + 1),
+            &def_point,
+            &last_use,
+            &keep,
+        ));
     }
     let mut next_cross_call = max_compact + 1;
-    for r in 0..n {
-        if pinned[r] && is_used[r] && mapping[r] == UNASSIGNED {
-            mapping[r] = next_cross_call as Reg;
-            next_cross_call += 1;
-        }
+    for &r in &cross_call {
+        mapping[r as usize] = next_cross_call as Reg;
+        next_cross_call += 1;
     }
 
     // Step 5: Find max physical register used.
-    let mut max_preg: u8 = 0;
-    for r in 0..n {
-        if is_used[r] && mapping[r] != UNASSIGNED {
-            max_preg = max_preg.max(mapping[r] as u8);
-        }
-    }
-    let new_count = max_preg
-        .checked_add(1)
-        .expect("register allocation overflow: need >255 physical registers");
+    let max_preg = (0..n)
+        .filter(|&r| is_used[r] && mapping[r] != UNASSIGNED)
+        .map(|r| mapping[r] as usize)
+        .max()
+        .unwrap_or(0);
+    let new_count = (max_preg + 1) as u8;
+    debug_assert!(max_preg <= 255);
 
     // Validate: no two vregs with overlapping live ranges share a physical register.
     for a in 0..n {
@@ -1138,37 +1429,95 @@ fn register_allocation(code: &mut Vec<Opcode>, param_count: u8) -> (u8, Vec<Reg>
         }
     }
 
-    // Step 6: Patch SaveRegs/RestoreRegs BEFORE rewriting (start_reg still has virtual numbers).
-    for op in code.iter_mut() {
-        match op {
-            Opcode::SaveRegs { count, .. } => {
-                *count = new_count;
-            }
-            Opcode::RestoreRegs {
-                start_reg, count, ..
-            } => {
-                if *start_reg == 1 {
-                    *count = if new_count > 1 { new_count - 1 } else { 0 };
-                } else {
-                    *count = new_count;
-                }
-            }
-            _ => {}
-        }
-    }
+    Ok((new_count, mapping))
+}
 
-    // Step 7: Rewrite all instructions with the new register mapping.
-    for op in code.iter_mut() {
-        op.rewrite_regs(&mapping);
-    }
-
-    (new_count, mapping)
+/// Non-pinned virtual registers whose live interval contains `point`.
+fn live_at(point: u32, intervals: &[(Reg, u32, u32)], pinned: &[bool]) -> Vec<Reg> {
+    intervals
+        .iter()
+        .filter(|&&(r, start, end)| start <= point && point <= end && !pinned[r as usize])
+        .map(|&(r, _, _)| r)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::vm::Opcode;
+
+    // ========== spilling tests ==========
+
+    /// Runs `code` as a one-function program with a frame of `slots` 8-byte
+    /// slots and returns r0.
+    fn run_code(code: Vec<Opcode>, slots: u32) -> i64 {
+        let mut func = crate::vm::VMFunction::new("main");
+        func.code = code;
+        func.locals_size = slots * 8;
+        let mut program = crate::vm::VMProgram::new();
+        program.entry = program.add_function(func);
+        crate::vm::VM::new().run(&program)
+    }
+
+    /// acc = 5 + 4 + 3 + 2 + 1 in a loop, with acc (r1) and the counter (r2).
+    fn sum_loop() -> Vec<Opcode> {
+        vec![
+            Opcode::LoadImm { dst: 1, value: 0 },
+            Opcode::LoadImm { dst: 2, value: 5 },
+            Opcode::JumpIfZero { cond: 2, offset: 3 }, // to 6
+            Opcode::IAdd { dst: 1, a: 1, b: 2 },
+            Opcode::IAddImm { dst: 2, src: 2, imm: -1 },
+            Opcode::Jump { offset: -4 }, // to 2
+            Opcode::Move { dst: 0, src: 1 },
+            Opcode::Return,
+        ]
+    }
+
+    #[test]
+    fn test_spill_vregs_preserves_loop() {
+        assert_eq!(run_code(sum_loop(), 0), 15);
+        let mut code = sum_loop();
+        let mut temps = HashSet::new();
+        let moved = spill_vregs(&mut code, &[1, 2], 0, &mut temps);
+        // Both registers now live in memory: only the temporaries remain.
+        assert!(code.iter().all(|op| !op.reads_reg(1) && !op.reads_reg(2)));
+        assert!(code.iter().all(|op| op.get_dst() != Some(1) && op.get_dst() != Some(2)));
+        assert_eq!(moved.len(), 8);
+        // The back edge lands on the loads in front of the loop test.
+        let Opcode::Jump { offset } = code[moved[5]] else {
+            panic!("expected the back-edge jump at its new index")
+        };
+        let target = (moved[5] as i32 + 1 + offset) as usize;
+        assert!(matches!(code[target], Opcode::LocalAddr { .. }));
+        assert!(target < moved[2]);
+        assert_eq!(run_code(code, 2), 15);
+    }
+
+    #[test]
+    fn test_allocation_spills_past_256_live_registers() {
+        // 300 values live at once: r1..=300 each = i, then r0 = sum.
+        let n = 300;
+        let mut code: Vec<Opcode> = (1..=n)
+            .map(|i| Opcode::LoadImm {
+                dst: i as Reg,
+                value: i as i64,
+            })
+            .collect();
+        code.push(Opcode::LoadImm { dst: 0, value: 0 });
+        for i in 1..=n {
+            code.push(Opcode::IAdd {
+                dst: 0,
+                a: 0,
+                b: i as Reg,
+            });
+        }
+        code.push(Opcode::Return);
+        let alloc = allocate_registers(&mut code, 0, 0);
+        assert!(alloc.spill_slots > 0);
+        assert!(alloc.index_map.is_some());
+        let expected = (n * (n + 1) / 2) as i64;
+        assert_eq!(run_code(code, alloc.spill_slots + alloc.reg_count as u32), expected);
+    }
 
     // ========== move_forwarding tests ==========
 
@@ -2052,7 +2401,7 @@ mod tests {
     #[test]
     fn test_register_allocation_empty_code() {
         let mut code: Vec<Opcode> = vec![];
-        let result = optimize(&mut code, 0);
+        let result = optimize(&mut code, 0, 0);
         assert!(result.is_none());
     }
 
@@ -2067,7 +2416,7 @@ mod tests {
             Opcode::Move { dst: 10, src: 5 },
             Opcode::PrintI32 { src: 10 },
         ];
-        let result = optimize(&mut code, 0);
+        let result = optimize(&mut code, 0, 0);
         assert!(result.is_some());
         // After optimize, code still has Nops; need compact to remove them
         compact(&mut code);
@@ -2085,7 +2434,7 @@ mod tests {
             Opcode::LocalAddr { dst: 3, slot: 8 },
             Opcode::Load32 { dst: 0, addr: 3 },
         ];
-        let result = optimize(&mut code, 0);
+        let result = optimize(&mut code, 0, 0);
         assert!(result.is_some());
         compact(&mut code);
         assert_eq!(code.len(), 1);
