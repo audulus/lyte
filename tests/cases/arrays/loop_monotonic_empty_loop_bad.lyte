@@ -1,0 +1,21 @@
+// If the loop doesn't run, the counter is still the loop start, which
+// nothing bounds by a.len here (lo < hi isn't known), so it doesn't get
+// the loop end's LenBound.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/loop_monotonic_empty_loop_bad.lyte:17:9: couldn't prove index is less than slice length
+//             a[i] = 42
+//             ^
+
+f(a: [i32], lo: i32, hi: i32) {
+    if hi >= 0 && hi < a.len && lo >= 0 {
+        var i = lo
+        for j in lo .. hi {
+            i = i + 1
+        }
+        a[i] = 42
+    }
+}
+
+main { }
