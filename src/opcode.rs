@@ -1832,6 +1832,25 @@ impl Opcode {
                     *src = new;
                 }
             }
+            // The f32x4 ops take pointers: `dst` is an address the op reads
+            // (to store through), not a register it writes.
+            Opcode::F32x4Add { dst, a, b }
+            | Opcode::F32x4Sub { dst, a, b }
+            | Opcode::F32x4Mul { dst, a, b }
+            | Opcode::F32x4Div { dst, a, b } => {
+                for r in [dst, a, b] {
+                    if *r == old {
+                        *r = new;
+                    }
+                }
+            }
+            Opcode::F32x4Neg { dst, src } => {
+                for r in [dst, src] {
+                    if *r == old {
+                        *r = new;
+                    }
+                }
+            }
             Opcode::SliceLoad32 { slice, index, .. } => {
                 if *slice == old {
                     *slice = new;

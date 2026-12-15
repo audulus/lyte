@@ -220,13 +220,34 @@ impl VMCodegen {
         }
 
         // Peephole optimize: eliminate redundant instructions + register allocation.
-        if let Some((new_reg_count, mapping)) =
-            crate::vm_optimize::optimize(&mut func.code, func.param_count as u8)
-        {
-            // Register allocation compacted the register numbering.
-            // Update locals_size: slot area stays the same, register save area shrinks.
+        if let Some(alloc) = crate::vm_optimize::optimize(
+            &mut func.code,
+            func.param_count as u8,
+            func.local_slots as u32,
+        ) {
+            let mapping = alloc.mapping;
+            // Spill code shifts instructions: move the indices recorded for
+            // patching calls and function/lambda references.
+            if let Some(map) = &alloc.index_map {
+                for call in &mut translator.calls_to_patch {
+                    call.instr_idx = map[call.instr_idx];
+                }
+                for patch in &mut translator.func_load_patches {
+                    patch.instr_idx = map[patch.instr_idx];
+                }
+                for (instr_idx, _) in &mut translator.lambda_patches {
+                    *instr_idx = map[*instr_idx];
+                }
+            }
+            // Register allocation compacted the register numbering, and may
+            // have spilled registers to slots after the variable slots.
+            // Update locals_size: variable and spill slots, then the
+            // (now smaller) register save area.
+            func.local_slots = (func.local_slots as u32)
+                .checked_add(alloc.spill_slots)
+                .expect("VM locals size exceeds u32");
             func.locals_size = (func.local_slots as u32)
-                .checked_add(new_reg_count as u32)
+                .checked_add(alloc.reg_count as u32)
                 .and_then(|slots| slots.checked_mul(8))
                 .expect("VM locals size exceeds u32");
             // Update debug register names with the new physical register numbers.
