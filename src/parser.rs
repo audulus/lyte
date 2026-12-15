@@ -10,7 +10,7 @@ impl std::ops::Index<ExprID> for ExprArena {
 }
 
 /// Deepest nesting the parser accepts: brackets (`(`, `[`, `{`, `⟨`) open
-/// around a construct, plus chained unary operators. The parser and every
+/// around a construct, plus chained unary operators and lambdas. The parser and every
 /// later pass (checker, safety checker, code generators) recurse once per
 /// level, so unbounded nesting would overflow the native stack and crash.
 /// Like C compilers' bracket-depth limit (Clang's default is also 256),
@@ -24,8 +24,9 @@ struct ParseContext<'a> {
     pub consts: HashMap<Name, i64>,
     /// Brackets opened and not yet closed by the tokens consumed so far.
     bracket_depth: u32,
-    /// Unary operators being parsed (`- - - x` recurses once per operator).
-    unary_depth: u32,
+    /// Nesting that recurses without brackets: unary operators (`- - x`)
+    /// and lambdas (`|| || x`) being parsed, one level each.
+    unbracketed_depth: u32,
     /// Whether the too-deep error was already reported, so one deep
     /// construct produces one error.
     reported_too_deep: bool,
@@ -38,7 +39,7 @@ impl<'a> ParseContext<'a> {
             errors,
             consts: HashMap::new(),
             bracket_depth: 0,
-            unary_depth: 0,
+            unbracketed_depth: 0,
             reported_too_deep: false,
         }
     }
@@ -61,7 +62,7 @@ impl<'a> ParseContext<'a> {
     /// the construct starting here without recursing, and returns true: the
     /// caller should return an error placeholder.
     fn too_deep(&mut self) -> bool {
-        if self.bracket_depth + self.unary_depth <= MAX_NESTING_DEPTH {
+        if self.bracket_depth + self.unbracketed_depth <= MAX_NESTING_DEPTH {
             return false;
         }
         if !self.reported_too_deep {
@@ -382,6 +383,23 @@ fn binop(tok: &Token, lhs: ExprID, rhs: ExprID) -> Expr {
 }
 
 fn parse_lambda(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
+    if !matches!(cx.lex.tok, Token::Or | Token::Pipe) {
+        return parse_expr(arena, typevars, cx);
+    }
+    // A lambda's body may itself be a lambda (`|| || x`), which recurses
+    // without brackets, so each lambda counts as a nesting level.
+    cx.unbracketed_depth += 1;
+    let loc = cx.lex.loc;
+    let e = if cx.too_deep() {
+        arena.add(Expr::Error, loc)
+    } else {
+        parse_lambda_inner(arena, typevars, cx)
+    };
+    cx.unbracketed_depth -= 1;
+    e
+}
+
+fn parse_lambda_inner(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
     // A lambda's location is its opening `|` (or `||`), not the end of its
     // body, so errors about the lambda point at its parameter list.
     let loc = cx.lex.loc;
@@ -598,14 +616,14 @@ fn parse_exp(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) ->
 fn parse_factor(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
     // Unary operators recurse once per operator, without brackets.
     if matches!(cx.lex.tok, Token::Minus | Token::Plus | Token::Not | Token::Tilde) {
-        cx.unary_depth += 1;
+        cx.unbracketed_depth += 1;
         let loc = cx.lex.loc;
         let e = if cx.too_deep() {
             arena.add(Expr::Error, loc)
         } else {
             parse_unary(arena, typevars, cx)
         };
-        cx.unary_depth -= 1;
+        cx.unbracketed_depth -= 1;
         return e;
     }
     parse_postfix(arena, typevars, cx)

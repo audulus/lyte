@@ -1572,19 +1572,27 @@ mod tests {
         on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
     }
 
-    /// Past the limit is a located parse error, not a crash, however deep.
+    /// Past the limit is a located parse error, not a crash, however deep:
+    /// for brackets, unary operators and lambdas, which all recurse.
     #[test]
     fn nesting_past_limit_is_an_error() {
         let n = 100_000;
-        let code = format!("main {{\n let x = {}1{}\n}}\n", "(".repeat(n), ")".repeat(n));
-        let errors = on_small_thread(move || {
-            let mut compiler = Compiler::new();
-            compiler.quiet = true;
-            compiler.parse(&code, "deep.lyte");
-            compiler.last_errors.clone()
-        });
-        assert_eq!(errors.len(), 1, "{:?}", errors);
-        assert!(errors[0].contains("nesting is too deep"), "{:?}", errors);
+        let cases = [
+            format!("main {{\n let x = {}1{}\n}}\n", "(".repeat(n), ")".repeat(n)),
+            format!("main {{\n let x = {}1\n}}\n", "- ".repeat(n)),
+            format!("main {{\n let f = {}1\n}}\n", "|| ".repeat(n)),
+            format!("main {{\n let f = {}1\n}}\n", "|x: i32| ".repeat(n)),
+        ];
+        for code in cases {
+            let errors = on_small_thread(move || {
+                let mut compiler = Compiler::new();
+                compiler.quiet = true;
+                compiler.parse(&code, "deep.lyte");
+                compiler.last_errors.clone()
+            });
+            assert_eq!(errors.len(), 1, "{:?}", errors);
+            assert!(errors[0].contains("nesting is too deep"), "{:?}", errors);
+        }
     }
 
     #[cfg(feature = "cranelift")]
