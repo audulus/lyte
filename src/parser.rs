@@ -147,6 +147,11 @@ fn parse_basic_type(typevars: &[Name], cx: &mut ParseContext) -> TypeID {
                     cx.next();
                     expect(Token::Rbracket, cx);
                     Type::Array(r, ArraySize::Known(n.clamp(0, i32::MAX as i64) as i32))
+                } else if let Token::IntegerTooLarge(digits) = cx.lex.tok {
+                    cx.err(format!("integer literal {} is too large", digits));
+                    cx.next();
+                    expect(Token::Rbracket, cx);
+                    Type::Array(r, ArraySize::Known(0))
                 } else if let Token::Id(name) = cx.lex.tok {
                     if let Some(&value) = cx.consts.get(&name) {
                         if value <= 0 {
@@ -1297,6 +1302,11 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
                     cx.next();
                     0
                 }
+                Token::IntegerTooLarge(digits) => {
+                    cx.err(format!("integer literal {} is too large", digits));
+                    cx.next();
+                    0
+                }
                 Token::Minus => {
                     cx.next();
                     if let Token::Integer(n, None) = cx.lex.tok {
@@ -1304,6 +1314,10 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
                         -n
                     } else if let Token::Integer(_, Some(_)) = cx.lex.tok {
                         cx.err(String::from("integer const cannot have a suffix"));
+                        cx.next();
+                        0
+                    } else if let Token::IntegerTooLarge(digits) = cx.lex.tok {
+                        cx.err(format!("integer literal {} is too large", digits));
                         cx.next();
                         0
                     } else {

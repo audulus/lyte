@@ -1,9 +1,13 @@
 // args: --check
 // expected stdout:
-// ../tests/cases/checker/const_out_of_range.lyte:7:13: const BIG = 4294967297 is out of range for i32
+// ../tests/cases/checker/const_out_of_range.lyte:10:13: const BIG = 4294967297 is out of range for i32
+// ../tests/cases/checker/const_out_of_range.lyte:11:13: const LOW = -2147483649 is out of range for i32
 
 // Consts are substituted as i32 literals, so their range is checked once, at
-// the declaration. As an array size this used to wrap to 1.
+// the declaration. As an array size BIG used to wrap to 1. LOW goes through
+// the parser's separate `-` branch; -2147483648 there is accepted (see
+// literal_i32_limits.lyte).
 const BIG = 4294967297
+const LOW = -2147483649
 var g: [i32; BIG]
 main { }
