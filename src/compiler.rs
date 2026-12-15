@@ -1001,7 +1001,26 @@ impl Compiler {
                             print_error_with_context(loc, &msg);
                         }
                         self.last_errors.push(format_error(loc, &msg));
-                        return false;
+                        if !self.check_all {
+                            return false;
+                        }
+                        // Keep checking the other functions (for the LSP),
+                        // but not this one: its expanded body may be too
+                        // deep or too large for later passes.
+                        has_errors = true;
+                        // The placeholder is in a fresh arena, so the
+                        // checker finds no unvisited nodes left over from
+                        // the expansion, and gets its type from the return
+                        // type (a void function's body isn't unified with
+                        // it, so that one is an empty block).
+                        fdecl.arena = ExprArena::new();
+                        let placeholder = if fdecl.ret == mk_type(Type::Void) {
+                            Expr::Block(vec![])
+                        } else {
+                            Expr::Error
+                        };
+                        fdecl.body = Some(fdecl.arena.add(placeholder, loc));
+                        fdecl.requires.clear();
                     }
                 }
             }
@@ -1670,6 +1689,44 @@ mod tests {
         let errors = check_errors(code);
         assert_eq!(errors.len(), 1, "{:?}", errors);
         assert!(errors[0].contains("nesting is too deep after macro expansion"), "{:?}", errors);
+    }
+
+    /// Sharing that adds no nesting can still make the tree exponentially
+    /// large for later passes, which walk it path by path: 100 macros that
+    /// each pass `x + x` on are rejected by size, not left to hang the
+    /// checker.
+    #[test]
+    fn composed_macros_too_large_are_an_error() {
+        let defs: String = (0..100)
+            .map(|k| format!("macro d{k}(x) {{\n @d{}(x + x)\n}}\n", k + 1))
+            .collect();
+        let code = defs + "macro d100(x) {\n x\n}\nmain {\n var z = 1\n let s = @d0(z)\n}\n";
+        let errors = check_errors(code);
+        assert_eq!(errors.len(), 1, "{:?}", errors);
+        assert!(errors[0].contains("macro expansion is too large"), "{:?}", errors);
+    }
+
+    /// With `check_all` (the LSP), an expansion error in one function
+    /// doesn't hide the other functions' errors, and the failed functions
+    /// don't add spurious ones.
+    #[test]
+    fn check_all_continues_past_expansion_errors() {
+        let blocks = |inner: String| format!("{}{inner}{}", "{ ".repeat(250), " }".repeat(250));
+        let code = macro_chain(3, blocks)
+            + "g {\n var z = 1\n let s = @m0(z)\n}\nh(z: i32) → i32 { @m0(z) }\nadd(a: i32, b: i32) → i32 { a + b }\nf {\n add(1)\n}\n";
+        let errors = on_small_thread(move || {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.check_all = true;
+            compiler.parse(&code, "macros.lyte");
+            assert!(!compiler.check());
+            compiler.last_errors.clone()
+        });
+        // g's and h's placeholders (void and i32) add no errors of their own.
+        assert_eq!(errors.len(), 3, "{:?}", errors);
+        assert!(errors[0].contains("nesting is too deep after macro expansion"), "{:?}", errors);
+        assert!(errors[1].contains("nesting is too deep after macro expansion"), "{:?}", errors);
+        assert!(errors[2].starts_with("macros.lyte:17:"), "{:?}", errors);
     }
 
     /// Code at both parser limits still compiles when it also expands a

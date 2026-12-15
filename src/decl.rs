@@ -184,19 +184,32 @@ impl FuncDecl {
 /// statements, call or struct-literal arguments, an index, array or tuple
 /// elements, a unary operand or a lambda body; one `else if` into an `If`
 /// that is another `If`'s else branch. Edges the parser doesn't count
-/// (binary operands, callees, field bases, conditions in parentheses,
-/// which leave no node) count zero, so code the parser accepts never
-/// measures past either limit, and only composed macros can.
+/// (binary operands, callees, field bases) count zero. Parentheses count
+/// in the parser but leave no node, so they count zero here too, which can
+/// only undercount. So code the parser accepts never measures past either
+/// limit, and only composed macros can.
 ///
 /// Iterative, since the trees may be too deep to recurse through, and
 /// memoized per node, since a macro argument is shared by every use of its
 /// parameter: the expansion is a DAG, possibly with exponentially many paths.
+/// Later passes walk it path by path, as a tree, so this also bounds the
+/// tree's size, counting a shared node once per path to it
+/// (`MAX_EXPANDED_TREE_SIZE`).
+/// Most expressions a function's expanded tree may have, counting a node
+/// shared by several uses of a macro parameter once per use (see
+/// `check_expanded_nesting`). Later passes visit each use separately, so a
+/// macro chain that uses its argument twice per step would otherwise make
+/// them do exponential work. A larger function body is still allowed when
+/// its arena alone is larger, since then the size isn't from sharing.
+pub const MAX_EXPANDED_TREE_SIZE: u64 = 1 << 22;
+
 pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(), (Loc, String)> {
     use crate::parser::{MAX_ELSE_IF_CHAIN, MAX_NESTING_DEPTH};
 
     // For each node: the most nesting levels and `else if`s on any path
-    // below it, computed in post-order.
+    // below it, computed in post-order, and its size as a tree.
     let mut heights: Vec<Option<(u32, u32)>> = vec![None; arena.exprs.len()];
+    let mut sizes: Vec<u64> = vec![0; arena.exprs.len()];
     for &root in roots {
         let mut stack = vec![(root, false)];
         while let Some((id, children_done)) = stack.pop() {
@@ -206,12 +219,15 @@ pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(),
             let edges = nesting_edges(arena, id);
             if children_done {
                 let mut h = (0u32, 0u32);
+                let mut size = 1u64;
                 for (child, nest, else_if) in edges {
                     let (cn, ce) = heights[child].expect("child height computed");
                     h.0 = h.0.max(cn.saturating_add(nest));
                     h.1 = h.1.max(ce.saturating_add(else_if));
+                    size = size.saturating_add(sizes[child]);
                 }
                 heights[id] = Some(h);
+                sizes[id] = size;
             } else {
                 stack.push((id, true));
                 for (child, _, _) in edges {
@@ -260,6 +276,28 @@ pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(),
                 format!(
                     "else-if chain is too long after macro expansion (more than {} `else if`s, counting enclosing chains)",
                     MAX_ELSE_IF_CHAIN
+                ),
+            ));
+        }
+    }
+
+    // Past the size bound, report at the smallest subtree that exceeds it:
+    // descend while some child alone does.
+    let max_size = MAX_EXPANDED_TREE_SIZE.max(arena.exprs.len() as u64);
+    for &root in roots {
+        if sizes[root] > max_size {
+            let mut id = root;
+            while let Some((child, _, _)) = nesting_edges(arena, id)
+                .into_iter()
+                .find(|&(c, _, _)| sizes[c] > max_size)
+            {
+                id = child;
+            }
+            return Err((
+                arena.locs[id],
+                format!(
+                    "macro expansion is too large (more than {} expressions, counting each use of a macro argument)",
+                    max_size
                 ),
             ));
         }
