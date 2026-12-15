@@ -294,6 +294,11 @@ pub struct SafetyChecker {
     /// on first use.
     globals: Option<Vec<Name>>,
 
+    /// The functions (with a body, or extern) and globals the program
+    /// declares, so a call to any other name is a builtin. Computed with
+    /// `globals`.
+    declared: Vec<Name>,
+
     /// Every variable a lambda in the current function assigns. A call can
     /// reach the lambda (through an argument, or a captured function value),
     /// so any call can assign these too.
@@ -322,6 +327,7 @@ impl SafetyChecker {
             var_bounds: vec![],
             fn_assigned: vec![],
             globals: None,
+            declared: vec![],
             lambda_assigned: vec![],
             dry_run: false,
             loop_frames: vec![],
@@ -799,6 +805,11 @@ impl SafetyChecker {
                 for e in exprs {
                     self.check_expr(*e, decl, decls);
                 }
+                // The block's own variables go out of scope. Facts about them
+                // mustn't stick to a variable of the same name outside, and
+                // what was known about one they shadowed is gone too.
+                let declared: Vec<Name> = self.vars[n..].iter().map(|v| v.name).collect();
+                self.forget_all(&declared);
                 while self.vars.len() > n {
                     self.vars.pop();
                 }
@@ -807,6 +818,9 @@ impl SafetyChecker {
             Expr::Let(name, init, _) => {
                 let init_r = self.check_expr(*init, decl, decls);
                 let ty = decl.types[expr];
+                // A new variable: nothing known about an old one of the same
+                // name carries over.
+                self.forget_all(&[*name]);
                 self.vars.push(Var { name: *name, ty });
 
                 // Track the interval from the initializer.
@@ -853,6 +867,8 @@ impl SafetyChecker {
                     IndexInterval::default()
                 };
                 let ty = decl.types[expr];
+                self.forget_all(&[*name]);
+                self.vars.push(Var { name: *name, ty });
 
                 let mut min = if init_r.min != i64::MIN {
                     Some(init_r.min)
@@ -1137,7 +1153,12 @@ impl SafetyChecker {
                 let cond = *cond;
                 self.check_loop_body(
                     &assigned,
-                    &|s: &mut Self| s.match_expr(cond, decl, decls),
+                    &|s: &mut Self| {
+                        // Each iteration evaluates the condition first, and
+                        // a call in it can change what the body sees.
+                        s.check_expr(cond, decl, decls);
+                        s.match_expr(cond, decl, decls);
+                    },
                     *body,
                     decl,
                     decls,
@@ -1679,14 +1700,15 @@ impl SafetyChecker {
         };
 
         // Every pass but the last widens at least one bound to infinity or
-        // drops a non-zero fact, so this many passes always reach the
-        // fixpoint. Cap it anyway: past the cap, nothing is known.
-        const MAX_PASSES: usize = 8;
+        // drops a non-zero fact, so 3 * assigned.len() + 1 passes always
+        // reach the fixpoint. Most loops take two or three; cap it to keep
+        // big loop bodies cheap. Past the cap, nothing is known.
+        let max_passes = (3 * assigned.len() + 1).min(12);
         let mut inv: Vec<IndexInterval> = assigned.iter().map(|n| self.interval_of(*n)).collect();
         let errors = self.errors.len();
         self.dry_run = true;
         let mut converged = false;
-        for _ in 0..MAX_PASSES {
+        for _ in 0..max_passes {
             restore(self);
             start(self, &inv);
             let states = run_body(self);
@@ -1955,12 +1977,16 @@ impl SafetyChecker {
         let Expr::Call(callee, args) = &decl.arena[expr] else {
             return;
         };
+        // A builtin (named directly, with no declaration of that name) only
+        // touches its reference arguments.
+        let builtin = matches!(&decl.arena[*callee], Expr::Id(n)
+            if !self.vars.iter().any(|v| v.name == *n) && !self.declared.contains(n));
         let globals = self
             .globals
             .iter()
             .flatten()
             .filter(|g| !self.vars.iter().any(|v| v.name == **g));
-        for name in globals.chain(&self.lambda_assigned) {
+        for name in globals.chain(&self.lambda_assigned).filter(|_| !builtin) {
             if !out.contains(name) {
                 out.push(*name);
             }
@@ -2270,6 +2296,18 @@ impl SafetyChecker {
             // a lambda in this function assigns.
             if self.globals.is_none() {
                 self.globals = Some(assigned_globals(decls));
+                self.declared = decls
+                    .decls
+                    .iter()
+                    .filter_map(|d| match d {
+                        // Builtins are bodiless, non-extern declarations.
+                        Decl::Func(f) | Decl::Macro(f) if f.body.is_some() || f.is_extern => {
+                            Some(f.name)
+                        }
+                        Decl::Global { name, .. } => Some(*name),
+                        _ => None,
+                    })
+                    .collect();
             }
             let mut lambda_assigned = Vec::new();
             for e in &func_decl.arena.exprs {
