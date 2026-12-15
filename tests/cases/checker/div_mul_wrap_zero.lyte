@@ -1,0 +1,14 @@
+// x * 65536 with x >= 65536 can wrap to 0, so it isn't a safe divisor.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/div_mul_wrap_zero.lyte:12:19: couldn't prove divisor is non-zero
+//             print(100 / x)
+//                       ^
+
+main {
+    for i in 0 .. 10 {
+        let x = (i + 65536) * 65536
+        print(100 / x)
+    }
+}

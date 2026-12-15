@@ -1,0 +1,15 @@
+// `x % n` is bounded by both x and n: `i % 100` with i in [0, 5] is in
+// [0, 5], not in the quotient range [0, 0].
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/mod_index_bound.lyte:13:9: couldn't prove index is less than array length
+//             a[i % 100] = 1
+//             ^
+
+var a: [i32; 1]
+main {
+    for i in 0 .. 6 {
+        a[i % 100] = 1
+    }
+}

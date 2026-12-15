@@ -1,0 +1,26 @@
+// Arithmetic that comes close to the i32 limits without crossing them
+// keeps its exact interval, so these indexes are still proven in bounds.
+
+// expected stdout:
+// compilation successful
+// 3
+// 1
+
+var a: [i32; 10]
+main {
+    for i in 0 .. 10 {
+        // j is in [2147483637, 2147483646]: no wrap.
+        let j = i + 2147483637
+        a[j - 2147483637] = 1
+        // (j + 1) is in [2147483638, i32::MAX]: still no wrap.
+        a[(j + 1) % 10] = 2
+        // m is in [i32::MIN, i32::MIN + 9]: no wrap.
+        let m = i - 2147483647 - 1
+        let n = -(m + 1)
+        // n is in [2147483638, i32::MAX].
+        a[n - 2147483638] = 3
+        a[(m + 2147483647 + 1) / 214748364 + 1] = 4
+    }
+    print(a[0])
+    print(a[9])
+}

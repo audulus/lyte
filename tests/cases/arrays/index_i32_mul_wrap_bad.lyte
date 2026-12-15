@@ -1,0 +1,16 @@
+// A product that leaves the i32 range wraps, so it proves nothing about
+// the index: 65536 * 65536 wraps to 0.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/index_i32_mul_wrap_bad.lyte:14:9: couldn't prove index is >= 0
+//             a[x / 536870912 - 8] = 1
+//             ^
+
+var a: [i32; 10]
+main {
+    for i in 0 .. 10 {
+        let x = (i + 65536) * 65536
+        a[x / 536870912 - 8] = 1
+    }
+}

@@ -1,0 +1,17 @@
+// Negating i32::MIN wraps back to i32::MIN, so `k` is i32::MIN, not
+// 2147483648, and `k / 268435456 - 8` is -16, not 0.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/index_i32_neg_min_bad.lyte:15:9: couldn't prove index is >= 0
+//             a[k / 268435456 - 8] = 1
+//             ^
+
+var a: [i32; 10]
+main {
+    for i in 0 .. 1 {
+        let m = i - 2147483647 - 1
+        let k = -m
+        a[k / 268435456 - 8] = 1
+    }
+}

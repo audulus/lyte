@@ -1,0 +1,26 @@
+// A variable incremented twice per iteration can pass the loop end, so
+// it doesn't inherit the end's LenBound: i = lo + 2 * (hi - lo) can be
+// past a.len. Nor does it keep i >= 0: 2*hi - lo can pass i32::MAX and
+// wrap negative.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/loop_monotonic_double_increment_bad.lyte:22:9: couldn't prove index is >= 0
+//             a[i] = 42
+//             ^
+// ❌ ../tests/cases/arrays/loop_monotonic_double_increment_bad.lyte:22:9: couldn't prove index is less than slice length
+//             a[i] = 42
+//             ^
+
+f(a: [i32], lo: i32, hi: i32) {
+    if hi >= 0 && hi < a.len && lo >= 0 && lo < hi {
+        var i = lo
+        for j in lo .. hi {
+            i = i + 1
+            i = i + 1
+        }
+        a[i] = 42
+    }
+}
+
+main { }
