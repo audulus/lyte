@@ -1960,7 +1960,7 @@ impl<'a> FunctionTranslator<'a> {
                 } else if let Type::Tuple(elem_types) = &*lhs_ty {
                     let (_, offset) =
                         crate::types::tuple_field_offset(elem_types, &name, self.decls);
-                    func.emit(StackOp::IAddImm(offset));
+                    func.emit(StackOp::PtrAddImm(offset));
                 }
             }
 

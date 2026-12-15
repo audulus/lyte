@@ -1,13 +1,6 @@
 // Signed division and remainder of wrapped i32 values (#114), and
 // i32::MIN / -1, which wraps to i32::MIN (and i32::MIN % -1 == 0)
-// instead of trapping.
-//
-// The Cranelift JIT lowers i32 `/` and `%` to unsigned division, which
-// is being fixed separately; remove its skip once that lands. LLVM emits
-// a plain `sdiv`, for which i32::MIN / -1 is undefined, and the optimizer
-// folds `m / -1 < 0` to false.
-// skip-backend: jit
-// skip-backend: llvm
+// instead of trapping, on every backend.
 
 add(a: i32, b: i32) -> i32 { a + b }
 
