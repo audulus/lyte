@@ -143,8 +143,20 @@ impl<'a> MonomorphPass<'a> {
                 None => roots.next(),
             };
             if let Some(request) = next {
-                if let Some(frame) = self.start(request, decls)? {
-                    stack.push(frame);
+                match self.start(request, decls) {
+                    Ok(Some(frame)) => stack.push(frame),
+                    Ok(None) => {}
+                    Err(err) => {
+                        // Leave the pass in a consistent state, as if the
+                        // live frames had finished.
+                        self.pending.clear();
+                        for frame in &stack {
+                            if frame.key.is_some() {
+                                self.recursion_detector.end_instantiation();
+                            }
+                        }
+                        return Err(err);
+                    }
                 }
             } else if let Some(frame) = stack.pop() {
                 if frame.key.is_some() {
@@ -194,7 +206,12 @@ impl<'a> MonomorphPass<'a> {
                 (Some(key), func)
             }
         };
-        self.process_function(&mut func, decls)?;
+        if let Err(err) = self.process_function(&mut func, decls) {
+            if key.is_some() {
+                self.recursion_detector.end_instantiation();
+            }
+            return Err(err);
+        }
         Ok(Some(Frame {
             key,
             func,

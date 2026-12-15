@@ -1001,11 +1001,60 @@ impl<'ctx> LLVMJITState<'ctx> {
         }
     }
 
+    /// Compile a function and every function it reaches that isn't defined
+    /// yet.
+    ///
+    /// Functions are compiled in depth-first order, but with an explicit
+    /// stack, so that stack depth doesn't grow with call-chain length.
     fn compile_function(
         &mut self,
         decls: &DeclTable,
         decl: &FuncDecl,
     ) -> Result<FunctionValue<'ctx>, String> {
+        let (function, reached) = self.compile_one_function(decls, decl)?;
+        let mut stack = vec![reached.into_iter()];
+        while let Some(top) = stack.last_mut() {
+            let Some(next) = top.next() else {
+                stack.pop();
+                continue;
+            };
+            let reached = match next {
+                Reached::Lambda(lambda_decl) => {
+                    if self.defined_functions.contains(&lambda_decl.name) {
+                        continue;
+                    }
+                    self.compile_one_function(decls, &lambda_decl)?.1
+                }
+                Reached::Call(name) => {
+                    // Compile called user functions.
+                    if self.defined_functions.contains(&name) {
+                        continue;
+                    }
+                    let found = decls.find(name);
+                    if found.is_empty() {
+                        continue;
+                    }
+                    let Decl::Func(d) = &found[0] else {
+                        continue;
+                    };
+                    if d.body.is_none() {
+                        continue;
+                    }
+                    self.compile_one_function(decls, d)?.1
+                }
+            };
+            stack.push(reached.into_iter());
+        }
+        Ok(function)
+    }
+
+    /// Compile a single function. Returns it and what its body reaches that
+    /// may still need compiling: its lambdas, then the functions it calls.
+    fn compile_one_function(
+        &mut self,
+        decls: &DeclTable,
+        decl: &FuncDecl,
+    ) -> Result<(FunctionValue<'ctx>, Vec<Reached>), String> {
         // Build the LLVM function type (globals + closure + params → ret).
         let fn_type = build_fn_type(self.context, decl.domain(), decl.ret, true);
 
@@ -1022,7 +1071,7 @@ impl<'ctx> LLVMJITState<'ctx> {
             Some(id) => id,
             None => {
                 self.defined_functions.insert(decl.name);
-                return Ok(function);
+                return Ok((function, Vec::new()));
             }
         };
 
@@ -1172,32 +1221,22 @@ impl<'ctx> LLVMJITState<'ctx> {
 
         self.defined_functions.insert(decl.name);
 
-        // Compile pending lambdas.
-        for lambda_decl in pending {
-            if !self.defined_functions.contains(&lambda_decl.name) {
-                self.compile_function(decls, &lambda_decl)?;
-            }
-        }
-
-        // Compile called user functions.
-        for name in called {
-            if self.defined_functions.contains(&name) {
-                continue;
-            }
-            let found = decls.find(name);
-            if found.is_empty() {
-                continue;
-            }
-            if let Decl::Func(d) = &found[0] {
-                if d.body.is_none() {
-                    continue;
-                }
-                self.compile_function(decls, d)?;
-            }
-        }
-
-        Ok(function)
+        let reached = pending
+            .into_iter()
+            .map(Reached::Lambda)
+            .chain(called.into_iter().map(Reached::Call))
+            .collect();
+        Ok((function, reached))
     }
+}
+
+/// Something a compiled function's body reaches that may still need
+/// compiling.
+enum Reached {
+    /// A lambda extracted from the body.
+    Lambda(FuncDecl),
+    /// A function the body calls.
+    Call(Name),
 }
 
 // ─── Per-function translator ────────────────────────────────────────────────────
