@@ -1212,16 +1212,20 @@ impl SafetyChecker {
                 //     can't wrap past the type's max (which a max of `end`,
                 //     or a small enough initial value, rules out).
                 //
-                // To verify initial <= start, find the var's Var declaration
-                // in the AST and check if its initializer is the same identifier
-                // as the loop start (e.g., `var i = lo` with `for j in lo .. hi`).
+                // To verify initial == start, check that the loop directly
+                // follows the var's declaration from the loop start
+                // (e.g., `var i = lo` then `for j in lo .. hi`).
                 let start_name = if let Expr::Id(n) = &decl.arena[*start] {
                     Some(*n)
                 } else {
                     None
                 };
-                // At most this many iterations run.
-                let max_iterations = (end_r.max as i128 - start_r.min as i128).max(0);
+                // At most this many iterations run. The bounds are i32s, so
+                // an unknown end is at most i32::MAX.
+                let (i32_lo, i32_hi) = (i32::MIN as i64, i32::MAX as i64);
+                let max_iterations = (end_r.clamp_to(i32_lo, i32_hi).max as i128
+                    - start_r.clamp_to(i32_lo, i32_hi).min as i128)
+                    .max(0);
                 let mut assigned = Vec::new();
                 Self::collect_assigned_vars(*body, &decl.arena, &mut assigned);
                 for name in assigned {
@@ -1233,18 +1237,9 @@ impl SafetyChecker {
                     if Self::assignments_per_run(name, *body, &decl.arena) != Some(1) {
                         continue;
                     }
-                    // Check if the variable was initialized from the loop start.
-                    // Scan the AST for `Var(name, Some(init), _)` where init
-                    // is `Expr::Id(start_name)`.
-                    let initialized_from_start = start_name.is_some_and(|sn| {
-                        decl.arena.exprs.iter().any(|e| {
-                            if let Expr::Var(vn, Some(init), _) = e {
-                                *vn == name && matches!(&decl.arena[*init], Expr::Id(n) if *n == sn)
-                            } else {
-                                false
-                            }
-                        })
-                    });
+                    // Check if the variable holds the loop start on entry.
+                    let initialized_from_start = start_name
+                        .is_some_and(|sn| Self::holds_start_on_entry(name, sn, expr, &decl.arena));
                     // Restore the pre-loop min bound (monotonic increase
                     // preserves it unless it wraps).
                     let (mut pre_min, mut pre_max) = (None::<i64>, None::<i64>);
@@ -1256,12 +1251,8 @@ impl SafetyChecker {
                             pre_max = Some(pre_max.map_or(m, |p| p.min(m)));
                         }
                     }
-                    let type_max = self
-                        .vars
-                        .iter()
-                        .rev()
-                        .find(|v| v.name == name)
-                        .and_then(|v| int_type_bounds(&v.ty))
+                    let type_max = Self::assigned_type(name, *body, decl)
+                        .and_then(|ty| int_type_bounds(&ty))
                         .map(|(_, hi)| hi);
                     let no_wrap = initialized_from_start
                         || match (pre_max, type_max) {
@@ -1273,9 +1264,16 @@ impl SafetyChecker {
                             self.add(name, Some(min), None);
                         }
                     }
+                    // The variable ends at `end` only if the loop runs at
+                    // all; otherwise it is still `start`, so `start < end`
+                    // has to be known too.
                     if initialized_from_start {
                         if let Expr::Id(end_name) = &decl.arena[*end] {
-                            for b in &saved_len_bounds {
+                            let start_below_end = self
+                                .var_bounds
+                                .iter()
+                                .any(|b| Some(b.lo) == start_name && b.hi == *end_name);
+                            for b in saved_len_bounds.iter().filter(|_| start_below_end) {
                                 if b.index == *end_name {
                                     self.len_bounds.push(LenBound {
                                         index: name,
@@ -1459,6 +1457,42 @@ impl SafetyChecker {
             .subexprs()
             .iter()
             .all(|child| Self::is_monotonic_increment(var_name, *child, arena))
+    }
+
+    /// Whether `var_name` holds the value of `start_name` when the `for`
+    /// loop `for_expr` starts: the statement right before the loop in its
+    /// block is `var var_name = start_name`. Nothing runs in between, and
+    /// the declaration runs again before every run of the loop.
+    fn holds_start_on_entry(
+        var_name: Name,
+        start_name: Name,
+        for_expr: ExprID,
+        arena: &ExprArena,
+    ) -> bool {
+        arena.exprs.iter().any(|e| {
+            let Expr::Block(stmts) = e else {
+                return false;
+            };
+            stmts.windows(2).any(|w| {
+                w[1] == for_expr
+                    && matches!(&arena[w[0]], Expr::Var(n, Some(init), _)
+                        if *n == var_name
+                            && matches!(&arena[*init], Expr::Id(s) if *s == start_name))
+            })
+        })
+    }
+
+    /// The type of `var_name` at an assignment to it inside `expr`.
+    fn assigned_type(var_name: Name, expr: ExprID, decl: &FuncDecl) -> Option<TypeID> {
+        if let Expr::Binop(Binop::Assign, lhs, _) = &decl.arena[expr] {
+            if matches!(&decl.arena[*lhs], Expr::Id(n) if *n == var_name) {
+                return decl.types.get(*lhs).copied();
+            }
+        }
+        decl.arena[expr]
+            .subexprs()
+            .into_iter()
+            .find_map(|child| Self::assigned_type(var_name, child, decl))
     }
 
     /// How many times `var_name` can be assigned in one evaluation of `expr`:

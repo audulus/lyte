@@ -1,0 +1,24 @@
+// A counter incremented at most once per iteration of `for i in 0 .. n`
+// can't wrap: n is at most i32::MAX, so the counter keeps its lower bound
+// even though n is unknown.
+
+// expected stdout:
+// compilation successful
+
+f(a: [i32], n: i32) {
+    var c = 0
+    for i in 0 .. n {
+        if a.len > 0 && a[0] > 0 {
+            c = c + 1
+        }
+    }
+    if c < a.len {
+        a[c] = 1
+    }
+}
+
+main {
+    var a: [i32; 4]
+    a[0] = 1
+    f(a, 3)
+}
