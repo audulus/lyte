@@ -1,0 +1,9 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/tuple_index_out_of_range.lyte:8:12: no such field 2 on tuple (i32, i32)
+//         print(t.2)
+//                ^
+main {
+    var t = (1, 2)
+    print(t.2)
+}

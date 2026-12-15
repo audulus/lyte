@@ -73,6 +73,14 @@ window and spills to memory when depth exceeds 4.
 |--------|-------------|
 | `IAdd`, `ISub`, `IMul`, `IDiv`, `UDiv`, `IRem`, `IPow` | Binary `t1 <op> t0` |
 | `INeg` | Unary `-t0` |
+| `PtrAdd`, `PtrMul`, `PtrAddImm(k)` | 64-bit address arithmetic |
+
+Slots hold i32 values sign-extended and u32 values zero-extended to 64 bits.
+`IAdd`, `ISub`, `IMul`, `IDiv`, `IPow`, `INeg`, `IAddImm` and their fused
+forms are i32 ops: they wrap to 32 bits and sign-extend the result, like the
+JIT (`i32::MIN / -1 == i32::MIN`). Codegen follows them with `I64ToU32` for
+u32 operands. `UDiv` and `IRem` work on the 64-bit values, which is exact for
+normalized operands.
 | `And`, `Or`, `Xor`, `Not`, `Shl`, `Shr`, `UShr` | Bitwise |
 | `IEq`, `INe`, `ILt`, `ILe`, `IGt`, `IGe`, `ULt`, `UGt` | Comparisons (push 0/1) |
 

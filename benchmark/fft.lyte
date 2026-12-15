@@ -67,7 +67,7 @@ fft(re: [f32], im: [f32]) {
                 var i = group + k
                 var j = i + half
 
-                if i < j && j < re.len && j < im.len {
+                if i >= 0 && i < j && j < re.len && j < im.len {
                     var tr = wr * re[j] - wi * im[j]
                     var ti = wr * im[j] + wi * re[j]
 

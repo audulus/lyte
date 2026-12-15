@@ -1,0 +1,21 @@
+// A divisor known to be non-zero but spanning zero, like d in [-3, 2] with
+// d != 0, includes -1 and 1, so 6 / d can be anything in [-6, 6].
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/div_nonzero_span_bound.lyte:18:13: couldn't prove index is >= 0
+//                 a[6 / d + 2] = 1
+//                 ^
+// ❌ ../tests/cases/checker/div_nonzero_span_bound.lyte:18:13: couldn't prove index is less than array length
+//                 a[6 / d + 2] = 1
+//                 ^
+
+var a: [i32; 6]
+main {
+    for i in 0 .. 6 {
+        let d = i - 3
+        if d != 0 {
+            a[6 / d + 2] = 1
+        }
+    }
+}

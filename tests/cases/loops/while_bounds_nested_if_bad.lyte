@@ -3,7 +3,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/loops/while_bounds_nested_if_bad.lyte:15:9: couldn't prove index is less than array length
+// ❌ ../tests/cases/loops/while_bounds_nested_if_bad.lyte:18:9: couldn't prove index is >= 0
+//             a[i] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_nested_if_bad.lyte:18:9: couldn't prove index is less than array length
 //             a[i] = 1
 //             ^
 

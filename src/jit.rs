@@ -151,6 +151,15 @@ impl Default for JIT {
     }
 }
 
+/// Something a compiled function's body reaches that may still need
+/// compiling.
+enum Reached {
+    /// A lambda extracted from the body.
+    Lambda(FuncDecl),
+    /// A function the body calls.
+    Call(Name),
+}
+
 impl JIT {
     /// Free executable memory allocated by the JIT.
     /// Must only be called after JIT'd code is no longer running.
@@ -204,11 +213,59 @@ impl JIT {
         Ok((map, self.globals_size))
     }
 
+    /// Compile a function and every function it reaches that isn't defined
+    /// yet.
+    ///
+    /// Functions are compiled in depth-first order, but with an explicit
+    /// stack, so that stack depth doesn't grow with call-chain length.
     fn compile_function(
         &mut self,
         decls: &DeclTable,
         decl: &FuncDecl,
     ) -> Result<cranelift_module::FuncId, String> {
+        let (id, reached) = self.compile_one_function(decls, decl)?;
+        let mut stack = vec![reached.into_iter()];
+        while let Some(top) = stack.last_mut() {
+            let Some(next) = top.next() else {
+                stack.pop();
+                continue;
+            };
+            let reached = match next {
+                Reached::Lambda(lambda_decl) => self.compile_one_function(decls, &lambda_decl)?.1,
+                Reached::Call(name) => {
+                    // Compile called functions that haven't already been defined.
+                    if self.defined_functions.contains(&name) {
+                        continue;
+                    }
+
+                    let found = decls.find(name);
+                    assert!(!found.is_empty(), "called function '{}' not found", name);
+                    let decl = if let Decl::Func(d) = &found[0] {
+                        d
+                    } else {
+                        panic!()
+                    };
+
+                    // Skip builtins — they have no body and are called via raw function pointers.
+                    if decl.body.is_none() {
+                        continue;
+                    }
+
+                    self.compile_one_function(decls, decl)?.1
+                }
+            };
+            stack.push(reached.into_iter());
+        }
+        Ok(id)
+    }
+
+    /// Compile a single function. Returns its id and what its body reaches
+    /// that still needs compiling: its lambdas, then the functions it calls.
+    fn compile_one_function(
+        &mut self,
+        decls: &DeclTable,
+        decl: &FuncDecl,
+    ) -> Result<(cranelift_module::FuncId, Vec<Reached>), String> {
         if decl.body.is_none() {
             return Err(format!("function '{}' has no body", decl.name));
         }
@@ -256,34 +313,12 @@ impl JIT {
 
         self.defined_functions.insert(decl.name);
 
-        // Compile lambda functions extracted from this function's body.
-        for lambda_decl in pending_lambdas {
-            self.compile_function(decls, &lambda_decl)?;
-        }
-
-        // Compile any called functions that haven't already been defined.
-        for name in called_functions {
-            if self.defined_functions.contains(&name) {
-                continue;
-            }
-
-            let found = decls.find(name);
-            assert!(!found.is_empty(), "called function '{}' not found", name);
-            let decl = if let Decl::Func(d) = &found[0] {
-                d
-            } else {
-                panic!()
-            };
-
-            // Skip builtins — they have no body and are called via raw function pointers.
-            if decl.body.is_none() {
-                continue;
-            }
-
-            self.compile_function(decls, decl)?;
-        }
-
-        Ok(id)
+        let reached = pending_lambdas
+            .into_iter()
+            .map(Reached::Lambda)
+            .chain(called_functions.into_iter().map(Reached::Call))
+            .collect();
+        Ok((id, reached))
     }
 
     fn declare_globals(&mut self, decls: &DeclTable) {
@@ -823,6 +858,10 @@ impl<'a> FunctionTranslator<'a> {
                             struct_name, struct_decl[0]
                         );
                     }
+                } else if let crate::Type::Tuple(elem_types) = &*lhs_ty {
+                    let (_, off) = crate::types::tuple_field_offset(elem_types, name, decls);
+                    let off_value = self.builder.ins().iconst(I64, off as i64);
+                    self.builder.ins().iadd(lhs_value, off_value)
                 } else {
                     panic!("JIT lvalue field: expected struct type, got {:?}", lhs_ty);
                 }
@@ -1412,11 +1451,7 @@ impl<'a> FunctionTranslator<'a> {
                     }
                 } else if let crate::Type::Tuple(elem_types) = &*lhs_ty {
                     // Tuple field access: x.0, x.1, etc.
-                    let index: usize = name.parse().expect("tuple field should be numeric");
-                    let mut off = 0i32;
-                    for i in 0..index {
-                        off += elem_types[i].size(decls) as i32;
-                    }
+                    let (_, off) = crate::types::tuple_field_offset(elem_types, name, decls);
                     let field_ty = &decl.types[expr];
                     if is_indirect(*field_ty) {
                         let off_val = self.builder.ins().iconst(I64, off as i64);
@@ -2356,10 +2391,21 @@ impl<'a> FunctionTranslator<'a> {
                 let rhs = self.translate_expr(rhs_id, decl, decls);
                 let t = decl.types[lhs_id];
                 match *t {
-                    crate::types::Type::Int32
-                    | crate::types::Type::UInt32
-                    | crate::types::Type::Int8
-                    | crate::types::Type::UInt8 => self.builder.ins().udiv(lhs, rhs),
+                    crate::types::Type::Int32 | crate::types::Type::Int8 => {
+                        // `sdiv` traps on `MIN / -1`. Lyte wraps, so that case
+                        // gives `MIN`, which is `-lhs` for any lhs. Divide by 1
+                        // instead of -1 so `sdiv` never sees the trapping pair.
+                        let ty = self.builder.func.dfg.value_type(lhs);
+                        let is_neg_one = self.builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+                        let one = self.builder.ins().iconst(ty, 1);
+                        let safe_rhs = self.builder.ins().select(is_neg_one, one, rhs);
+                        let quot = self.builder.ins().sdiv(lhs, safe_rhs);
+                        let neg = self.builder.ins().ineg(lhs);
+                        self.builder.ins().select(is_neg_one, neg, quot)
+                    }
+                    crate::types::Type::UInt32 | crate::types::Type::UInt8 => {
+                        self.builder.ins().udiv(lhs, rhs)
+                    }
                     crate::types::Type::Float32
                     | crate::types::Type::Float64
                     | crate::types::Type::Float32x4 => self.builder.ins().fdiv(lhs, rhs),
@@ -2371,10 +2417,18 @@ impl<'a> FunctionTranslator<'a> {
                 let rhs = self.translate_expr(rhs_id, decl, decls);
                 let t = decl.types[lhs_id];
                 match *t {
-                    crate::types::Type::Int32
-                    | crate::types::Type::UInt32
-                    | crate::types::Type::Int8
-                    | crate::types::Type::UInt8 => self.builder.ins().urem(lhs, rhs),
+                    crate::types::Type::Int32 | crate::types::Type::Int8 => {
+                        // `srem` may trap on `MIN % -1`. Anything `% -1` is 0,
+                        // so use 1 as the divisor in that case; `x % 1 == 0`.
+                        let ty = self.builder.func.dfg.value_type(lhs);
+                        let is_neg_one = self.builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+                        let one = self.builder.ins().iconst(ty, 1);
+                        let safe_rhs = self.builder.ins().select(is_neg_one, one, rhs);
+                        self.builder.ins().srem(lhs, safe_rhs)
+                    }
+                    crate::types::Type::UInt32 | crate::types::Type::UInt8 => {
+                        self.builder.ins().urem(lhs, rhs)
+                    }
                     _ => unreachable!("type {:?} not supported for modulo", t),
                 }
             }

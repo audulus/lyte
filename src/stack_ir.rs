@@ -64,17 +64,33 @@ pub enum StackOp {
     GlobalAddr(i32),
 
     // === Integer arithmetic (pop 2, push 1 unless noted) ===
+    //
+    // Stack slots hold i32 values sign-extended and u32 values
+    // zero-extended to 64 bits. IAdd, ISub, IMul, IDiv, IPow, INeg and
+    // IAddImm (and their fused forms) are i32 ops: they wrap to 32 bits and
+    // sign-extend the result, like the JIT. Codegen follows them with
+    // I64ToU32 for u32 operands. Address arithmetic uses the 64-bit
+    // PtrAdd, PtrMul and PtrAddImm.
     IAdd,
     ISub,
     IMul,
+    /// i32::MIN / -1 == i32::MIN.
     IDiv,
     UDiv,
+    /// Remainder of the 64-bit slot values: exact for normalized i32 and
+    /// u32 operands.
     IRem,
     IPow,
     /// Pop 1, push 1: negate.
     INeg,
     /// Pop 1, push 1: add signed immediate.
     IAddImm(i32),
+
+    // === 64-bit address arithmetic ===
+    PtrAdd,
+    PtrMul,
+    /// Pop 1, push 1: add signed immediate.
+    PtrAddImm(i32),
 
     // (Float32 arithmetic is F-window only — see F32ConstF, FAddF, etc.
     // below. The int-window variants were removed.)
@@ -754,15 +770,18 @@ impl fmt::Display for StackOp {
             StackOp::LocalTee(n) => write!(f, "local.tee {}", n),
             StackOp::LocalAddr(n) => write!(f, "local.addr {}", n),
             StackOp::GlobalAddr(off) => write!(f, "global.addr {}", off),
-            StackOp::IAdd => write!(f, "i64.add"),
-            StackOp::ISub => write!(f, "i64.sub"),
-            StackOp::IMul => write!(f, "i64.mul"),
-            StackOp::IDiv => write!(f, "i64.div_s"),
+            StackOp::IAdd => write!(f, "i32.add"),
+            StackOp::ISub => write!(f, "i32.sub"),
+            StackOp::IMul => write!(f, "i32.mul"),
+            StackOp::IDiv => write!(f, "i32.div_s"),
             StackOp::UDiv => write!(f, "i64.div_u"),
             StackOp::IRem => write!(f, "i64.rem_s"),
-            StackOp::IPow => write!(f, "i64.pow"),
-            StackOp::INeg => write!(f, "i64.neg"),
-            StackOp::IAddImm(v) => write!(f, "i64.add_imm {}", v),
+            StackOp::IPow => write!(f, "i32.pow"),
+            StackOp::INeg => write!(f, "i32.neg"),
+            StackOp::IAddImm(v) => write!(f, "i32.add_imm {}", v),
+            StackOp::PtrAdd => write!(f, "ptr.add"),
+            StackOp::PtrMul => write!(f, "ptr.mul"),
+            StackOp::PtrAddImm(v) => write!(f, "ptr.add_imm {}", v),
             StackOp::DAdd => write!(f, "f64.add"),
             StackOp::DSub => write!(f, "f64.sub"),
             StackOp::DMul => write!(f, "f64.mul"),
@@ -1384,4 +1403,69 @@ impl fmt::Display for StackOp {
             StackOp::Nop => write!(f, "nop"),
         }
     }
+}
+
+/// Programs that each return the result of one integer op, and the value it
+/// must return: the i32 ops wrap to 32 bits and sign-extend, the Ptr ops
+/// don't. `fused` adds the fused superinstructions, which only the C
+/// interpreter runs.
+#[cfg(test)]
+pub(crate) fn int_wrap_cases(fused: bool) -> Vec<(StackProgram, i64)> {
+    let (max, min) = (i32::MAX as i64, i32::MIN as i64);
+    let binary = |op: StackOp, a: i64, b: i64| vec![StackOp::I64Const(a), StackOp::I64Const(b), op];
+    let unary = |op: StackOp, a: i64| vec![StackOp::I64Const(a), op];
+    // locals[0] = a, locals[1] = b, then `op`.
+    let with_locals = |op: StackOp, a: i64, b: i64, tail: &[StackOp]| {
+        let mut ops = vec![
+            StackOp::I64Const(a),
+            StackOp::LocalSet(0),
+            StackOp::I64Const(b),
+            StackOp::LocalSet(1),
+            op,
+        ];
+        ops.extend_from_slice(tail);
+        ops
+    };
+    let mut cases = vec![
+        (binary(StackOp::IAdd, max, 1), min),
+        (binary(StackOp::ISub, min, 1), max),
+        (binary(StackOp::IMul, 65536, 65536), 0),
+        (binary(StackOp::IMul, max, 2), -2),
+        (binary(StackOp::IDiv, min, -1), min),
+        (binary(StackOp::IDiv, -7, 2), -3),
+        (binary(StackOp::IRem, min, -1), 0),
+        (binary(StackOp::IRem, -7, 2), -1),
+        (binary(StackOp::IPow, 2, 31), min),
+        (binary(StackOp::IPow, 3, 40), 689956897),
+        (unary(StackOp::INeg, min), min),
+        (unary(StackOp::IAddImm(1), max), min),
+        (unary(StackOp::IAddImm(-1), min), max),
+        (binary(StackOp::PtrAdd, max, 1), max + 1),
+        (binary(StackOp::PtrMul, 65536, 65536), 1 << 32),
+        (unary(StackOp::PtrAddImm(1), max), max + 1),
+    ];
+    if fused {
+        let get2 = [StackOp::LocalGet(2)];
+        cases.extend([
+            (with_locals(StackOp::FusedGetGetIAdd(0, 1), max, 1, &[]), min),
+            (with_locals(StackOp::FusedGetGetIAddSet(0, 1, 2), max, 1, &get2), min),
+            (with_locals(StackOp::FusedGetGetISubSet(0, 1, 2), min, 1, &get2), max),
+            (with_locals(StackOp::FusedGetGetIMulSet(0, 1, 2), max, 2, &get2), -2),
+            (with_locals(StackOp::FusedGetAddImmSet(0, 1, 2), max, 0, &get2), min),
+        ]);
+    }
+    cases
+        .into_iter()
+        .map(|(ops, expected)| {
+            let mut func = StackFunction::new("entry");
+            func.local_count = 3;
+            for op in ops {
+                func.emit(op);
+            }
+            func.emit(StackOp::Return);
+            let mut program = StackProgram::new();
+            program.entry = program.add_function(func);
+            (program, expected)
+        })
+        .collect()
 }

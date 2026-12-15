@@ -2186,6 +2186,14 @@ impl<'a> FunctionTranslator<'a> {
             }
         }
 
+        // The integer arithmetic ops wrap to 32 bits and sign-extend; a u32
+        // result must stay zero-extended in its register.
+        if matches!(&*ty, Type::UInt32)
+            && matches!(op, Binop::Plus | Binop::Minus | Binop::Mult | Binop::Pow)
+        {
+            func.emit(Opcode::I64ToU32 { dst, src: dst });
+        }
+
         dst
     }
 
@@ -2249,7 +2257,13 @@ impl<'a> FunctionTranslator<'a> {
         // Struct field assignment of Func type: only copy 8 bytes (func_idx).
         // The struct field stores only the func_idx, not the full 16-byte fat pointer.
         if matches!(&*ty, Type::Func(_, _)) {
-            if matches!(&self.decl.arena.exprs[lhs_id], Expr::Field(_, _)) {
+            // Tuple elements hold the full fat pointer, so only struct fields
+            // take this path.
+            let struct_field = match &self.decl.arena.exprs[lhs_id] {
+                Expr::Field(base, _) => matches!(&*self.expr_type(*base), Type::Name(_, _)),
+                _ => false,
+            };
+            if struct_field {
                 // rhs is a fat pointer address; load func_idx from it and store to struct field.
                 let func_idx_reg = self.alloc_reg();
                 func.emit(Opcode::Load64 {
@@ -2329,6 +2343,10 @@ impl<'a> FunctionTranslator<'a> {
                         let offset = s.field_offset(name, self.decls, &inst);
                         return self.emit_offset_addr(lhs_addr, offset, func);
                     }
+                } else if let Type::Tuple(elem_types) = &*lhs_ty {
+                    let (_, offset) =
+                        crate::types::tuple_field_offset(elem_types, name, self.decls);
+                    return self.emit_offset_addr(lhs_addr, offset, func);
                 }
                 lhs_addr
             }
@@ -2347,13 +2365,13 @@ impl<'a> FunctionTranslator<'a> {
                         value: 4,
                     });
                     let offset = self.alloc_reg();
-                    func.emit(Opcode::IMul {
+                    func.emit(Opcode::PtrMul {
                         dst: offset,
                         a: idx,
                         b: size_reg,
                     });
                     let dst = self.alloc_reg();
-                    func.emit(Opcode::IAdd {
+                    func.emit(Opcode::PtrAdd {
                         dst,
                         a: arr_addr,
                         b: offset,
@@ -2388,7 +2406,7 @@ impl<'a> FunctionTranslator<'a> {
                     dst: size_reg,
                     value: elem_size as i64,
                 });
-                func.emit(Opcode::IMul {
+                func.emit(Opcode::PtrMul {
                     dst: offset_reg,
                     a: idx,
                     b: size_reg,
@@ -2396,7 +2414,7 @@ impl<'a> FunctionTranslator<'a> {
 
                 // result = base + offset
                 let dst = self.alloc_reg();
-                func.emit(Opcode::IAdd {
+                func.emit(Opcode::PtrAdd {
                     dst,
                     a: base,
                     b: offset_reg,
@@ -2437,6 +2455,10 @@ impl<'a> FunctionTranslator<'a> {
                 }
                 _ => {
                     func.emit(Opcode::INeg { dst, src: arg });
+                    if matches!(&*ty, Type::UInt32) {
+                        // INeg sign-extends; keep the u32 zero-extended.
+                        func.emit(Opcode::I64ToU32 { dst, src: dst });
+                    }
                 }
             },
             Unop::Not => {
@@ -3413,11 +3435,7 @@ impl<'a> FunctionTranslator<'a> {
             }
         } else if let Type::Tuple(elem_types) = &*lhs_ty {
             // Tuple field access: x.0, x.1, etc.
-            let index: usize = name.parse().expect("tuple field should be numeric");
-            let mut offset = 0i32;
-            for i in 0..index {
-                offset += elem_types[i].size(self.decls) as i32;
-            }
+            let (index, offset) = crate::types::tuple_field_offset(elem_types, &name, self.decls);
             let elem_ty = &elem_types[index];
             if self.is_ptr_type(elem_ty) {
                 return self.emit_offset_addr(lhs, offset, func);
@@ -3451,13 +3469,13 @@ impl<'a> FunctionTranslator<'a> {
                 value: 4,
             });
             let offset = self.alloc_reg();
-            func.emit(Opcode::IMul {
+            func.emit(Opcode::PtrMul {
                 dst: offset,
                 a: idx,
                 b: size_reg,
             });
             let addr = self.alloc_reg();
-            func.emit(Opcode::IAdd {
+            func.emit(Opcode::PtrAdd {
                 dst: addr,
                 a: arr,
                 b: offset,
@@ -3484,6 +3502,10 @@ impl<'a> FunctionTranslator<'a> {
                     slice: arr,
                     index: idx,
                 });
+                if matches!(&*elem_ty, Type::UInt32) {
+                    // SliceLoad32 sign-extends; keep the u32 zero-extended.
+                    func.emit(Opcode::I64ToU32 { dst, src: dst });
+                }
                 return dst;
             }
         }
@@ -3509,14 +3531,14 @@ impl<'a> FunctionTranslator<'a> {
         });
 
         let offset_reg = self.alloc_reg();
-        func.emit(Opcode::IMul {
+        func.emit(Opcode::PtrMul {
             dst: offset_reg,
             a: idx,
             b: size_reg,
         });
 
         let addr_reg = self.alloc_reg();
-        func.emit(Opcode::IAdd {
+        func.emit(Opcode::PtrAdd {
             dst: addr_reg,
             a: base,
             b: offset_reg,
@@ -3712,9 +3734,13 @@ impl<'a> FunctionTranslator<'a> {
                     b: mask,
                 });
             }
-            (Type::Int32, Type::UInt32) | (Type::UInt32, Type::Int32) => {
-                // Same size, just reinterpret — mask to u32.
+            (Type::Int32, Type::UInt32) => {
+                // Same size, just reinterpret — keep the u32 zero-extended.
                 func.emit(Opcode::I64ToU32 { dst, src });
+            }
+            (Type::UInt32, Type::Int32) => {
+                // Same size, just reinterpret — keep the i32 sign-extended.
+                func.emit(Opcode::I64ToI32 { dst, src });
             }
             _ => {
                 // No conversion needed or unsupported - just move.
@@ -3802,13 +3828,13 @@ impl<'a> FunctionTranslator<'a> {
         }
     }
 
-    /// Emit `base + offset` into a fresh register. `IAddImm` packs its
+    /// Emit `base + offset` into a fresh register. `PtrAddImm` packs its
     /// immediate as an i8, so materialize the constant when the offset is
     /// out of range — aggregates larger than 128 bytes reach this.
     fn emit_offset_addr(&mut self, base: Reg, offset: i32, func: &mut VMFunction) -> Reg {
         let dst = self.alloc_reg();
         if (i8::MIN as i32..=i8::MAX as i32).contains(&offset) {
-            func.emit(Opcode::IAddImm {
+            func.emit(Opcode::PtrAddImm {
                 dst,
                 src: base,
                 imm: offset,
@@ -3819,7 +3845,7 @@ impl<'a> FunctionTranslator<'a> {
                 dst: off_reg,
                 value: offset as i64,
             });
-            func.emit(Opcode::IAdd {
+            func.emit(Opcode::PtrAdd {
                 dst,
                 a: base,
                 b: off_reg,
@@ -3839,7 +3865,12 @@ impl<'a> FunctionTranslator<'a> {
             Type::Bool | Type::UInt8 => {
                 func.emit(Opcode::Load8 { dst, addr });
             }
-            Type::Int32 | Type::UInt32 | Type::Float32 => {
+            Type::UInt32 => {
+                // Load32 sign-extends; u32 lives in a register zero-extended.
+                func.emit(Opcode::Load32 { dst, addr });
+                func.emit(Opcode::I64ToU32 { dst, src: dst });
+            }
+            Type::Int32 | Type::Float32 => {
                 func.emit(Opcode::Load32 { dst, addr });
             }
             Type::Float64 => {
@@ -3870,7 +3901,12 @@ impl<'a> FunctionTranslator<'a> {
                 let addr = self.emit_offset_addr(base, offset, func);
                 func.emit(Opcode::Load8 { dst, addr });
             }
-            Type::Int32 | Type::UInt32 | Type::Float32 => {
+            Type::UInt32 => {
+                // Load32Off sign-extends; u32 lives in a register zero-extended.
+                func.emit(Opcode::Load32Off { dst, base, offset });
+                func.emit(Opcode::I64ToU32 { dst, src: dst });
+            }
+            Type::Int32 | Type::Float32 => {
                 func.emit(Opcode::Load32Off { dst, base, offset });
             }
             Type::Float64 => {

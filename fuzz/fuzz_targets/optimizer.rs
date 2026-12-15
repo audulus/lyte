@@ -104,9 +104,9 @@ impl<'a> Gen<'a> {
             3  => Opcode::Move { dst: self.reg(nr), src: self.reg(nr) },
             // LoadImm
             4  => Opcode::LoadImm { dst: self.reg(nr), value: self.next_i32() as i64 },
-            // IAddImm (used by fuse_offset_access)
+            // IAddImm, and PtrAddImm (used by fuse_offset_access)
             5  => Opcode::IAddImm { dst: self.reg(nr), src: self.reg(nr), imm: self.next() as i32 - 128 },
-            6  => Opcode::IAddImm { dst: self.reg(nr), src: self.reg(nr), imm: (self.next() % 128) as i32 },
+            6  => Opcode::PtrAddImm { dst: self.reg(nr), src: self.reg(nr), imm: (self.next() % 128) as i32 },
             // Bitwise
             7  => Opcode::And { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
             8  => Opcode::Or  { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },

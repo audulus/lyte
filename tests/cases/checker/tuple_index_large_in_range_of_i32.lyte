@@ -1,0 +1,9 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/tuple_index_large_in_range_of_i32.lyte:8:12: no such field 2147483647 on tuple (i32, i32)
+//         print(t.2147483647)
+//                ^
+main {
+    var t = (1, 2)
+    print(t.2147483647)
+}

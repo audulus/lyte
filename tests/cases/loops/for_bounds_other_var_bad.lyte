@@ -3,7 +3,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/loops/for_bounds_other_var_bad.lyte:14:9: couldn't prove index is less than array length
+// ❌ ../tests/cases/loops/for_bounds_other_var_bad.lyte:17:9: couldn't prove index is >= 0
+//             a[j] = 1
+//             ^
+// ❌ ../tests/cases/loops/for_bounds_other_var_bad.lyte:17:9: couldn't prove index is less than array length
 //             a[j] = 1
 //             ^
 

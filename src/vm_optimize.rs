@@ -74,7 +74,7 @@ pub fn optimize(code: &mut Vec<Opcode>, param_count: u8, local_slots: u32) -> Op
     }
     // Fuse LocalAddr+Load/Store into superinstructions (after all other opts)
     fuse_local_access(code);
-    // Fuse IAddImm+Load/Store into offset-addressing superinstructions
+    // Fuse PtrAddImm+Load/Store into offset-addressing superinstructions
     fuse_offset_access(code);
     // Fuse FMul+FAdd/FSub into FMulAdd/FMulSub/FNMulAdd (and f64 variants)
     fuse_multiply_add(code);
@@ -504,16 +504,16 @@ fn fuse_local_access(code: &mut Vec<Opcode>) {
     }
 }
 
-/// Fuse IAddImm + Load32/Store32 into Load32Off/Store32Off.
+/// Fuse PtrAddImm + Load32/Store32 into Load32Off/Store32Off.
 ///
-/// Pattern: `IAddImm { dst: A, src: B, imm: N }` followed by `Store32 { addr: A, src: V }`
+/// Pattern: `PtrAddImm { dst: A, src: B, imm: N }` followed by `Store32 { addr: A, src: V }`
 /// where A is only used by the Store32. Fuse into `Store32Off { base: B, offset: N, src: V }`.
 /// Similarly for Load32, Load64, Store64, etc.
 fn fuse_offset_access(code: &mut Vec<Opcode>) {
     let uses = compute_use_counts(code);
 
     for i in 0..code.len().saturating_sub(1) {
-        if let Opcode::IAddImm {
+        if let Opcode::PtrAddImm {
             dst: addr_reg,
             src: base,
             imm,
@@ -1486,6 +1486,9 @@ mod tests {
             Opcode::IPow { dst: 10, a: 11, b: 12 },
             Opcode::INeg { dst: 10, src: 11 },
             Opcode::IAddImm { dst: 10, src: 11, imm: 0 },
+            Opcode::PtrAdd { dst: 10, a: 11, b: 12 },
+            Opcode::PtrMul { dst: 10, a: 11, b: 12 },
+            Opcode::PtrAddImm { dst: 10, src: 11, imm: 0 },
             Opcode::FAdd { dst: 10, a: 11, b: 12 },
             Opcode::FSub { dst: 10, a: 11, b: 12 },
             Opcode::FMul { dst: 10, a: 11, b: 12 },
@@ -2013,7 +2016,7 @@ mod tests {
     #[test]
     fn test_fuse_offset_store32() {
         let mut code = vec![
-            Opcode::IAddImm {
+            Opcode::PtrAddImm {
                 dst: 1,
                 src: 0,
                 imm: 8,
@@ -2035,7 +2038,7 @@ mod tests {
     #[test]
     fn test_fuse_offset_load32() {
         let mut code = vec![
-            Opcode::IAddImm {
+            Opcode::PtrAddImm {
                 dst: 1,
                 src: 0,
                 imm: 4,
@@ -2057,7 +2060,7 @@ mod tests {
     #[test]
     fn test_fuse_offset_load64() {
         let mut code = vec![
-            Opcode::IAddImm {
+            Opcode::PtrAddImm {
                 dst: 1,
                 src: 0,
                 imm: 16,
@@ -2080,7 +2083,7 @@ mod tests {
     fn test_fuse_offset_addr_used_twice_no_fuse() {
         // addr reg used by both Store32 and Load32
         let mut code = vec![
-            Opcode::IAddImm {
+            Opcode::PtrAddImm {
                 dst: 1,
                 src: 0,
                 imm: 8,
@@ -2295,7 +2298,7 @@ mod tests {
     #[test]
     fn test_fuse_offset_store8() {
         let mut code = vec![
-            Opcode::IAddImm {
+            Opcode::PtrAddImm {
                 dst: 1,
                 src: 0,
                 imm: 3,
@@ -2317,7 +2320,7 @@ mod tests {
     #[test]
     fn test_fuse_offset_store64() {
         let mut code = vec![
-            Opcode::IAddImm {
+            Opcode::PtrAddImm {
                 dst: 1,
                 src: 0,
                 imm: 24,

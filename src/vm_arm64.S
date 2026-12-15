@@ -105,6 +105,21 @@
     next
 .endm
 
+// i32 ABC arithmetic: regs[A] = sext32(regs[B] <op> regs[C]). Uses 32-bit
+// w-register ops so the result wraps like the JIT, then sign-extends it back
+// to the 64-bit register form.
+.macro int32_abc_op op
+    extract_a w0
+    extract_b w1
+    extract_c w2
+    ldr     x3, [x20, x1, lsl #3]
+    ldr     x4, [x20, x2, lsl #3]
+    \op     w3, w3, w4
+    sxtw    x3, w3
+    str     x3, [x20, x0, lsl #3]
+    next
+.endm
+
 // Float32 ABC arithmetic: regs[A] = f32(regs[B]) <op> f32(regs[C])
 // ARM64 only allows lsl #2 for 32-bit loads, but regs are 8-byte slots,
 // so we compute the address manually.
@@ -371,23 +386,26 @@ Lop_load_const:
     next
 
 // =============================================================================
-// 6-13: Integer arithmetic
+// 6-14: Integer arithmetic. IADD/ISUB/IMUL/IDIV/IPOW/INEG/IADD_IMM are i32
+// ops: they wrap to 32 bits and sign-extend (see Opcode docs).
 // =============================================================================
 Lop_iadd:
-    int_abc_op add
+    int32_abc_op add
 Lop_isub:
-    int_abc_op sub
+    int32_abc_op sub
 Lop_imul:
-    int_abc_op mul
+    int32_abc_op mul
 
+// 32-bit sdiv: i32::MIN / -1 yields i32::MIN without trapping.
 Lop_idiv:
     extract_a w0
     extract_b w1
     extract_c w2
     ldr     x3, [x20, x1, lsl #3]
     ldr     x4, [x20, x2, lsl #3]
-    cbz     x4, Ldiv_by_zero
-    sdiv    x3, x3, x4
+    cbz     w4, Ldiv_by_zero
+    sdiv    w3, w3, w4
+    sxtw    x3, w3
     str     x3, [x20, x0, lsl #3]
     next
 
@@ -421,17 +439,18 @@ Lop_ipow:
     ldr     x3, [x20, x1, lsl #3]      // base
     ldr     x4, [x20, x2, lsl #3]      // exp (as u32)
     mov     w4, w4                      // truncate to u32
-    mov     x5, #1                      // result = 1
+    mov     w5, #1                      // result = 1
     cbz     w4, Lipow_done
 Lipow_loop:
     tst     w4, #1
     b.eq    Lipow_skip
-    mul     x5, x5, x3
+    mul     w5, w5, w3
 Lipow_skip:
-    mul     x3, x3, x3
+    mul     w3, w3, w3
     lsr     w4, w4, #1
     cbnz    w4, Lipow_loop
 Lipow_done:
+    sxtw    x5, w5
     str     x5, [x20, x0, lsl #3]
     next
 
@@ -439,12 +458,32 @@ Lop_ineg:
     extract_a w0
     extract_b w1
     ldr     x2, [x20, x1, lsl #3]
-    neg     x2, x2
+    neg     w2, w2
+    sxtw    x2, w2
     str     x2, [x20, x0, lsl #3]
     next
 
-// 14: IADD_IMM — regs[A] = regs[B] + sign_extend(C as i8)
+// 14: IADD_IMM — regs[A] = sext32(regs[B] + sign_extend(C as i8))
 Lop_iadd_imm:
+    extract_a w0
+    extract_b w1
+    sbfx    w2, w16, #24, #8           // C as signed i8, sign-extended
+    ldr     x3, [x20, x1, lsl #3]
+    add     w3, w3, w2
+    sxtw    x3, w3
+    str     x3, [x20, x0, lsl #3]
+    next
+
+// =============================================================================
+// 187-189: 64-bit address arithmetic
+// =============================================================================
+Lop_ptr_add:
+    int_abc_op add
+Lop_ptr_mul:
+    int_abc_op mul
+
+// 189: PTR_ADD_IMM — regs[A] = regs[B] + sign_extend(C as i8)
+Lop_ptr_add_imm:
     extract_a w0
     extract_b w1
     sbfx    x2, x16, #24, #8           // C as signed i8, sign-extended
@@ -2212,7 +2251,7 @@ Lop_invalid:
     brk     #2                          // trap: unknown opcode
 
 // =============================================================================
-// Jump table — 256 entries (tags 0-186 are valid, rest are zero)
+// Jump table — 256 entries (tags 0-189 are valid, rest are zero)
 // =============================================================================
 .section __DATA,__const
 .p2align 3
@@ -2404,8 +2443,11 @@ Ljump_table:
     .quad Lop_load_imm_wide32   // 184: LOAD_IMM_WIDE32
     .quad Lop_load_f64_wide32   // 185: LOAD_F64_WIDE32
     .quad Lop_load_const_wide   // 186: LOAD_CONST_WIDE
-    // 187-255: invalid
-    .fill 69, 8, 0             // will be Lop_invalid pointers
+    .quad Lop_ptr_add           // 187: PTR_ADD
+    .quad Lop_ptr_mul           // 188: PTR_MUL
+    .quad Lop_ptr_add_imm       // 189: PTR_ADD_IMM
+    // 190-255: invalid
+    .fill 66, 8, 0             // will be Lop_invalid pointers
     // Actually we need the address of Lop_invalid, but .fill with a symbol
-    // isn't possible. We handle this by checking tag < 187 in dispatch,
+    // isn't possible. We handle this by checking tag < 190 in dispatch,
     // or just let the zero address fault (which is fine for invalid opcodes).

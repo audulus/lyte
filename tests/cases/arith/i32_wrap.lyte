@@ -1,0 +1,93 @@
+// i32 arithmetic wraps to 32 bits on every backend (#114). The golden
+// tests run each file on every backend, so all of them must agree.
+// Each wrapped result is compared, not just printed: the register and
+// stack VMs once kept the 64-bit sum, which `print` truncated but `<`,
+// `==` and later arithmetic saw.
+
+add(a: i32, b: i32) -> i32 { a + b }
+sub(a: i32, b: i32) -> i32 { a - b }
+mul(a: i32, b: i32) -> i32 { a * b }
+neg(a: i32) -> i32 { -a }
+
+check(c: bool) {
+    if c { print(1) } else { print(0) }
+}
+
+main {
+    let max = 2147483647
+    let min = -2147483647 - 1
+
+    // Add.
+    let a = add(max, 1)
+    check(a < 0)
+    check(a == min)
+    check(add(max, max) == -2)
+    check(add(max, 1) < add(max, 0))
+
+    // Sub.
+    let s = sub(min, 1)
+    check(s > 0)
+    check(s == max)
+    check(sub(0, min) == min)
+
+    // Mul.
+    check(mul(65536, 65536) == 0)
+    check(mul(max, 2) == -2)
+    check(mul(min, -1) == min)
+    check(mul(46341, 46341) < 0)
+
+    // Neg.
+    let n = neg(min)
+    check(n < 0)
+    check(n == min)
+
+    // Wrapping inside loops, through locals (the stack VM fuses
+    // local.get/local.get/op/local.set into one instruction).
+    var x = 1
+    var three = 3
+    for i in 0 .. 40 {
+        x = x * three
+    }
+    print(x)
+    check(x == 689956897)
+
+    var sum = 0
+    var step = 2000000000
+    for i in 0 .. 100 {
+        sum = sum + step
+    }
+    print(sum)
+    check(sum < 0)
+    check(sum == -1863462912)
+
+    var d = 0
+    var down = 2000000000
+    for i in 0 .. 100 {
+        d = d - down
+    }
+    print(d)
+    check(d == 1863462912)
+}
+
+// expected stdout:
+// compilation successful
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 689956897
+// 1
+// -1863462912
+// 1
+// 1
+// 1863462912
+// 1
