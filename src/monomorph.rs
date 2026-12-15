@@ -1,4 +1,5 @@
 use crate::*;
+use std::collections::HashMap;
 
 /// Key that uniquely identifies a monomorphized function or struct.
 #[derive(Clone, Hash, Eq, PartialEq, Debug)]
@@ -103,21 +104,26 @@ pub struct RecursionDetector {
     /// Stack of monomorphizations currently in progress.
     /// If we see the same (name, type_args) twice, we have recursion.
     in_progress: Vec<MonomorphKey>,
+
+    /// The keys in `in_progress` grouped by function name, in stack order,
+    /// so a check only compares against keys for the same function. Scanning
+    /// the whole stack would be quadratic in the length of a call chain.
+    by_name: HashMap<Name, Vec<MonomorphKey>>,
 }
 
 impl RecursionDetector {
     pub fn new() -> Self {
-        Self {
-            in_progress: Vec::new(),
-        }
+        Self::default()
     }
 
     /// Checks if instantiating this key would cause infinite recursion.
     ///
     /// Returns Ok(()) if safe, Err with error message if recursion detected.
     pub fn check(&self, key: &MonomorphKey) -> Result<(), String> {
+        let same_name = self.by_name.get(&key.name).map_or(&[][..], |keys| keys);
+
         // Simple check: is this exact instantiation already in progress?
-        if self.in_progress.contains(key) {
+        if same_name.contains(key) {
             return Err(format!(
                 "Infinite generic recursion detected: {} with type args {:?} is already being instantiated",
                 key.name, key.type_args
@@ -126,17 +132,15 @@ impl RecursionDetector {
 
         // Advanced check: is the same function being instantiated with
         // increasingly complex type arguments?
-        for in_progress_key in &self.in_progress {
-            if in_progress_key.name == key.name {
-                // Same function name - check if types are getting more complex
-                if is_more_complex(&key.type_args, &in_progress_key.type_args) {
-                    return Err(format!(
-                        "Infinite generic recursion detected: {} is being instantiated with increasingly complex types.\n\
-                         Previous: {:?}\n\
-                         Current:  {:?}",
-                        key.name, in_progress_key.type_args, key.type_args
-                    ));
-                }
+        for in_progress_key in same_name {
+            // Same function name - check if types are getting more complex
+            if is_more_complex(&key.type_args, &in_progress_key.type_args) {
+                return Err(format!(
+                    "Infinite generic recursion detected: {} is being instantiated with increasingly complex types.\n\
+                     Previous: {:?}\n\
+                     Current:  {:?}",
+                    key.name, in_progress_key.type_args, key.type_args
+                ));
             }
         }
 
@@ -146,12 +150,20 @@ impl RecursionDetector {
     /// Marks that we're starting to instantiate this key.
     /// Must be paired with `end_instantiation`.
     pub fn begin_instantiation(&mut self, key: MonomorphKey) {
+        self.by_name.entry(key.name).or_default().push(key.clone());
         self.in_progress.push(key);
     }
 
     /// Marks that we've finished instantiating (successfully or not).
     pub fn end_instantiation(&mut self) {
-        self.in_progress.pop();
+        if let Some(key) = self.in_progress.pop() {
+            if let Some(keys) = self.by_name.get_mut(&key.name) {
+                keys.pop();
+                if keys.is_empty() {
+                    self.by_name.remove(&key.name);
+                }
+            }
+        }
     }
 
     /// Gets the current instantiation depth (useful for debugging).

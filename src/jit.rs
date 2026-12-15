@@ -151,6 +151,15 @@ impl Default for JIT {
     }
 }
 
+/// Something a compiled function's body reaches that may still need
+/// compiling.
+enum Reached {
+    /// A lambda extracted from the body.
+    Lambda(FuncDecl),
+    /// A function the body calls.
+    Call(Name),
+}
+
 impl JIT {
     /// Free executable memory allocated by the JIT.
     /// Must only be called after JIT'd code is no longer running.
@@ -204,11 +213,59 @@ impl JIT {
         Ok((map, self.globals_size))
     }
 
+    /// Compile a function and every function it reaches that isn't defined
+    /// yet.
+    ///
+    /// Functions are compiled in depth-first order, but with an explicit
+    /// stack, so that stack depth doesn't grow with call-chain length.
     fn compile_function(
         &mut self,
         decls: &DeclTable,
         decl: &FuncDecl,
     ) -> Result<cranelift_module::FuncId, String> {
+        let (id, reached) = self.compile_one_function(decls, decl)?;
+        let mut stack = vec![reached.into_iter()];
+        while let Some(top) = stack.last_mut() {
+            let Some(next) = top.next() else {
+                stack.pop();
+                continue;
+            };
+            let reached = match next {
+                Reached::Lambda(lambda_decl) => self.compile_one_function(decls, &lambda_decl)?.1,
+                Reached::Call(name) => {
+                    // Compile called functions that haven't already been defined.
+                    if self.defined_functions.contains(&name) {
+                        continue;
+                    }
+
+                    let found = decls.find(name);
+                    assert!(!found.is_empty(), "called function '{}' not found", name);
+                    let decl = if let Decl::Func(d) = &found[0] {
+                        d
+                    } else {
+                        panic!()
+                    };
+
+                    // Skip builtins — they have no body and are called via raw function pointers.
+                    if decl.body.is_none() {
+                        continue;
+                    }
+
+                    self.compile_one_function(decls, decl)?.1
+                }
+            };
+            stack.push(reached.into_iter());
+        }
+        Ok(id)
+    }
+
+    /// Compile a single function. Returns its id and what its body reaches
+    /// that still needs compiling: its lambdas, then the functions it calls.
+    fn compile_one_function(
+        &mut self,
+        decls: &DeclTable,
+        decl: &FuncDecl,
+    ) -> Result<(cranelift_module::FuncId, Vec<Reached>), String> {
         if decl.body.is_none() {
             return Err(format!("function '{}' has no body", decl.name));
         }
@@ -256,34 +313,12 @@ impl JIT {
 
         self.defined_functions.insert(decl.name);
 
-        // Compile lambda functions extracted from this function's body.
-        for lambda_decl in pending_lambdas {
-            self.compile_function(decls, &lambda_decl)?;
-        }
-
-        // Compile any called functions that haven't already been defined.
-        for name in called_functions {
-            if self.defined_functions.contains(&name) {
-                continue;
-            }
-
-            let found = decls.find(name);
-            assert!(!found.is_empty(), "called function '{}' not found", name);
-            let decl = if let Decl::Func(d) = &found[0] {
-                d
-            } else {
-                panic!()
-            };
-
-            // Skip builtins — they have no body and are called via raw function pointers.
-            if decl.body.is_none() {
-                continue;
-            }
-
-            self.compile_function(decls, decl)?;
-        }
-
-        Ok(id)
+        let reached = pending_lambdas
+            .into_iter()
+            .map(Reached::Lambda)
+            .chain(called_functions.into_iter().map(Reached::Call))
+            .collect();
+        Ok((id, reached))
     }
 
     fn declare_globals(&mut self, decls: &DeclTable) {
