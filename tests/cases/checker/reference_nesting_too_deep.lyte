@@ -1,0 +1,11 @@
+// args: --check
+// expected stdout:
+// ../tests/cases/checker/reference_nesting_too_deep.lyte:9:518: nesting is too deep (more than 256 levels)
+
+// `& & T` recurses without brackets, so each `&` counts as a nesting level.
+// Past the limit the parser reports one error instead of overflowing the
+// stack.
+
+f(x: & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & i32) { }
+
+main { }

@@ -1,0 +1,13 @@
+// args: --check
+// expected stdout:
+// ../tests/cases/checker/lambda_param_nesting_too_deep.lyte:12:269: nesting is too deep (more than 256 levels)
+
+// A lambda parameter type that crosses the limit inside a deeply nested
+// expression: `<` lists count as nesting levels. Recovery skips only the
+// type, leaving the closing `|` and the body, so there is just one error.
+
+struct A<T> { x: T }
+
+main {
+let f = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((|x: A<A<i32>>| { }))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+}

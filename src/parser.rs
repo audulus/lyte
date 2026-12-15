@@ -84,6 +84,16 @@ impl<'a> ParseContext<'a> {
     /// the construct starting here without recursing, and returns true: the
     /// caller should return an error placeholder.
     fn too_deep(&mut self) -> bool {
+        self.too_deep_then(Self::skip_nested)
+    }
+
+    /// `too_deep` for a type: skips just the type starting here (see
+    /// `skip_type`).
+    fn type_too_deep(&mut self) -> bool {
+        self.too_deep_then(Self::skip_type)
+    }
+
+    fn too_deep_then(&mut self, skip: fn(&mut Self)) -> bool {
         if self.bracket_depth + self.unbracketed_depth <= MAX_NESTING_DEPTH {
             return false;
         }
@@ -94,8 +104,65 @@ impl<'a> ParseContext<'a> {
                 MAX_NESTING_DEPTH
             ));
         }
-        self.skip_nested();
+        skip(self);
         true
+    }
+
+    /// Skips the type starting at the current token. Unlike `skip_nested`,
+    /// it balances `<` against `>` (`<` isn't a bracket) and stops at the
+    /// first token that can't be part of a type, so it leaves the `>`s of
+    /// enclosing type lists and whatever follows the type (`|`, `=`, `{`)
+    /// for the caller.
+    fn skip_type(&mut self) {
+        let start = self.bracket_depth;
+        let mut angles = 0u32;
+        loop {
+            let top = self.bracket_depth == start && angles == 0;
+            match self.lex.tok {
+                Token::Rparen | Token::Rbracket | Token::Rmath if self.bracket_depth == start => {
+                    return; // belongs to the enclosing construct
+                }
+                Token::Comma | Token::Semi | Token::Arrow | Token::Greater | Token::Rshift
+                    if top =>
+                {
+                    return; // belongs to the enclosing construct
+                }
+                Token::Less => angles += 1,
+                Token::Greater => angles -= 1,
+                Token::Rshift if angles == 1 => {
+                    // Close our last list; the other `>` is the caller's.
+                    self.lex.tok = Token::Greater;
+                    angles = 0;
+                    continue;
+                }
+                Token::Rshift => angles -= 2,
+                Token::Void
+                | Token::Bool
+                | Token::Int8
+                | Token::UInt8
+                | Token::Int32
+                | Token::UInt32
+                | Token::Float32
+                | Token::Float64
+                | Token::Float32x4
+                | Token::Typevar
+                | Token::Id(_)
+                | Token::Integer(..)
+                | Token::IntegerTooLarge(_)
+                | Token::Ampersand
+                | Token::Lparen
+                | Token::Rparen
+                | Token::Lbracket
+                | Token::Rbracket
+                | Token::Lmath
+                | Token::Rmath
+                | Token::Comma
+                | Token::Semi
+                | Token::Arrow => {}
+                _ => return, // not part of a type
+            }
+            self.next();
+        }
     }
 
     /// Skips the construct starting at the current token: a balanced
@@ -186,6 +253,11 @@ fn expect_close_angle(cx: &mut ParseContext) {
 }
 
 fn parse_basic_type(typevars: &[Name], cx: &mut ParseContext) -> TypeID {
+    // Every recursive path through the type grammar comes back here, so the
+    // nesting limit is checked here rather than in `parse_type`.
+    if cx.type_too_deep() {
+        return mk_type(Type::Void);
+    }
     mk_type(match cx.lex.tok {
         Token::Void => {
             cx.next();
@@ -288,7 +360,10 @@ fn parse_basic_type(typevars: &[Name], cx: &mut ParseContext) -> TypeID {
         }
         Token::Ampersand => {
             cx.next();
+            // `& & T` recurses without brackets: one level per `&`.
+            cx.unbracketed_depth += 1;
             let r = parse_basic_type(typevars, cx);
+            cx.unbracketed_depth -= 1;
             Type::Reference(r)
         }
         Token::Id(name) => {
@@ -302,7 +377,11 @@ fn parse_basic_type(typevars: &[Name], cx: &mut ParseContext) -> TypeID {
 
             let mut args = vec![];
             if cx.lex.tok == Token::Less {
+                // `<` isn't counted as a bracket, so count each type
+                // argument list as one nesting level here.
+                cx.unbracketed_depth += 1;
                 args = parse_typelist(typevars, cx);
+                cx.unbracketed_depth -= 1;
             }
             return mk_type(Type::Name(name, args));
         }
@@ -331,9 +410,6 @@ fn parse_basic_type(typevars: &[Name], cx: &mut ParseContext) -> TypeID {
 }
 
 fn parse_type(typevars: &[Name], cx: &mut ParseContext) -> TypeID {
-    if cx.too_deep() {
-        return mk_type(Type::Void);
-    }
     let mut lhs = parse_basic_type(typevars, cx);
 
     while cx.lex.tok == Token::Arrow {
