@@ -9,15 +9,98 @@ impl std::ops::Index<ExprID> for ExprArena {
     }
 }
 
+/// Deepest nesting the parser accepts: brackets (`(`, `[`, `{`, `⟨`) open
+/// around a construct, plus chained unary operators and lambdas. The parser and every
+/// later pass (checker, safety checker, code generators) recurse once per
+/// level, so unbounded nesting would overflow the native stack and crash.
+/// Like C compilers' bracket-depth limit (Clang's default is also 256),
+/// going past it is a located error. Flat operator chains like `a + b + c`
+/// are parsed in a loop and don't count.
+pub const MAX_NESTING_DEPTH: u32 = 256;
+
 struct ParseContext<'a> {
     pub lex: &'a mut Lexer,
     pub errors: &'a mut Vec<ParseError>,
     pub consts: HashMap<Name, i64>,
+    /// Brackets opened and not yet closed by the tokens consumed so far.
+    bracket_depth: u32,
+    /// Nesting that recurses without brackets: unary operators (`- - x`)
+    /// and lambdas (`|| || x`) being parsed, one level each.
+    unbracketed_depth: u32,
+    /// Whether the too-deep error was already reported, so one deep
+    /// construct produces one error.
+    reported_too_deep: bool,
 }
 
 impl<'a> ParseContext<'a> {
+    fn new(lex: &'a mut Lexer, errors: &'a mut Vec<ParseError>) -> Self {
+        ParseContext {
+            lex,
+            errors,
+            consts: HashMap::new(),
+            bracket_depth: 0,
+            unbracketed_depth: 0,
+            reported_too_deep: false,
+        }
+    }
+
     pub fn next(&mut self) {
+        match self.lex.tok {
+            Token::Lparen | Token::Lbracket | Token::Lbrace | Token::Lmath => {
+                self.bracket_depth += 1
+            }
+            Token::Rparen | Token::Rbracket | Token::Rbrace | Token::Rmath => {
+                self.bracket_depth = self.bracket_depth.saturating_sub(1)
+            }
+            _ => {}
+        }
         self.lex.next()
+    }
+
+    /// Checks the nesting limit at a point where the parser is about to
+    /// recurse. Past `MAX_NESTING_DEPTH` it reports the error (once), skips
+    /// the construct starting here without recursing, and returns true: the
+    /// caller should return an error placeholder.
+    fn too_deep(&mut self) -> bool {
+        if self.bracket_depth + self.unbracketed_depth <= MAX_NESTING_DEPTH {
+            return false;
+        }
+        if !self.reported_too_deep {
+            self.reported_too_deep = true;
+            self.err(format!(
+                "nesting is too deep (more than {} levels)",
+                MAX_NESTING_DEPTH
+            ));
+        }
+        self.skip_nested();
+        true
+    }
+
+    /// Skips the construct starting at the current token: a balanced
+    /// bracket group, or the tokens up to the enclosing construct's closing
+    /// bracket, separator or end of line.
+    fn skip_nested(&mut self) {
+        let start = self.bracket_depth;
+        loop {
+            match self.lex.tok {
+                Token::End => return,
+                Token::Rparen | Token::Rbracket | Token::Rbrace | Token::Rmath
+                    if self.bracket_depth == start =>
+                {
+                    return; // belongs to the enclosing construct
+                }
+                Token::Comma | Token::Semi | Token::Endl if self.bracket_depth == start => return,
+                _ => {}
+            }
+            let closes_group = matches!(
+                self.lex.tok,
+                Token::Rparen | Token::Rbracket | Token::Rbrace | Token::Rmath
+            ) && self.bracket_depth == start + 1;
+            self.next();
+            if closes_group {
+                return;
+            }
+        }
     }
 
     pub fn err(&mut self, message: String) {
@@ -216,6 +299,9 @@ fn parse_basic_type(typevars: &[Name], cx: &mut ParseContext) -> TypeID {
 }
 
 fn parse_type(typevars: &[Name], cx: &mut ParseContext) -> TypeID {
+    if cx.too_deep() {
+        return mk_type(Type::Void);
+    }
     let mut lhs = parse_basic_type(typevars, cx);
 
     while cx.lex.tok == Token::Arrow {
@@ -297,6 +383,23 @@ fn binop(tok: &Token, lhs: ExprID, rhs: ExprID) -> Expr {
 }
 
 fn parse_lambda(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
+    if !matches!(cx.lex.tok, Token::Or | Token::Pipe) {
+        return parse_expr(arena, typevars, cx);
+    }
+    // A lambda's body may itself be a lambda (`|| || x`), which recurses
+    // without brackets, so each lambda counts as a nesting level.
+    cx.unbracketed_depth += 1;
+    let loc = cx.lex.loc;
+    let e = if cx.too_deep() {
+        arena.add(Expr::Error, loc)
+    } else {
+        parse_lambda_inner(arena, typevars, cx)
+    };
+    cx.unbracketed_depth -= 1;
+    e
+}
+
+fn parse_lambda_inner(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
     // A lambda's location is its opening `|` (or `||`), not the end of its
     // body, so errors about the lambda point at its parameter list.
     let loc = cx.lex.loc;
@@ -344,6 +447,10 @@ fn parse_if(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> 
 }
 
 fn parse_expr(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
+    let loc = cx.lex.loc;
+    if cx.too_deep() {
+        return arena.add(Expr::Error, loc);
+    }
     if cx.lex.tok == Token::If {
         cx.next();
         parse_if(arena, typevars, cx)
@@ -507,6 +614,22 @@ fn parse_exp(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) ->
 }
 
 fn parse_factor(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
+    // Unary operators recurse once per operator, without brackets.
+    if matches!(cx.lex.tok, Token::Minus | Token::Plus | Token::Not | Token::Tilde) {
+        cx.unbracketed_depth += 1;
+        let loc = cx.lex.loc;
+        let e = if cx.too_deep() {
+            arena.add(Expr::Error, loc)
+        } else {
+            parse_unary(arena, typevars, cx)
+        };
+        cx.unbracketed_depth -= 1;
+        return e;
+    }
+    parse_postfix(arena, typevars, cx)
+}
+
+fn parse_unary(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
     match &cx.lex.tok {
         Token::Minus => {
             cx.next();
@@ -552,6 +675,7 @@ fn parse_postfix(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext
                     let saved_tok = cx.lex.tok.clone();
                     let saved_loc = cx.lex.loc;
                     let saved_pending_lines = cx.lex.pending_lines;
+                    let saved_bracket_depth = cx.bracket_depth;
                     cx.next();
                     if cx.lex.tok == Token::Colon {
                         // Struct literal: Name(field: value, ...)
@@ -583,6 +707,7 @@ fn parse_postfix(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext
                         cx.lex.tok = saved_tok;
                         cx.lex.loc = saved_loc;
                         cx.lex.pending_lines = saved_pending_lines;
+                        cx.bracket_depth = saved_bracket_depth;
                         let args = parse_exprlist(arena, typevars, cx);
                         expect(Token::Rparen, cx);
                         e = arena.add(Expr::Call(e, args), call_loc);
@@ -815,6 +940,10 @@ fn skip_reserved(cx: &mut ParseContext) {
 }
 
 fn parse_stmt(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
+    let loc = cx.lex.loc;
+    if cx.too_deep() {
+        return arena.add(Expr::Error, loc);
+    }
     match &cx.lex.tok {
         Token::Var => {
             // Capture the location of the `var` keyword: cx.lex.loc has moved
@@ -919,6 +1048,9 @@ fn parse_stmt(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -
 
 fn parse_block(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> ExprID {
     let loc = cx.lex.loc;
+    if cx.too_deep() {
+        return arena.add(Expr::Error, loc);
+    }
     let mut r = vec![];
     expect(Token::Lbrace, cx);
 
@@ -1341,11 +1473,7 @@ fn skip_newlines(lexer: &mut Lexer) {
 pub fn parse_program(lex: &mut Lexer, errors: &mut Vec<ParseError>) -> Vec<Decl> {
     let mut decls = vec![];
 
-    let mut cx = ParseContext {
-        lex,
-        errors,
-        consts: HashMap::new(),
-    };
+    let mut cx = ParseContext::new(lex, errors);
 
     skip_newlines(cx.lex);
 
@@ -1373,11 +1501,7 @@ mod tests {
     fn type_parser(string: &str) -> TypeID {
         let mut lexer = Lexer::new(string, "parser tests");
         let mut errors = vec![];
-        let mut cx = ParseContext {
-            lex: &mut lexer,
-            errors: &mut errors,
-            consts: HashMap::new(),
-        };
+        let mut cx = ParseContext::new(&mut lexer, &mut errors);
         cx.next();
 
         let t = parse_type(&[], &mut cx);
@@ -1419,11 +1543,7 @@ mod tests {
         println!("parsing: {}", string);
         let mut lexer = Lexer::new(&String::from(string), "parser tests");
 
-        let mut cx = ParseContext {
-            lex: &mut lexer,
-            errors: errors,
-            consts: HashMap::new(),
-        };
+        let mut cx = ParseContext::new(&mut lexer, errors);
         cx.next();
 
         let r = f(arena, &[], &mut cx);
