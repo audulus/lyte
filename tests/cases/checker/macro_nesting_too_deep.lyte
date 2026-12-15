@@ -1,0 +1,89 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/macro_nesting_too_deep.lyte:67:11: nesting is too deep after macro expansion (more than 256 levels)
+//         { { { { { { { { { {
+//               ^
+
+// Each macro nests 100 blocks, within the parser's limit of 256, but each
+// invokes the next inside its innermost block, so the expansion in main nests
+// over 300 levels. Later passes recurse once per level, so the expanded tree
+// is checked against the same limit: one located error at the block that
+// passes it (in the third macro), instead of a stack overflow.
+
+macro a(x) {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    @b(x)
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+}
+
+macro b(x) {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    @c(x)
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+}
+
+macro c(x) {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    { { { { { { { { { {
+    x
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+    } } } } } } } } } }
+}
+
+main {
+    var z = 1
+    let s = @a(z)
+    assert(s == 1)
+}
