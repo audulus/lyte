@@ -1572,6 +1572,40 @@ mod tests {
         on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
     }
 
+    /// An else-if chain at the limit compiles on a small host thread: the
+    /// chain is one `If` level per `else if`, so it relies on the stack
+    /// guard like bracket nesting does.
+    #[test]
+    fn else_if_chain_limit_compiles_on_small_thread() {
+        let n = crate::parser::MAX_ELSE_IF_CHAIN as usize;
+        let branches: String = (1..=n)
+            .map(|i| format!(" else if z == {i} {{ s = {i} }}"))
+            .collect();
+        let code = format!(
+            "main {{\n var z = {n}\n var s = 0\n if z == 0 {{ s = 0 }}{branches}\n assert(s == {n})\n}}\n"
+        );
+        on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
+    }
+
+    /// A chain past the limit is one located error, however long.
+    #[test]
+    fn else_if_chain_past_limit_is_an_error() {
+        // The last branch's condition holds a `{ }` group of its own, which
+        // the skip must not take for the body.
+        let branches: String = (1..=100_000).map(|i| format!(" else if z == {i} {{ }}")).collect();
+        let code = format!(
+            "main {{\n var z = 1\n if z == 0 {{ }}{branches} else if (|| {{ z == 5 }})() {{ }} else {{ }}\n}}\n"
+        );
+        let errors = on_small_thread(move || {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.parse(&code, "chain.lyte");
+            compiler.last_errors.clone()
+        });
+        assert_eq!(errors.len(), 1, "{:?}", errors);
+        assert!(errors[0].contains("else-if chain is too long"), "{:?}", errors);
+    }
+
     /// Past the limit is a located parse error, not a crash, however deep:
     /// for brackets, unary operators and lambdas, which all recurse.
     #[test]

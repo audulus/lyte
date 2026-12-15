@@ -18,6 +18,22 @@ impl std::ops::Index<ExprID> for ExprArena {
 /// are parsed in a loop and don't count.
 pub const MAX_NESTING_DEPTH: u32 = 256;
 
+/// Most `else if`s the parser accepts around any point. A chain is stored as
+/// nested `If` nodes, one level deeper per `else if`, and the parser and
+/// every later pass recurse once per level, so a long enough chain would
+/// overflow the native stack. They aren't brackets, so they don't count
+/// toward `MAX_NESTING_DEPTH`; this separate, larger limit keeps chains of
+/// generated dispatch code working while bounding the recursion. It counts
+/// every `else if` being parsed, so a chain nested in the last branch of
+/// another adds to it.
+///
+/// Known gap: this and `MAX_NESTING_DEPTH` are checked per parsed body, but
+/// macros are expanded into their call sites afterwards, so macros that
+/// invoke each other inside chains or brackets can compose an expanded tree
+/// deeper than either limit. Checking depth after macro expansion would close
+/// it.
+pub const MAX_ELSE_IF_CHAIN: u32 = 1024;
+
 struct ParseContext<'a> {
     pub lex: &'a mut Lexer,
     pub errors: &'a mut Vec<ParseError>,
@@ -27,6 +43,10 @@ struct ParseContext<'a> {
     /// Nesting that recurses without brackets: unary operators (`- - x`)
     /// and lambdas (`|| || x`) being parsed, one level each.
     unbracketed_depth: u32,
+    /// `else if`s being parsed (see `MAX_ELSE_IF_CHAIN`).
+    else_if_depth: u32,
+    /// Whether the too-long chain error was already reported.
+    reported_long_chain: bool,
     /// Whether the too-deep error was already reported, so one deep
     /// construct produces one error.
     reported_too_deep: bool,
@@ -41,6 +61,8 @@ impl<'a> ParseContext<'a> {
             bracket_depth: 0,
             unbracketed_depth: 0,
             reported_too_deep: false,
+            else_if_depth: 0,
+            reported_long_chain: false,
         }
     }
 
@@ -444,8 +466,51 @@ fn parse_if(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> 
     let els = if cx.lex.tok == Token::Else {
         cx.next();
         if cx.lex.tok == Token::If {
+            let loc = cx.lex.loc;
             cx.next();
-            Some(parse_if(arena, typevars, cx))
+            cx.else_if_depth += 1;
+            let e = if cx.else_if_depth > MAX_ELSE_IF_CHAIN {
+                if !cx.reported_long_chain {
+                    cx.reported_long_chain = true;
+                    cx.errors.push(ParseError {
+                        location: loc,
+                        message: format!(
+                            "else-if chain is too long (more than {MAX_ELSE_IF_CHAIN} `else if`s, counting enclosing chains)"
+                        ),
+                    });
+                }
+                // Skip the rest of the chain without recursing. Each branch is
+                // a condition and a `{ }` body joined by `else` / `else if`,
+                // but a condition can hold groups of its own (`(|| { x })()`),
+                // so skip group by group until the chain ends: at the end of
+                // the line (`else` must follow `}` on the same line) or at
+                // the enclosing construct's separator or closing bracket.
+                loop {
+                    cx.skip_nested();
+                    match cx.lex.tok {
+                        Token::Else => {
+                            cx.next();
+                            if cx.lex.tok == Token::If {
+                                cx.next();
+                            }
+                        }
+                        Token::End
+                        | Token::Endl
+                        | Token::Comma
+                        | Token::Semi
+                        | Token::Rparen
+                        | Token::Rbracket
+                        | Token::Rbrace
+                        | Token::Rmath => break,
+                        _ => {}
+                    }
+                }
+                arena.add(Expr::Error, loc)
+            } else {
+                parse_if(arena, typevars, cx)
+            };
+            cx.else_if_depth -= 1;
+            Some(e)
         } else {
             Some(parse_block(arena, typevars, cx))
         }
