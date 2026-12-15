@@ -26,6 +26,12 @@ pub const MAX_NESTING_DEPTH: u32 = 256;
 /// generated dispatch code working while bounding the recursion. It counts
 /// every `else if` being parsed, so a chain nested in the last branch of
 /// another adds to it.
+///
+/// Known gap: this and `MAX_NESTING_DEPTH` are checked per parsed body, but
+/// macros are expanded into their call sites afterwards, so macros that
+/// invoke each other inside chains or brackets can compose an expanded tree
+/// deeper than either limit. Checking depth after macro expansion would close
+/// it.
 pub const MAX_ELSE_IF_CHAIN: u32 = 1024;
 
 struct ParseContext<'a> {
@@ -459,21 +465,34 @@ fn parse_if(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> 
                     cx.errors.push(ParseError {
                         location: loc,
                         message: format!(
-                            "else-if chain is too long (more than {MAX_ELSE_IF_CHAIN} `else if`s)"
+                            "else-if chain is too long (more than {MAX_ELSE_IF_CHAIN} `else if`s, counting enclosing chains)"
                         ),
                     });
                 }
-                // Skip the rest of the chain without recursing: each branch
-                // is a condition and a `{ }` group (which `skip_nested`
-                // consumes), joined by `else` / `else if`.
+                // Skip the rest of the chain without recursing. Each branch is
+                // a condition and a `{ }` body joined by `else` / `else if`,
+                // but a condition can hold groups of its own (`(|| { x })()`),
+                // so skip group by group until the chain ends: at the end of
+                // the line (`else` must follow `}` on the same line) or at
+                // the enclosing construct's separator or closing bracket.
                 loop {
                     cx.skip_nested();
-                    if cx.lex.tok != Token::Else {
-                        break;
-                    }
-                    cx.next();
-                    if cx.lex.tok == Token::If {
-                        cx.next();
+                    match cx.lex.tok {
+                        Token::Else => {
+                            cx.next();
+                            if cx.lex.tok == Token::If {
+                                cx.next();
+                            }
+                        }
+                        Token::End
+                        | Token::Endl
+                        | Token::Comma
+                        | Token::Semi
+                        | Token::Rparen
+                        | Token::Rbracket
+                        | Token::Rbrace
+                        | Token::Rmath => break,
+                        _ => {}
                     }
                 }
                 arena.add(Expr::Error, loc)

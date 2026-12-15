@@ -1,6 +1,6 @@
 // args: --check
 // expected stdout:
-// ../tests/cases/checker/else_if_chain_too_long.lyte:1036:12: else-if chain is too long (more than 1024 `else if`s)
+// ../tests/cases/checker/else_if_chain_too_long.lyte:1036:12: else-if chain is too long (more than 1024 `else if`s, counting enclosing chains)
 
 // One `else if` past parser::MAX_ELSE_IF_CHAIN (1024): a located error
 // instead of recursing per branch until the stack overflows.

@@ -1590,8 +1590,12 @@ mod tests {
     /// A chain past the limit is one located error, however long.
     #[test]
     fn else_if_chain_past_limit_is_an_error() {
+        // The last branch's condition holds a `{ }` group of its own, which
+        // the skip must not take for the body.
         let branches: String = (1..=100_000).map(|i| format!(" else if z == {i} {{ }}")).collect();
-        let code = format!("main {{\n var z = 1\n if z == 0 {{ }}{branches}\n}}\n");
+        let code = format!(
+            "main {{\n var z = 1\n if z == 0 {{ }}{branches} else if (|| {{ z == 5 }})() {{ }} else {{ }}\n}}\n"
+        );
         let errors = on_small_thread(move || {
             let mut compiler = Compiler::new();
             compiler.quiet = true;
