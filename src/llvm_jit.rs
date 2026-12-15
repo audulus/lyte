@@ -1908,12 +1908,8 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 return self.ptr_at_offset(base, off as u64);
             }
         } else if let crate::Type::Tuple(elem_types) = &*lhs_ty {
-            let index: usize = field_name.parse().expect("tuple field numeric");
-            let mut off = 0u64;
-            for i in 0..index {
-                off += elem_types[i].size(self.decls) as u64;
-            }
-            return self.ptr_at_offset(base, off);
+            let (_, off) = crate::types::tuple_field_offset(elem_types, field_name, self.decls);
+            return self.ptr_at_offset(base, off as u64);
         }
         panic!("compute_field_ptr: unexpected type {:?}", lhs_ty)
     }

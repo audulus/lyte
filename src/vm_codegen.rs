@@ -2329,6 +2329,10 @@ impl<'a> FunctionTranslator<'a> {
                         let offset = s.field_offset(name, self.decls, &inst);
                         return self.emit_offset_addr(lhs_addr, offset, func);
                     }
+                } else if let Type::Tuple(elem_types) = &*lhs_ty {
+                    let (_, offset) =
+                        crate::types::tuple_field_offset(elem_types, name, self.decls);
+                    return self.emit_offset_addr(lhs_addr, offset, func);
                 }
                 lhs_addr
             }
@@ -3413,11 +3417,7 @@ impl<'a> FunctionTranslator<'a> {
             }
         } else if let Type::Tuple(elem_types) = &*lhs_ty {
             // Tuple field access: x.0, x.1, etc.
-            let index: usize = name.parse().expect("tuple field should be numeric");
-            let mut offset = 0i32;
-            for i in 0..index {
-                offset += elem_types[i].size(self.decls) as i32;
-            }
+            let (index, offset) = crate::types::tuple_field_offset(elem_types, &name, self.decls);
             let elem_ty = &elem_types[index];
             if self.is_ptr_type(elem_ty) {
                 return self.emit_offset_addr(lhs, offset, func);

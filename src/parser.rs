@@ -958,6 +958,11 @@ fn parse_postfix(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext
                     if suffix.is_some() {
                         cx.err(String::from("tuple field index cannot have a suffix"));
                     }
+                    // Like integer literals, tuple indexes must fit an i32.
+                    // The checker still range-checks smaller ones.
+                    if n > i32::MAX as i64 {
+                        cx.err(format!("tuple index {} is too large", n));
+                    }
                     cx.next();
                     Name::new(n.to_string())
                 } else {

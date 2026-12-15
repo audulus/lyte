@@ -505,6 +505,32 @@ pub fn tuple(types: Vec<TypeID>) -> TypeID {
     mk_type(Type::Tuple(types))
 }
 
+/// Parses a tuple field name (`0`, `1`, ...) as an index into a tuple with
+/// `len` elements. Returns `None` if the name isn't a decimal index or is out
+/// of range.
+pub fn tuple_index(field: &str, len: usize) -> Option<usize> {
+    if field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    field.parse::<usize>().ok().filter(|&i| i < len)
+}
+
+/// Returns the element index and byte offset of tuple field `field`.
+///
+/// The type checker rejects out-of-range and non-numeric tuple fields, so
+/// code generation can rely on this succeeding.
+pub fn tuple_field_offset(elems: &[TypeID], field: &str, decls: &DeclTable) -> (usize, i32) {
+    let index = tuple_index(field, elems.len()).unwrap_or_else(|| {
+        panic!(
+            "internal error: tuple field {} not checked against tuple of {} elements",
+            field,
+            elems.len()
+        )
+    });
+    let offset = elems[..index].iter().map(|t| t.size(decls)).sum();
+    (index, offset)
+}
+
 /// Convenience to create a tuple type from parameters.
 fn params_ty(params: &[Param]) -> TypeID {
     tuple(params.iter().map(|p| p.ty.unwrap()).collect())
