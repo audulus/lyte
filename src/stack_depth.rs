@@ -92,6 +92,7 @@ pub fn stack_delta(op: &StackOp) -> i32 {
         StackOp::INeg
         | StackOp::DNeg
         | StackOp::IAddImm(_)
+        | StackOp::PtrAddImm(_)
         | StackOp::Not
         | StackOp::I32ToF64
         | StackOp::F64ToI32
@@ -137,6 +138,8 @@ pub fn stack_delta(op: &StackOp) -> i32 {
         | StackOp::UDiv
         | StackOp::IRem
         | StackOp::IPow
+        | StackOp::PtrAdd
+        | StackOp::PtrMul
         | StackOp::DAdd
         | StackOp::DSub
         | StackOp::DMul

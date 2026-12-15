@@ -592,11 +592,11 @@ fn fuse(func: &mut StackFunction) {
 
         // === 4-instruction fusions ===
 
-        // local.addr s + i64.add_imm off + local.get src + i32.store → FusedAddrImmGetStore32
+        // local.addr s + ptr.add_imm off + local.get src + i32.store → FusedAddrImmGetStore32
         if i + 3 < len && !spans_target(i, 4) {
             if let (
                 StackOp::LocalAddr(s),
-                StackOp::IAddImm(off),
+                StackOp::PtrAddImm(off),
                 StackOp::LocalGet(src),
                 StackOp::Store32,
             ) = (&ops[i], &ops[i + 1], &ops[i + 2], &ops[i + 3])
@@ -1041,14 +1041,14 @@ fn fuse(func: &mut StackFunction) {
             }
         }
 
-        // Float-window mirror: local.addr s + i64.add_imm off + fw.local.get src
+        // Float-window mirror: local.addr s + ptr.add_imm off + fw.local.get src
         // + fw.f32.store → FusedAddrImmGetStore32. The existing handler reads
         // locals[src] low 32 bits and writes them to the computed address,
         // which works correctly for f32 bit patterns too.
         if i + 3 < len && !spans_target(i, 4) {
             if let (
                 StackOp::LocalAddr(s),
-                StackOp::IAddImm(off),
+                StackOp::PtrAddImm(off),
                 StackOp::LocalGetF(src),
                 StackOp::StoreF32F,
             ) = (&ops[i], &ops[i + 1], &ops[i + 2], &ops[i + 3])
@@ -1084,7 +1084,7 @@ fn fuse(func: &mut StackFunction) {
             }
         }
 
-        // local.get src + i64.add_imm v + local.set dst → FusedGetAddImmSet
+        // local.get src + i32.add_imm v + local.set dst → FusedGetAddImmSet
         if i + 2 < len && !spans_target(i, 3) {
             if let (StackOp::LocalGet(src), StackOp::IAddImm(v), StackOp::LocalSet(dst)) =
                 (&ops[i], &ops[i + 1], &ops[i + 2])
@@ -1150,7 +1150,7 @@ fn fuse(func: &mut StackFunction) {
             }
         }
 
-        // local.get a + local.get b + i64.add → FusedGetGetIAdd
+        // local.get a + local.get b + i32.add → FusedGetGetIAdd
         if i + 2 < len && !spans_target(i, 3) {
             if let (StackOp::LocalGet(a), StackOp::LocalGet(b), StackOp::IAdd) =
                 (&ops[i], &ops[i + 1], &ops[i + 2])

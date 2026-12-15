@@ -51,8 +51,8 @@ main {
 //     18: LoadImm { dst: 2, value: 1000000 }
 //     19: IRem { dst: 3, a: 5, b: 2 }
 //     20: LoadImm { dst: 2, value: 4 }
-//     21: IMul { dst: 4, a: 1, b: 2 }
-//     22: IAdd { dst: 2, a: 8, b: 4 }
+//     21: PtrMul { dst: 4, a: 1, b: 2 }
+//     22: PtrAdd { dst: 2, a: 8, b: 4 }
 //     23: Store32 { addr: 2, src: 3 }
 //     24: IAddImm { dst: 1, src: 1, imm: 1 }
 //     25: Jump { offset: -13 }
@@ -68,15 +68,15 @@ main {
 //     35: LocalAddr { dst: 8, slot: 0 }
 //     36: LoadImm { dst: 1, value: 0 }
 //     37: LoadImm { dst: 2, value: 4 }
-//     38: IMul { dst: 3, a: 1, b: 2 }
-//     39: IAdd { dst: 1, a: 8, b: 3 }
+//     38: PtrMul { dst: 3, a: 1, b: 2 }
+//     39: PtrAdd { dst: 1, a: 8, b: 3 }
 //     40: Load32 { dst: 2, addr: 1 }
 //     41: IAdd { dst: 1, a: 9, b: 2 }
 //     42: LoadImm { dst: 2, value: 1 }
 //     43: ISub { dst: 3, a: 6, b: 2 }
 //     44: LoadImm { dst: 2, value: 4 }
-//     45: IMul { dst: 4, a: 3, b: 2 }
-//     46: IAdd { dst: 2, a: 8, b: 4 }
+//     45: PtrMul { dst: 4, a: 3, b: 2 }
+//     46: PtrAdd { dst: 2, a: 8, b: 4 }
 //     47: Load32 { dst: 3, addr: 2 }
 //     48: IAdd { dst: 9, a: 1, b: 3 }
 // =>  49: IAddImm { dst: 10, src: 10, imm: 1 }
@@ -101,16 +101,16 @@ main {
 //      6: LoadImm { dst: 4, value: 0 }
 //      7: LoadImm { dst: 5, value: 0 }
 //      8: LoadImm { dst: 6, value: 4 }
-//      9: IMul { dst: 7, a: 5, b: 6 }
-//     10: IAdd { dst: 5, a: 2, b: 7 }
+//      9: PtrMul { dst: 7, a: 5, b: 6 }
+//     10: PtrAdd { dst: 5, a: 2, b: 7 }
 //     11: Store32 { addr: 5, src: 4 }
 //     12: Load32Off { dst: 4, base: 0, offset: 8 }
 //     13: LoadImm { dst: 5, value: 1 }
 //     14: ISub { dst: 6, a: 4, b: 5 }
 //     15: LoadImm { dst: 4, value: 0 }
 //     16: LoadImm { dst: 5, value: 4 }
-//     17: IMul { dst: 7, a: 4, b: 5 }
-//     18: IAdd { dst: 4, a: 3, b: 7 }
+//     17: PtrMul { dst: 7, a: 4, b: 5 }
+//     18: PtrAdd { dst: 4, a: 3, b: 7 }
 //     19: Store32 { addr: 4, src: 6 }
 //     20: LoadImm { dst: 4, value: 1 }
 // =>  21: LoadImm { dst: 5, value: 0 }
@@ -119,13 +119,13 @@ main {
 //     24: ISub { dst: 4, a: 4, b: 5 }
 //     25: LocalAddr { dst: 2, slot: 0 }
 //     26: LoadImm { dst: 5, value: 4 }
-//     27: IMul { dst: 6, a: 4, b: 5 }
-//     28: IAdd { dst: 5, a: 2, b: 6 }
+//     27: PtrMul { dst: 6, a: 4, b: 5 }
+//     28: PtrAdd { dst: 5, a: 2, b: 6 }
 //     29: Load32 { dst: 6, addr: 5 }
 //     30: LocalAddr { dst: 3, slot: 32 }
 //     31: LoadImm { dst: 5, value: 4 }
-//     32: IMul { dst: 7, a: 4, b: 5 }
-//     33: IAdd { dst: 5, a: 3, b: 7 }
+//     32: PtrMul { dst: 7, a: 4, b: 5 }
+//     33: PtrAdd { dst: 5, a: 3, b: 7 }
 //     34: Load32 { dst: 7, addr: 5 }
 // =>  35: ILtJump { a: 6, b: 7, offset: 51 }
 //     36: SliceLoad32 { dst: 5, slice: 1, index: 7 }
@@ -156,24 +156,24 @@ main {
 //     61: ISub { dst: 8, a: 7, b: 10 }
 //     62: ILtJump { a: 8, b: 5, offset: 12 }
 //     63: LoadImm { dst: 5, value: 4 }
-//     64: IMul { dst: 8, a: 4, b: 5 }
-//     65: IAdd { dst: 5, a: 2, b: 8 }
+//     64: PtrMul { dst: 8, a: 4, b: 5 }
+//     65: PtrAdd { dst: 5, a: 2, b: 8 }
 //     66: Store32 { addr: 5, src: 6 }
 //     67: LoadImm { dst: 5, value: 4 }
-//     68: IMul { dst: 8, a: 4, b: 5 }
-//     69: IAdd { dst: 5, a: 3, b: 8 }
+//     68: PtrMul { dst: 8, a: 4, b: 5 }
+//     69: PtrAdd { dst: 5, a: 3, b: 8 }
 //     70: Store32 { addr: 5, src: 9 }
 //     71: LoadImm { dst: 5, value: 1 }
 //     72: IAdd { dst: 4, a: 4, b: 5 }
 //     73: Move { dst: 6, src: 10 }
 //     74: Jump { offset: 11 }
 // =>  75: LoadImm { dst: 5, value: 4 }
-//     76: IMul { dst: 8, a: 4, b: 5 }
-//     77: IAdd { dst: 5, a: 2, b: 8 }
+//     76: PtrMul { dst: 8, a: 4, b: 5 }
+//     77: PtrAdd { dst: 5, a: 2, b: 8 }
 //     78: Store32 { addr: 5, src: 10 }
 //     79: LoadImm { dst: 5, value: 4 }
-//     80: IMul { dst: 8, a: 4, b: 5 }
-//     81: IAdd { dst: 5, a: 3, b: 8 }
+//     80: PtrMul { dst: 8, a: 4, b: 5 }
+//     81: PtrAdd { dst: 5, a: 3, b: 8 }
 //     82: Store32 { addr: 5, src: 7 }
 //     83: LoadImm { dst: 5, value: 1 }
 //     84: IAdd { dst: 4, a: 4, b: 5 }

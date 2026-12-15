@@ -32,32 +32,32 @@
 //     27: local.addr 8
 //     28: i64.const 1
 //     29: i64.const 4
-//     30: i64.mul
-//     31: i64.add
+//     30: ptr.mul
+//     31: ptr.add
 //     32: fw.f32.load
 //     33: fw.f32.mul
 //     34: fw.local.get 3
 //     35: local.addr 10
 //     36: i64.const 1
 //     37: i64.const 4
-//     38: i64.mul
-//     39: i64.add
+//     38: ptr.mul
+//     39: ptr.add
 //     40: fw.f32.load
 //     41: fw.fused.fmul_fsub_set 4
 //     42: fw.local.get 2
 //     43: local.addr 10
 //     44: i64.const 1
 //     45: i64.const 4
-//     46: i64.mul
-//     47: i64.add
+//     46: ptr.mul
+//     47: ptr.add
 //     48: fw.f32.load
 //     49: fw.f32.mul
 //     50: fw.local.get 3
 //     51: local.addr 8
 //     52: i64.const 1
 //     53: i64.const 4
-//     54: i64.mul
-//     55: i64.add
+//     54: ptr.mul
+//     55: ptr.add
 //     56: fw.f32.load
 //     57: fw.fused.fmul_fadd_set 5
 //     58: fw.f32.const 0

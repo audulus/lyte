@@ -1,0 +1,72 @@
+// u32 arithmetic wraps to 32 bits on every backend (#114), and u32
+// values stay zero-extended in VM registers so unsigned comparisons,
+// division and remainder see the 32-bit value.
+
+check(c: bool) {
+    if c { print(1) } else { print(0) }
+}
+
+main {
+    var max = 4294967295u32
+    var zero = 0u32
+    var one = 1u32
+    var two = 2u32
+
+    // Add.
+    var a = max + one
+    check(a == zero)
+    check(a < one)
+
+    // Sub.
+    var s = zero - one
+    check(s == max)
+    check(s > one)
+    check(s / two == 2147483647u32)
+    check(s % 10u32 == 5u32)
+
+    // Mul.
+    check(65536u32 * 65536u32 == zero)
+    check(max * max == one)
+    check(max * two == 4294967294u32)
+
+    // Neg.
+    var n = -one
+    check(n == max)
+    check(n > one)
+
+    // u32 -> i32 reinterprets the bits.
+    var i = max as i32
+    check(i < 0)
+    check(i == -1)
+    check((max + one) as i32 == 0)
+    check(((zero - two) as i32) == -2)
+
+    // Wrapping inside a loop.
+    var acc = 0u32
+    var step = 3000000000u32
+    for k in 0 .. 3 {
+        acc = acc + step
+    }
+    check(acc == 410065408u32)
+    check(acc < step)
+}
+
+// expected stdout:
+// compilation successful
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1
+// 1

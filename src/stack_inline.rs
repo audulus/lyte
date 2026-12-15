@@ -63,6 +63,7 @@ fn is_safe_to_inline(op: &StackOp) -> bool {
         StackOp::IAdd | StackOp::ISub | StackOp::IMul | StackOp::IDiv |
         StackOp::UDiv | StackOp::IRem | StackOp::IPow | StackOp::INeg |
         StackOp::IAddImm(_) |
+        StackOp::PtrAdd | StackOp::PtrMul | StackOp::PtrAddImm(_) |
         StackOp::DAdd | StackOp::DSub | StackOp::DMul | StackOp::DDiv |
         StackOp::DPow | StackOp::DNeg |
         StackOp::IEq | StackOp::INe | StackOp::ILt | StackOp::ILe |

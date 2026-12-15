@@ -25,16 +25,25 @@ Values are stored as raw 64-bit in registers and interpreted based on the instru
 
 ### Integer Arithmetic
 
+Registers are 64 bits wide. They hold i32 values sign-extended and u32 values
+zero-extended. The i32 ops wrap to 32 bits and sign-extend the result, like
+the JIT; codegen follows them with `I64ToU32` for u32 operands. Address
+arithmetic uses the 64-bit `Ptr*` ops.
+
 | Opcode | Description |
 |--------|-------------|
-| `IAdd { dst, a, b }` | `dst = a + b` |
-| `ISub { dst, a, b }` | `dst = a - b` |
-| `IMul { dst, a, b }` | `dst = a * b` |
-| `IDiv { dst, a, b }` | `dst = a / b` (signed) |
-| `UDiv { dst, a, b }` | `dst = a / b` (unsigned) |
-| `IRem { dst, a, b }` | `dst = a % b` |
-| `INeg { dst, src }` | `dst = -src` |
-| `IAddImm { dst, src, imm }` | `dst = src + imm` (superinstruction) |
+| `IAdd { dst, a, b }` | `dst = sext32(a + b)` |
+| `ISub { dst, a, b }` | `dst = sext32(a - b)` |
+| `IMul { dst, a, b }` | `dst = sext32(a * b)` |
+| `IDiv { dst, a, b }` | `dst = sext32(a / b)` (signed; `i32::MIN / -1 == i32::MIN`) |
+| `UDiv { dst, a, b }` | `dst = a / b` (unsigned, 64-bit) |
+| `IRem { dst, a, b }` | `dst = a % b` (signed, 64-bit; exact for i32 and u32, `i32::MIN % -1 == 0`) |
+| `IPow { dst, a, b }` | `dst = sext32(a ^ b)` |
+| `INeg { dst, src }` | `dst = sext32(-src)` |
+| `IAddImm { dst, src, imm }` | `dst = sext32(src + imm)` (superinstruction) |
+| `PtrAdd { dst, a, b }` | `dst = a + b` (64-bit address) |
+| `PtrMul { dst, a, b }` | `dst = a * b` (64-bit, index × element size) |
+| `PtrAddImm { dst, src, imm }` | `dst = src + imm` (64-bit address) |
 
 ### Float32 Arithmetic
 
