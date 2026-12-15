@@ -1,9 +1,40 @@
 use crate::*;
 use std::collections::{HashMap, HashSet};
 
+/// A declaration reached from a function body, waiting to be emitted.
+///
+/// Calls don't process their callee's body right away: that would make the
+/// pass recurse once per call-chain link and overflow the stack on long
+/// chains. Instead the call records a request, and [`MonomorphPass::drain`]
+/// processes requests with an explicit stack.
+///
+/// Function requests borrow from the [`DeclTable`], so a function is cloned
+/// only once, when its request is taken up, however many calls reach it.
+enum Request<'a> {
+    /// A specialization of a generic function.
+    Generic {
+        key: MonomorphKey,
+        generic: &'a FuncDecl,
+    },
+    /// A non-generic function, to be emitted under the given name.
+    NonGeneric { name: Name, func: &'a FuncDecl },
+    /// A concrete instance of a generic global.
+    Global(Decl),
+}
+
+/// A function whose body has been processed, waiting for the declarations
+/// its body reached to be emitted before it is.
+struct Frame<'a> {
+    /// The instantiation key, for generic specializations, which sit on the
+    /// recursion detector's stack while their frame is live.
+    key: Option<MonomorphKey>,
+    func: FuncDecl,
+    children: std::vec::IntoIter<Request<'a>>,
+}
+
 /// Manages the monomorphization process, generating specialized versions
 /// of generic functions and structs.
-pub struct MonomorphPass {
+pub struct MonomorphPass<'a> {
     /// Maps (function_name, type_args) -> mangled_name of the specialized version
     instantiations: HashMap<MonomorphKey, Name>,
 
@@ -15,15 +46,19 @@ pub struct MonomorphPass {
 
     /// Non-generic functions whose bodies have been processed (to prevent reprocessing).
     processed_non_generic: HashSet<Name>,
+
+    /// Requests made by the function body currently being processed.
+    pending: Vec<Request<'a>>,
 }
 
-impl MonomorphPass {
+impl<'a> MonomorphPass<'a> {
     pub fn new() -> Self {
         Self {
             instantiations: HashMap::new(),
             recursion_detector: RecursionDetector::new(),
             out_decls: Vec::new(),
             processed_non_generic: HashSet::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -35,7 +70,7 @@ impl MonomorphPass {
     /// Returns all reached function declarations and other declarations.
     pub fn monomorphize(
         &mut self,
-        decls: &DeclTable,
+        decls: &'a DeclTable,
         entry_point: Name,
     ) -> Result<Vec<Decl>, String> {
         self.monomorphize_multi(decls, &[entry_point])
@@ -50,7 +85,7 @@ impl MonomorphPass {
     /// point is an error is up to the client.
     pub fn monomorphize_multi(
         &mut self,
-        decls: &DeclTable,
+        decls: &'a DeclTable,
         entry_points: &[Name],
     ) -> Result<Vec<Decl>, String> {
         for &entry_point in entry_points {
@@ -66,10 +101,11 @@ impl MonomorphPass {
             };
 
             if !self.processed_non_generic.contains(&fdecl.name) {
-                self.processed_non_generic.insert(fdecl.name);
-                let mut fdecl = fdecl.clone();
-                self.process_function(&mut fdecl, decls)?;
-                self.out_decls.push(Decl::Func(fdecl));
+                self.pending.push(Request::NonGeneric {
+                    name: fdecl.name,
+                    func: fdecl,
+                });
+                self.drain(decls)?;
             }
         }
 
@@ -91,8 +127,85 @@ impl MonomorphPass {
         Ok(self.out_decls.clone())
     }
 
-    /// Process a single function, finding all generic calls within it
-    fn process_function(&mut self, fdecl: &mut FuncDecl, decls: &DeclTable) -> Result<(), String> {
+    /// Emit the pending requests and everything they reach.
+    ///
+    /// Each function's declaration is emitted after the declarations its
+    /// body reaches, in the order the body reaches them, as a depth-first
+    /// recursion into callees would. The recursion is replaced by an
+    /// explicit stack of [`Frame`]s so that stack depth doesn't grow with
+    /// call-chain length.
+    fn drain(&mut self, decls: &'a DeclTable) -> Result<(), String> {
+        let mut roots = std::mem::take(&mut self.pending).into_iter();
+        let mut stack: Vec<Frame> = Vec::new();
+        loop {
+            let next = match stack.last_mut() {
+                Some(frame) => frame.children.next(),
+                None => roots.next(),
+            };
+            if let Some(request) = next {
+                if let Some(frame) = self.start(request, decls)? {
+                    stack.push(frame);
+                }
+            } else if let Some(frame) = stack.pop() {
+                if frame.key.is_some() {
+                    self.recursion_detector.end_instantiation();
+                }
+                self.out_decls.push(Decl::Func(frame.func));
+            } else {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Start on a request. Returns a frame if it needs a function body
+    /// processed, or `None` if it was already handled or needs no body.
+    fn start(
+        &mut self,
+        request: Request<'a>,
+        decls: &'a DeclTable,
+    ) -> Result<Option<Frame<'a>>, String> {
+        let (key, mut func) = match request {
+            Request::Global(decl) => {
+                let Decl::Global { name, .. } = &decl else {
+                    unreachable!("Request::Global holds a global");
+                };
+                if self.processed_non_generic.insert(*name) {
+                    self.out_decls.push(decl);
+                }
+                return Ok(None);
+            }
+            Request::NonGeneric { name, func } => {
+                if !self.processed_non_generic.insert(name) {
+                    return Ok(None);
+                }
+                let mut func = func.clone();
+                func.name = name;
+                (None, func)
+            }
+            Request::Generic { key, generic } => {
+                if self.instantiations.contains_key(&key) {
+                    return Ok(None);
+                }
+                // Check for infinite recursion
+                self.recursion_detector.check(&key)?;
+                self.recursion_detector.begin_instantiation(key.clone());
+                let func = specialize(&key, generic);
+                self.instantiations.insert(key.clone(), func.name);
+                (Some(key), func)
+            }
+        };
+        self.process_function(&mut func, decls)?;
+        Ok(Some(Frame {
+            key,
+            func,
+            children: std::mem::take(&mut self.pending).into_iter(),
+        }))
+    }
+
+    /// Process a single function, finding all generic calls within it.
+    /// The declarations it reaches are left in `self.pending`.
+    fn process_function(&mut self, fdecl: &mut FuncDecl, decls: &'a DeclTable) -> Result<(), String> {
+        debug_assert!(self.pending.is_empty());
         if let Some(body) = fdecl.body {
             self.process_expr(body, fdecl, decls)?;
         }
@@ -104,7 +217,7 @@ impl MonomorphPass {
         &mut self,
         expr_id: ExprID,
         fdecl: &mut FuncDecl,
-        decls: &DeclTable,
+        decls: &'a DeclTable,
     ) -> Result<(), String> {
         // Clone the expression to avoid borrow checker issues
         let expr = fdecl.arena[expr_id].clone();
@@ -133,12 +246,13 @@ impl MonomorphPass {
                             if !unify(candidate_ty, solved_type, &mut unify_inst) {
                                 continue;
                             }
-                            let mangled = self.instantiate_function(
+                            let mangled = self.request_instantiation(
                                 *name,
                                 type_args.clone(),
+                                vec![],
                                 target_fdecl,
                                 decls,
-                            )?;
+                            );
                             fdecl.arena.exprs[expr_id] = Expr::Id(mangled);
                             return Ok(());
                         }
@@ -161,14 +275,13 @@ impl MonomorphPass {
                             }
                             let mangled = crate::mangle::mangle_name(*gname, type_args);
                             if !self.processed_non_generic.contains(&mangled) {
-                                self.processed_non_generic.insert(mangled);
                                 let concrete_ty = ty.subst(&inst);
-                                self.out_decls.push(Decl::Global {
+                                self.pending.push(Request::Global(Decl::Global {
                                     name: mangled,
                                     typevars: vec![],
                                     ty: concrete_ty,
                                     loc: *gloc,
-                                });
+                                }));
                             }
                             fdecl.arena.exprs[expr_id] = Expr::Id(mangled);
                             return Ok(());
@@ -199,12 +312,13 @@ impl MonomorphPass {
 
                                 if !type_args.is_empty() {
                                     // Create a specialized version
-                                    let mangled_name = self.instantiate_function(
+                                    let mangled_name = self.request_instantiation(
                                         *name,
                                         type_args,
+                                        vec![],
                                         target_fdecl,
                                         decls,
-                                    )?;
+                                    );
 
                                     // Rewrite the identifier to use the mangled name
                                     fdecl.arena.exprs[expr_id] = Expr::Id(mangled_name);
@@ -228,21 +342,20 @@ impl MonomorphPass {
                                             crate::mangle::mangle_overload(*name, &param_types);
 
                                         if !self.processed_non_generic.contains(&mangled) {
-                                            self.processed_non_generic.insert(mangled);
-                                            let mut func = target_fdecl.clone();
-                                            func.name = mangled;
-                                            self.process_function(&mut func, decls)?;
-                                            self.out_decls.push(Decl::Func(func));
+                                            self.pending.push(Request::NonGeneric {
+                                                name: mangled,
+                                                func: target_fdecl,
+                                            });
                                         }
 
                                         fdecl.arena.exprs[expr_id] = Expr::Id(mangled);
                                     }
                                 } else {
                                     if !self.processed_non_generic.contains(&target_fdecl.name) {
-                                        self.processed_non_generic.insert(target_fdecl.name);
-                                        let mut func = target_fdecl.clone();
-                                        self.process_function(&mut func, decls)?;
-                                        self.out_decls.push(Decl::Func(func));
+                                        self.pending.push(Request::NonGeneric {
+                                            name: target_fdecl.name,
+                                            func: target_fdecl,
+                                        });
                                     }
                                 }
                             }
@@ -276,14 +389,13 @@ impl MonomorphPass {
 
                                 // Emit the concrete global if not already done.
                                 if !self.processed_non_generic.contains(&mangled) {
-                                    self.processed_non_generic.insert(mangled);
                                     let concrete_ty = ty.subst(&inst);
-                                    self.out_decls.push(Decl::Global {
+                                    self.pending.push(Request::Global(Decl::Global {
                                         name: mangled,
                                         typevars: vec![],
                                         ty: concrete_ty,
                                         loc: *gloc,
-                                    });
+                                    }));
                                 }
 
                                 fdecl.arena.exprs[expr_id] = Expr::Id(mangled);
@@ -308,7 +420,7 @@ impl MonomorphPass {
                     let size_var_func = fn_decls.iter().find_map(|d| {
                         if let Decl::Func(f) = d {
                             if !f.size_vars.is_empty() {
-                                Some(f.clone())
+                                Some(f)
                             } else {
                                 None
                             }
@@ -318,7 +430,7 @@ impl MonomorphPass {
                     });
                     if let Some(target_fdecl) = size_var_func {
                         // Infer size bindings from argument types vs generic param types.
-                        let size_bindings = infer_size_bindings(&target_fdecl, &arg_ids, fdecl);
+                        let size_bindings = infer_size_bindings(target_fdecl, &arg_ids, fdecl);
                         if !size_bindings.is_empty() {
                             let size_args: Vec<i32> = target_fdecl
                                 .size_vars
@@ -328,17 +440,17 @@ impl MonomorphPass {
                             // Also infer type arguments if the function has type vars.
                             let type_args = if !target_fdecl.typevars.is_empty() {
                                 let solved_type = fdecl.types[fn_id];
-                                self.infer_type_arguments(&target_fdecl, solved_type, fdecl)?
+                                self.infer_type_arguments(target_fdecl, solved_type, fdecl)?
                             } else {
                                 vec![]
                             };
-                            let mangled = self.instantiate_function_with_sizes(
+                            let mangled = self.request_instantiation(
                                 fn_name,
                                 type_args,
                                 size_args,
-                                &target_fdecl,
+                                target_fdecl,
                                 decls,
-                            )?;
+                            );
                             fdecl.arena.exprs[fn_id] = Expr::Id(mangled);
                             // Update ALL caller types to substitute the resolved size vars.
                             for ty in fdecl.types.iter_mut() {
@@ -491,26 +603,32 @@ impl MonomorphPass {
         Ok(type_args)
     }
 
-    /// Create a specialized version of a generic function (type vars only).
+    /// Create a specialized version of a generic function (type vars only)
+    /// and emit it along with everything it reaches.
+    #[cfg(test)]
     fn instantiate_function(
         &mut self,
         name: Name,
         type_args: Vec<TypeID>,
-        generic_fdecl: &FuncDecl,
-        decls: &DeclTable,
+        generic_fdecl: &'a FuncDecl,
+        decls: &'a DeclTable,
     ) -> Result<Name, String> {
-        self.instantiate_function_with_sizes(name, type_args, vec![], generic_fdecl, decls)
+        let mangled = self.request_instantiation(name, type_args, vec![], generic_fdecl, decls);
+        self.drain(decls)?;
+        Ok(mangled)
     }
 
-    /// Create a specialized version of a generic function with both type and size args.
-    fn instantiate_function_with_sizes(
+    /// Request a specialized version of a generic function with both type
+    /// and size args, and return its mangled name. The specialization is
+    /// created later, by [`Self::drain`].
+    fn request_instantiation(
         &mut self,
         name: Name,
         type_args: Vec<TypeID>,
         size_args: Vec<i32>,
-        generic_fdecl: &FuncDecl,
-        decls: &DeclTable,
-    ) -> Result<Name, String> {
+        generic_fdecl: &'a FuncDecl,
+        decls: &'a DeclTable,
+    ) -> Name {
         // Check if this generic name has multiple generic overloads with the
         // same typevar count. If so, include concrete param types in the key
         // to disambiguate (e.g. new<T>() vs new<T>(cap: i32)).
@@ -540,78 +658,15 @@ impl MonomorphPass {
 
         // Check if already instantiated
         if let Some(mangled) = self.instantiations.get(&key) {
-            return Ok(*mangled);
+            return *mangled;
         }
 
-        // Check for infinite recursion
-        self.recursion_detector.check(&key)?;
-        self.recursion_detector.begin_instantiation(key.clone());
-
-        // Generate mangled name
         let mangled_name = key.mangled_name();
-
-        // Create type substitution map
-        let mut instance = Instance::new();
-        for (type_param, type_arg) in generic_fdecl.typevars.iter().zip(type_args.iter()) {
-            let type_var = typevar(&type_param.to_string());
-            instance.insert(type_var, *type_arg);
-        }
-
-        // Create size substitution map: Name -> i32
-        let size_bindings: HashMap<Name, i32> = generic_fdecl
-            .size_vars
-            .iter()
-            .zip(size_args.iter())
-            .map(|(sv, &n)| (*sv, n))
-            .collect();
-
-        // Clone and specialize the function declaration
-        let mut specialized = generic_fdecl.clone();
-        specialized.name = mangled_name;
-        specialized.typevars = Vec::new();
-        specialized.size_vars = Vec::new(); // No longer generic
-
-        // Substitute types in return type (type vars + size vars in array sizes)
-        specialized.ret = subst_size_vars(specialized.ret.subst(&instance), &size_bindings);
-
-        // Substitute types in parameters
-        for param in &mut specialized.params {
-            if let Some(ref mut ty) = param.ty {
-                *ty = subst_size_vars(ty.subst(&instance), &size_bindings);
-            }
-        }
-
-        // Substitute types in the body's type map
-        for ty in specialized.types.iter_mut() {
-            *ty = subst_size_vars(ty.subst(&instance), &size_bindings);
-        }
-
-        // Substitute type args in TypeApp expressions (e.g. pool⟨T⟩ → pool⟨i32⟩)
-        for expr in specialized.arena.exprs.iter_mut() {
-            if let Expr::TypeApp(_, ref mut args) = expr {
-                for arg in args.iter_mut() {
-                    *arg = subst_size_vars(arg.subst(&instance), &size_bindings);
-                }
-            }
-        }
-
-        // Substitute size vars in the body expressions (e.g. Expr::Id("N") → Expr::Int(3, None))
-        if !size_bindings.is_empty() {
-            substitute_size_var_exprs(&mut specialized.arena, &size_bindings);
-        }
-
-        // Record the instantiation
-        self.instantiations.insert(key, mangled_name);
-
-        // Recursively process the specialized function's body immediately
-        self.process_function(&mut specialized, decls)?;
-
-        // Add to specialized decls
-        self.out_decls.push(Decl::Func(specialized));
-
-        self.recursion_detector.end_instantiation();
-
-        Ok(mangled_name)
+        self.pending.push(Request::Generic {
+            key,
+            generic: generic_fdecl,
+        });
+        mangled_name
     }
 
     /// Get all generated specialized declarations
@@ -635,6 +690,64 @@ impl MonomorphPass {
     pub fn get_rewrite_map(&self) -> &HashMap<MonomorphKey, Name> {
         &self.instantiations
     }
+}
+
+/// Clone a generic function and substitute the type and size args of `key`
+/// into it, giving the specialized function named `key.mangled_name()`.
+fn specialize(key: &MonomorphKey, generic_fdecl: &FuncDecl) -> FuncDecl {
+    let mangled_name = key.mangled_name();
+
+    // Create type substitution map
+    let mut instance = Instance::new();
+    for (type_param, type_arg) in generic_fdecl.typevars.iter().zip(key.type_args.iter()) {
+        let type_var = typevar(&type_param.to_string());
+        instance.insert(type_var, *type_arg);
+    }
+
+    // Create size substitution map: Name -> i32
+    let size_bindings: HashMap<Name, i32> = generic_fdecl
+        .size_vars
+        .iter()
+        .zip(key.size_args.iter())
+        .map(|(sv, &n)| (*sv, n))
+        .collect();
+
+    // Clone and specialize the function declaration
+    let mut specialized = generic_fdecl.clone();
+    specialized.name = mangled_name;
+    specialized.typevars = Vec::new();
+    specialized.size_vars = Vec::new(); // No longer generic
+
+    // Substitute types in return type (type vars + size vars in array sizes)
+    specialized.ret = subst_size_vars(specialized.ret.subst(&instance), &size_bindings);
+
+    // Substitute types in parameters
+    for param in &mut specialized.params {
+        if let Some(ref mut ty) = param.ty {
+            *ty = subst_size_vars(ty.subst(&instance), &size_bindings);
+        }
+    }
+
+    // Substitute types in the body's type map
+    for ty in specialized.types.iter_mut() {
+        *ty = subst_size_vars(ty.subst(&instance), &size_bindings);
+    }
+
+    // Substitute type args in TypeApp expressions (e.g. pool⟨T⟩ → pool⟨i32⟩)
+    for expr in specialized.arena.exprs.iter_mut() {
+        if let Expr::TypeApp(_, ref mut args) = expr {
+            for arg in args.iter_mut() {
+                *arg = subst_size_vars(arg.subst(&instance), &size_bindings);
+            }
+        }
+    }
+
+    // Substitute size vars in the body expressions (e.g. Expr::Id("N") → Expr::Int(3, None))
+    if !size_bindings.is_empty() {
+        substitute_size_var_exprs(&mut specialized.arena, &size_bindings);
+    }
+
+    specialized
 }
 
 /// Substitute `ArraySize::Var(N)` → `Known(n)` in a type using the size bindings.

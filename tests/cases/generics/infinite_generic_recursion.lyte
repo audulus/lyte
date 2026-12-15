@@ -1,0 +1,17 @@
+// args: --check
+// expected stderr:
+// Infinite generic recursion detected: f is being instantiated with increasingly complex types.
+// Previous: [Int32]
+// Current:  [Array(Int32, 2)]
+
+// Each call instantiates f with a bigger type, so monomorphization would
+// never finish. The recursion detector stops it.
+
+f<T>(x: T, n: i32) -> i32 {
+    if n > 0 { return f([x, x], n - 1) }
+    return n
+}
+
+main {
+    print(f(1, 3))
+}

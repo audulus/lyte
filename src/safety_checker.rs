@@ -1448,7 +1448,10 @@ impl SafetyChecker {
     /// Inject constraints from top-level `assume` declarations.
     /// Uses a temporary FuncDecl so `match_expr` can access the assume's arena.
     fn inject_global_assumes(&mut self, decls: &DeclTable) {
-        for decl in &decls.decls {
+        // Every top-level assume is named `__assume`, so `find` gives them all
+        // without scanning every decl, which would be quadratic in the number
+        // of functions.
+        for decl in decls.find(Name::str("__assume")) {
             if let Decl::Assume { arena, cond } = decl {
                 let tmp = FuncDecl {
                     name: Name::str("__assume"),
