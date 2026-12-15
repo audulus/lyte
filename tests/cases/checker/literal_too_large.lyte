@@ -1,0 +1,9 @@
+// args: --check
+// expected stdout:
+// ../tests/cases/checker/literal_too_large.lyte:8:13: integer literal 99999999999999999999 is too large
+
+// An integer literal too large for 64 bits gets its own error, not
+// "Expected expression".
+main {
+    let a = 99999999999999999999
+}

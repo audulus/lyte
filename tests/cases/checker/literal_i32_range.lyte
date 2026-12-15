@@ -1,0 +1,12 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/literal_i32_range.lyte:11:9: integer literal 2147483648 is out of range for i32
+//         a = 2147483648
+//             ^
+
+// Unsuffixed integer literals are i32, so one past i32::MAX is an error
+// instead of silently wrapping to -2147483648.
+main {
+    var a: i32
+    a = 2147483648
+}

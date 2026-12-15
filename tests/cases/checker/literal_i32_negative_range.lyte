@@ -1,0 +1,12 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/literal_i32_negative_range.lyte:11:10: integer literal -2147483649 is out of range for i32
+//         a = -2147483649
+//              ^
+
+// A leading `-` allows i32::MIN (-2147483648, see literal_i32_limits.lyte),
+// but not one less.
+main {
+    var a: i32
+    a = -2147483649
+}

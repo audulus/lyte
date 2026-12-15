@@ -1,0 +1,8 @@
+// args: --check
+// expected stdout:
+// ../tests/cases/checker/array_size_out_of_range.lyte:7:14: array size 4294967297 is out of range for i32
+
+// Array sizes are i32; a literal size past i32::MAX used to wrap
+// (4294967297 became 1).
+var g: [i32; 4294967297]
+main { }

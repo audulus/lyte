@@ -1,0 +1,9 @@
+// args: --check
+// expected stdout:
+// ../tests/cases/checker/const_out_of_range.lyte:7:13: const BIG = 4294967297 is out of range for i32
+
+// Consts are substituted as i32 literals, so their range is checked once, at
+// the declaration. As an array size this used to wrap to 1.
+const BIG = 4294967297
+var g: [i32; BIG]
+main { }

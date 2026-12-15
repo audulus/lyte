@@ -1,0 +1,20 @@
+// expected stdout:
+// compilation successful
+// 2147483647
+// -2147483648
+// -2147483648
+// 2147483647
+// -2147483648
+
+// The i32 extremes as unsuffixed literals and consts. 2147483648 is only
+// valid right after a unary minus, which makes it i32::MIN.
+const MAX = 2147483647
+const MIN = -2147483648
+
+main {
+    print(2147483647)
+    print(-2147483648)
+    print(- 2147483648)
+    print(MAX)
+    print(MIN)
+}
