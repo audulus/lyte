@@ -949,35 +949,17 @@ impl SafetyChecker {
                         }
                     }
 
-                    // Compute division interval if the divisor doesn't span zero.
-                    if rhs_range.excludes_zero() {
-                        let quotients = [
-                            lhs_range
-                                .min
-                                .checked_div(rhs_range.min)
-                                .unwrap_or(lhs_range.min),
-                            lhs_range
-                                .min
-                                .checked_div(rhs_range.max)
-                                .unwrap_or(lhs_range.min),
-                            lhs_range
-                                .max
-                                .checked_div(rhs_range.min)
-                                .unwrap_or(lhs_range.max),
-                            lhs_range
-                                .max
-                                .checked_div(rhs_range.max)
-                                .unwrap_or(lhs_range.max),
-                        ];
-                        let min = *quotients.iter().min().unwrap();
-                        let max = *quotients.iter().max().unwrap();
-                        return IndexInterval {
-                            min,
-                            max,
-                            non_zero: min > 0 || max < 0,
-                        };
+                    if *op == Binop::Mod {
+                        return mod_interval(lhs_range, rhs_range);
                     }
-                    return lhs_range; // divisor spans zero — can't narrow
+
+                    // Compute division interval if the divisor can't be zero.
+                    if rhs_range.excludes_zero() {
+                        let is_i32 =
+                            *lhs < decl.types.len() && matches!(*decl.types[*lhs], Type::Int32);
+                        return div_interval(lhs_range, rhs_range, is_i32);
+                    }
+                    return lhs_range; // divisor may be zero — can't narrow
                 }
 
                 if *op == Binop::BitAnd {
@@ -2101,6 +2083,61 @@ impl SafetyChecker {
         for err in &self.errors {
             print_error_with_context(err.location, &err.message);
         }
+    }
+}
+
+/// Range of `lhs / rhs` for integer division truncating toward zero, given
+/// that `rhs` is never zero. `wraps_i32` says the operands are i32, where
+/// `i32::MIN / -1` wraps to `i32::MIN` instead of giving `2^31`.
+fn div_interval(lhs: IndexInterval, rhs: IndexInterval, wraps_i32: bool) -> IndexInterval {
+    // Truncating division is monotonic in each operand while the divisor
+    // keeps one sign, so the extremes are at the corners of each same-sign
+    // piece of the divisor's range. A divisor known to be non-zero whose
+    // range spans zero splits into [min, -1] and [1, max].
+    let mut pieces = vec![];
+    if rhs.min < 0 {
+        pieces.push((rhs.min, rhs.max.min(-1)));
+    }
+    if rhs.max > 0 {
+        pieces.push((rhs.min.max(1), rhs.max));
+    }
+    let mut min = i64::MAX;
+    let mut max = i64::MIN;
+    for (lo, hi) in pieces {
+        for a in [lhs.min, lhs.max] {
+            for b in [lo, hi] {
+                // Only i64::MIN / -1 overflows; its true value is 2^63.
+                let q = a.checked_div(b).unwrap_or(i64::MAX);
+                min = min.min(q);
+                max = max.max(q);
+            }
+        }
+    }
+    let min_i32 = i32::MIN as i64;
+    if wraps_i32 && lhs.min <= min_i32 && rhs.min <= -1 && rhs.max >= -1 {
+        min = min.min(min_i32);
+    }
+    IndexInterval {
+        min,
+        max,
+        non_zero: min > 0 || max < 0,
+    }
+}
+
+/// Range of `lhs % rhs` for integer remainder, whose sign follows `lhs` and
+/// whose magnitude is below `|rhs|` and at most `|lhs|`.
+fn mod_interval(lhs: IndexInterval, rhs: IndexInterval) -> IndexInterval {
+    let bound = rhs
+        .min
+        .saturating_abs()
+        .max(rhs.max.saturating_abs())
+        .saturating_sub(1);
+    let min = if lhs.min < 0 { lhs.min.max(-bound) } else { 0 };
+    let max = if lhs.max > 0 { lhs.max.min(bound) } else { 0 };
+    IndexInterval {
+        min,
+        max,
+        non_zero: false,
     }
 }
 
@@ -3483,5 +3520,46 @@ mod tests {
         let errors = check(s);
         // match_expr visits the rhs twice; the diagnostic is still reported once.
         assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    pub fn test_mod_range_is_remainder_not_quotient() {
+        // i % 7 for i in [0, 9] is in [0, 6], not the quotient range [0, 1].
+        let s = "
+        f() {
+            var a: [i32; 2]
+            for i in 0 .. 10 {
+                a[i % 7] = 0
+            }
+        }
+        ";
+        assert_eq!(check(s).len(), 1);
+
+        let s = "
+        f() {
+            var a: [i32; 2]
+            for i in 0 .. 10 {
+                a[i % 2] = 0
+            }
+        }
+        ";
+        assert_eq!(check(s).len(), 0);
+    }
+
+    #[test]
+    pub fn test_div_by_minus_one_wraps_min() {
+        // i32::MIN / -1 wraps to i32::MIN, so q < 4 doesn't make a[q] safe.
+        let s = "
+        f(x: i32) {
+            var a: [i32; 4]
+            if x < 0 {
+                let q = x / (0 - 1)
+                if q < 4 {
+                    a[q] = 0
+                }
+            }
+        }
+        ";
+        assert_eq!(check(s).len(), 1);
     }
 }
