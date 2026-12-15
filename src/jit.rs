@@ -2391,10 +2391,21 @@ impl<'a> FunctionTranslator<'a> {
                 let rhs = self.translate_expr(rhs_id, decl, decls);
                 let t = decl.types[lhs_id];
                 match *t {
-                    crate::types::Type::Int32
-                    | crate::types::Type::UInt32
-                    | crate::types::Type::Int8
-                    | crate::types::Type::UInt8 => self.builder.ins().udiv(lhs, rhs),
+                    crate::types::Type::Int32 | crate::types::Type::Int8 => {
+                        // `sdiv` traps on `MIN / -1`. Lyte wraps, so that case
+                        // gives `MIN`, which is `-lhs` for any lhs. Divide by 1
+                        // instead of -1 so `sdiv` never sees the trapping pair.
+                        let ty = self.builder.func.dfg.value_type(lhs);
+                        let is_neg_one = self.builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+                        let one = self.builder.ins().iconst(ty, 1);
+                        let safe_rhs = self.builder.ins().select(is_neg_one, one, rhs);
+                        let quot = self.builder.ins().sdiv(lhs, safe_rhs);
+                        let neg = self.builder.ins().ineg(lhs);
+                        self.builder.ins().select(is_neg_one, neg, quot)
+                    }
+                    crate::types::Type::UInt32 | crate::types::Type::UInt8 => {
+                        self.builder.ins().udiv(lhs, rhs)
+                    }
                     crate::types::Type::Float32
                     | crate::types::Type::Float64
                     | crate::types::Type::Float32x4 => self.builder.ins().fdiv(lhs, rhs),
@@ -2406,10 +2417,18 @@ impl<'a> FunctionTranslator<'a> {
                 let rhs = self.translate_expr(rhs_id, decl, decls);
                 let t = decl.types[lhs_id];
                 match *t {
-                    crate::types::Type::Int32
-                    | crate::types::Type::UInt32
-                    | crate::types::Type::Int8
-                    | crate::types::Type::UInt8 => self.builder.ins().urem(lhs, rhs),
+                    crate::types::Type::Int32 | crate::types::Type::Int8 => {
+                        // `srem` may trap on `MIN % -1`. Anything `% -1` is 0,
+                        // so use 1 as the divisor in that case; `x % 1 == 0`.
+                        let ty = self.builder.func.dfg.value_type(lhs);
+                        let is_neg_one = self.builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+                        let one = self.builder.ins().iconst(ty, 1);
+                        let safe_rhs = self.builder.ins().select(is_neg_one, one, rhs);
+                        self.builder.ins().srem(lhs, safe_rhs)
+                    }
+                    crate::types::Type::UInt32 | crate::types::Type::UInt8 => {
+                        self.builder.ins().urem(lhs, rhs)
+                    }
                     _ => unreachable!("type {:?} not supported for modulo", t),
                 }
             }
