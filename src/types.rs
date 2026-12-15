@@ -530,6 +530,38 @@ pub fn find(id: TypeID, inst: &Instance) -> TypeID {
 /// I think this is pretty much textbook Hindley-Milner.
 /// It's more or less what's in the dragon book.
 pub fn unify(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
+    unify_logged(lhs, rhs, inst, &mut None)
+}
+
+/// Would `unify` succeed? Leaves `inst` unchanged either way.
+///
+/// The solver asks this for every alternative of every overload constraint
+/// on every iteration, so it must not cost time proportional to the size of
+/// `inst` (cloning it made checking quadratic in a function's length).
+/// Instead, unify in place, record each binding, then undo them.
+pub fn unify_succeeds(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
+    let mut log = Some(Vec::new());
+    let ok = unify_logged(lhs, rhs, inst, &mut log);
+    for (key, old) in log.unwrap().into_iter().rev() {
+        match old {
+            Some(old) => inst.insert(key, old),
+            None => inst.remove(&key),
+        };
+    }
+    ok
+}
+
+/// Undo log for `unify_logged`: each key bound, with its previous value.
+type UnifyLog = Option<Vec<(TypeID, Option<TypeID>)>>;
+
+fn bind(key: TypeID, value: TypeID, inst: &mut Instance, log: &mut UnifyLog) {
+    let old = inst.insert(key, value);
+    if let Some(log) = log {
+        log.push((key, old));
+    }
+}
+
+fn unify_logged(lhs: TypeID, rhs: TypeID, inst: &mut Instance, log: &mut UnifyLog) -> bool {
     let lhs = find(lhs, inst);
     let rhs = find(rhs, inst);
 
@@ -538,17 +570,17 @@ pub fn unify(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
     } else {
         match (&*lhs, &*rhs) {
             (Type::Anon(_), _) => {
-                inst.insert(lhs, rhs);
+                bind(lhs, rhs, inst, log);
                 true
             }
             (_, Type::Anon(_)) => {
-                inst.insert(rhs, lhs);
+                bind(rhs, lhs, inst, log);
                 true
             }
             (Type::Tuple(v0), Type::Tuple(v1)) => {
                 if v0.len() == v1.len() {
                     for i in 0..v0.len() {
-                        if !unify(v0[i], v1[i], inst) {
+                        if !unify_logged(v0[i], v1[i], inst, log) {
                             return false;
                         }
                     }
@@ -560,7 +592,7 @@ pub fn unify(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
             (Type::Name(a, a_params), Type::Name(b, b_params)) => {
                 if a == b && a_params.len() == b_params.len() {
                     for i in 0..a_params.len() {
-                        if !unify(a_params[i], b_params[i], inst) {
+                        if !unify_logged(a_params[i], b_params[i], inst, log) {
                             return false;
                         }
                     }
@@ -574,17 +606,19 @@ pub fn unify(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
                     (ArraySize::Var(_), _) | (_, ArraySize::Var(_)) => true,
                     (ArraySize::Known(a), ArraySize::Known(b)) => *a == *b,
                 };
-                sizes_ok && unify(*a, *b, inst)
+                sizes_ok && unify_logged(*a, *b, inst, log)
             }
-            (Type::Slice(a), Type::Slice(b)) => unify(*a, *b, inst),
+            (Type::Slice(a), Type::Slice(b)) => unify_logged(*a, *b, inst, log),
             (Type::Slice(a), Type::Array(b, _)) | (Type::Array(b, _), Type::Slice(a)) => {
-                unify(*a, *b, inst)
+                unify_logged(*a, *b, inst, log)
             }
-            (Type::Reference(a), Type::Reference(b)) => unify(*a, *b, inst),
+            (Type::Reference(a), Type::Reference(b)) => unify_logged(*a, *b, inst, log),
             (Type::Reference(a), b) | (b, Type::Reference(a)) => {
-                unify(*a, mk_type(b.clone()), inst)
+                unify_logged(*a, mk_type(b.clone()), inst, log)
             }
-            (Type::Func(a, b), Type::Func(c, d)) => unify(*a, *c, inst) && unify(*b, *d, inst),
+            (Type::Func(a, b), Type::Func(c, d)) => {
+                unify_logged(*a, *c, inst, log) && unify_logged(*b, *d, inst, log)
+            }
             _ => false,
         }
     }
@@ -771,6 +805,29 @@ mod tests {
             let tup = mk_type(Type::Tuple(vec![b]));
             assert!(unify(var, func(tup, vd), &mut inst));
         }
+    }
+
+    #[test]
+    fn test_unify_succeeds_leaves_instance_unchanged() {
+        let int8 = mk_type(Type::Int8);
+        let b = mk_type(Type::Bool);
+        let (a0, a1, a2) = (anon(0), anon(1), anon(2));
+
+        let mut inst = Instance::new();
+        assert!(unify(a0, int8, &mut inst));
+        // An identity mapping, which a trial binding overwrites.
+        inst.insert(a2, a2);
+        let before = inst.clone();
+
+        // Succeeds, binding a1 and a2 along the way.
+        let lhs = tuple(vec![a0, a1, a2]);
+        assert!(unify_succeeds(lhs, tuple(vec![int8, b, b]), &mut inst));
+        assert_eq!(inst, before);
+
+        // Fails after binding a1.
+        assert!(!unify_succeeds(lhs, tuple(vec![a1, b, b]), &mut inst));
+        assert!(!unify_succeeds(tuple(vec![a1, a0]), tuple(vec![b, b]), &mut inst));
+        assert_eq!(inst, before);
     }
 
     #[test]

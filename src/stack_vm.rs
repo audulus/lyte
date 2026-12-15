@@ -539,10 +539,10 @@ impl StackVM {
                     let fat_b = self.pop() as *const u8;
                     let fat_a = self.pop() as *const u8;
                     unsafe {
-                        let data_a = *(fat_a as *const *const u8);
-                        let len_a = *(fat_a.add(8) as *const i32);
-                        let data_b = *(fat_b as *const *const u8);
-                        let len_b = *(fat_b.add(8) as *const i32);
+                        let data_a = std::ptr::read_unaligned(fat_a as *const *const u8);
+                        let len_a = std::ptr::read_unaligned(fat_a.add(8) as *const i32);
+                        let data_b = std::ptr::read_unaligned(fat_b as *const *const u8);
+                        let len_b = std::ptr::read_unaligned(fat_b.add(8) as *const i32);
                         if len_a != len_b {
                             self.push(0);
                         } else {
@@ -557,10 +557,10 @@ impl StackVM {
                     let fat_b = self.pop() as *const u8;
                     let fat_a = self.pop() as *const u8;
                     unsafe {
-                        let data_a = *(fat_a as *const *const u8);
-                        let len_a = *(fat_a.add(8) as *const i32);
-                        let data_b = *(fat_b as *const *const u8);
-                        let len_b = *(fat_b.add(8) as *const i32);
+                        let data_a = std::ptr::read_unaligned(fat_a as *const *const u8);
+                        let len_a = std::ptr::read_unaligned(fat_a.add(8) as *const i32);
+                        let data_b = std::ptr::read_unaligned(fat_b as *const *const u8);
+                        let len_b = std::ptr::read_unaligned(fat_b.add(8) as *const i32);
                         if len_a != len_b {
                             self.push(1);
                         } else {
@@ -575,7 +575,7 @@ impl StackVM {
                     let index = self.pop() as i64;
                     let fat_ptr = self.pop() as *const u8;
                     unsafe {
-                        let data_ptr = *(fat_ptr as *const *const u8);
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const *const u8);
                         let addr = data_ptr.offset(index as isize * 4) as *const i32;
                         self.push((*addr) as i64 as u64);
                     }
@@ -585,7 +585,7 @@ impl StackVM {
                     let index = self.pop() as i64;
                     let fat_ptr = self.pop() as *const u8;
                     unsafe {
-                        let data_ptr = *(fat_ptr as *const *const u8);
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const *const u8);
                         let addr = data_ptr.offset(index as isize * 4) as *mut i32;
                         *addr = val;
                     }
@@ -594,7 +594,7 @@ impl StackVM {
                     let index = self.pop() as i64;
                     let fat_ptr = self.pop() as *const u8;
                     unsafe {
-                        let data_ptr = *(fat_ptr as *const *const u8);
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const *const u8);
                         let addr = data_ptr.offset(index as isize * 4) as *const f32;
                         self.push(f32::to_bits(*addr) as u64);
                     }
@@ -604,7 +604,7 @@ impl StackVM {
                     let index = self.pop() as i64;
                     let fat_ptr = self.pop() as *const u8;
                     unsafe {
-                        let data_ptr = *(fat_ptr as *const *const u8);
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const *const u8);
                         let addr = data_ptr.offset(index as isize * 4) as *mut f32;
                         *addr = val;
                     }
@@ -815,8 +815,8 @@ impl StackVM {
                 StackOp::CallClosure { args } => {
                     let fat_ptr = self.pop() as *const u8;
                     let (target, closure_ptr) = unsafe {
-                        let fid = *(fat_ptr as *const i64) as u32;
-                        let cptr = *(fat_ptr.add(8) as *const u64);
+                        let fid = std::ptr::read_unaligned(fat_ptr as *const i64) as u32;
+                        let cptr = std::ptr::read_unaligned(fat_ptr.add(8) as *const u64);
                         (fid, cptr)
                     };
 
