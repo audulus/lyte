@@ -1648,7 +1648,7 @@ impl VM {
                         if b == 0 {
                             panic!("Division by zero");
                         }
-                        set_i64!(op.a(), get_i64!(op.b()) / b);
+                        set_i64!(op.a(), get_i64!(op.b()).wrapping_div(b));
                     }
                     tags::UDIV => {
                         let b = r!(op.c());
@@ -1662,7 +1662,7 @@ impl VM {
                         if b == 0 {
                             panic!("Division by zero");
                         }
-                        set_i64!(op.a(), get_i64!(op.b()) % b);
+                        set_i64!(op.a(), get_i64!(op.b()).wrapping_rem(b));
                     }
                     tags::IPOW => {
                         set_i64!(

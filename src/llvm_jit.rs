@@ -16,7 +16,9 @@ use inkwell::module::{Linkage, Module};
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetMachine};
 use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType};
-use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue, PointerValue};
+use inkwell::values::{
+    BasicMetadataValueEnum, BasicValueEnum, FunctionValue, IntValue, PointerValue,
+};
 use inkwell::AddressSpace;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
@@ -1229,6 +1231,25 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
     fn ctx(&self) -> &'ctx Context {
         self.state.context
     }
+    /// For a signed `sdiv`/`srem` divisor, returns whether it is -1 and the
+    /// divisor with -1 replaced by 1, so `MIN / -1` (undefined behavior in
+    /// LLVM) is never emitted.
+    fn signed_div_guard(&self, rhs: IntValue<'ctx>) -> (IntValue<'ctx>, IntValue<'ctx>) {
+        let ty = rhs.get_type();
+        let neg_one = ty.const_all_ones();
+        let one = ty.const_int(1, false);
+        let is_neg_one = self
+            .builder()
+            .build_int_compare(IntPredicate::EQ, rhs, neg_one, "is_neg_one")
+            .unwrap();
+        let safe_rhs = self
+            .builder()
+            .build_select(is_neg_one, one, rhs, "safe_rhs")
+            .unwrap()
+            .into_int_value();
+        (is_neg_one, safe_rhs)
+    }
+
     fn builder(&self) -> &Builder<'ctx> {
         &self.state.builder
     }
@@ -2805,11 +2826,22 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                         .build_float_div(lhs.into_float_value(), rhs.into_float_value(), "fdiv")
                         .unwrap()
                         .into(),
-                    crate::Type::Int32 | crate::Type::Int8 => self
-                        .builder()
-                        .build_int_signed_div(lhs.into_int_value(), rhs.into_int_value(), "sdiv")
-                        .unwrap()
-                        .into(),
+                    crate::Type::Int32 | crate::Type::Int8 => {
+                        // `sdiv` of `MIN / -1` is undefined behavior. Lyte wraps,
+                        // so that case gives `MIN`, which is `-lhs` for any lhs.
+                        // Divide by 1 instead of -1 so `sdiv` never sees it.
+                        let lhs = lhs.into_int_value();
+                        let rhs = rhs.into_int_value();
+                        let (is_neg_one, safe_rhs) = self.signed_div_guard(rhs);
+                        let quot = self
+                            .builder()
+                            .build_int_signed_div(lhs, safe_rhs, "sdiv")
+                            .unwrap();
+                        let neg = self.builder().build_int_neg(lhs, "neg").unwrap();
+                        self.builder()
+                            .build_select(is_neg_one, neg, quot, "sdiv_wrap")
+                            .unwrap()
+                    }
                     _ => self
                         .builder()
                         .build_int_unsigned_div(lhs.into_int_value(), rhs.into_int_value(), "udiv")
@@ -2827,11 +2859,15 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                     crate::Type::Float32 | crate::Type::Float64 | crate::Type::Float32x4 => {
                         unreachable!("type {:?} not supported for modulo", t)
                     }
-                    crate::Type::Int32 | crate::Type::Int8 => self
-                        .builder()
-                        .build_int_signed_rem(lhs.into_int_value(), rhs.into_int_value(), "srem")
-                        .unwrap()
-                        .into(),
+                    crate::Type::Int32 | crate::Type::Int8 => {
+                        // `srem` of `MIN % -1` is undefined behavior. Anything
+                        // `% -1` is 0, and so is `x % 1`, so use 1 instead.
+                        let (_, safe_rhs) = self.signed_div_guard(rhs.into_int_value());
+                        self.builder()
+                            .build_int_signed_rem(lhs.into_int_value(), safe_rhs, "srem")
+                            .unwrap()
+                            .into()
+                    }
                     _ => self
                         .builder()
                         .build_int_unsigned_rem(lhs.into_int_value(), rhs.into_int_value(), "urem")
