@@ -173,9 +173,10 @@ impl FuncDecl {
 }
 
 /// The parser bounds nesting per parsed body (`parser::MAX_NESTING_DEPTH`,
-/// `parser::MAX_ELSE_IF_CHAIN`), but macros are expanded into their call
-/// sites afterwards, so macros that invoke each other inside brackets or
-/// chains can compose a tree deeper than either limit, which later passes
+/// `parser::MAX_ELSE_IF_CHAIN`, `parser::MAX_OPERATOR_CHAIN`), but macros
+/// are expanded into their call sites afterwards, so macros that invoke
+/// each other inside brackets or chains can compose a tree deeper than any
+/// of these limits, which later passes
 /// would overflow the stack recursing through. This measures the expanded
 /// trees under `roots` the way the parser counts and reports where the
 /// first limit is exceeded.
@@ -186,8 +187,9 @@ impl FuncDecl {
 /// that is another `If`'s else branch. Edges the parser doesn't count
 /// (binary operands, callees, field bases) count zero. Parentheses count
 /// in the parser but leave no node, so they count zero here too, which can
-/// only undercount. So code the parser accepts never measures past either
-/// limit, and only composed macros can.
+/// only undercount. Operator links count once per link node on the path,
+/// as the parser counts them through any nesting. So code the parser
+/// accepts never measures past any limit, and only composed macros can.
 ///
 /// Iterative, since the trees may be too deep to recurse through, and
 /// memoized per node, since a macro argument is shared by every use of its
@@ -203,12 +205,15 @@ impl FuncDecl {
 /// its arena alone is larger, since then the size isn't from sharing.
 pub const MAX_EXPANDED_TREE_SIZE: u64 = 1 << 22;
 
-pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(), (Loc, String)> {
-    use crate::parser::{MAX_ELSE_IF_CHAIN, MAX_NESTING_DEPTH};
+use crate::parser::is_chain_link;
 
-    // For each node: the most nesting levels and `else if`s on any path
-    // below it, computed in post-order, and its size as a tree.
-    let mut heights: Vec<Option<(u32, u32)>> = vec![None; arena.exprs.len()];
+pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(), (Loc, String)> {
+    use crate::parser::{MAX_ELSE_IF_CHAIN, MAX_NESTING_DEPTH, MAX_OPERATOR_CHAIN};
+
+    // For each node: the most nesting levels, `else if`s and operator links
+    // on any path below it (see `nesting_edges`), computed in post-order,
+    // and its size as a tree.
+    let mut heights: Vec<Option<[u32; 3]>> = vec![None; arena.exprs.len()];
     let mut sizes: Vec<u64> = vec![0; arena.exprs.len()];
     for &root in roots {
         let mut stack = vec![(root, false)];
@@ -218,19 +223,20 @@ pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(),
             }
             let edges = nesting_edges(arena, id);
             if children_done {
-                let mut h = (0u32, 0u32);
+                let mut h = [0u32; 3];
                 let mut size = 1u64;
-                for (child, nest, else_if) in edges {
-                    let (cn, ce) = heights[child].expect("child height computed");
-                    h.0 = h.0.max(cn.saturating_add(nest));
-                    h.1 = h.1.max(ce.saturating_add(else_if));
+                for (child, w) in edges {
+                    let ch = heights[child].expect("child height computed");
+                    for k in 0..3 {
+                        h[k] = h[k].max(ch[k].saturating_add(w[k]));
+                    }
                     size = size.saturating_add(sizes[child]);
                 }
                 heights[id] = Some(h);
                 sizes[id] = size;
             } else {
                 stack.push((id, true));
-                for (child, _, _) in edges {
+                for (child, _) in edges {
                     if heights[child].is_none() {
                         stack.push((child, false));
                     }
@@ -239,20 +245,23 @@ pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(),
         }
     }
 
+    // A root's own operator link counts too: edges only count their child.
+    let own = |id: ExprID| [0, 0, is_chain_link(&arena.exprs[id]) as u32];
+
     // Past a limit, follow a deepest path down from the root to the node
     // where the count first exceeds it, and report there.
-    let locate = |root: ExprID, pick: fn(u32, u32) -> u32, limit: u32| -> Loc {
-        let height = |id: ExprID| {
-            let (n, e) = heights[id].expect("height computed");
-            pick(n, e)
-        };
-        let (mut id, mut count) = (root, 0u32);
+    let locate = |root: ExprID, k: usize, limit: u32| -> Loc {
+        let height = |id: ExprID| heights[id].expect("height computed")[k];
+        let (mut id, mut count) = (root, own(root)[k]);
+        if count > limit {
+            return arena.locs[root];
+        }
         loop {
-            let (child, n, e) = nesting_edges(arena, id)
+            let (child, w) = nesting_edges(arena, id)
                 .into_iter()
-                .max_by_key(|&(c, n, e)| height(c).saturating_add(pick(n, e)))
+                .max_by_key(|&(c, w)| height(c).saturating_add(w[k]))
                 .expect("a node past the limit has children");
-            count += pick(n, e);
+            count += w[k];
             if count > limit {
                 return arena.locs[child];
             }
@@ -260,22 +269,32 @@ pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(),
         }
     };
     for &root in roots {
-        let (nest, else_if) = heights[root].expect("height computed");
-        if nest > MAX_NESTING_DEPTH {
+        let h = heights[root].expect("height computed");
+        let total = |k: usize| h[k].saturating_add(own(root)[k]);
+        if total(0) > MAX_NESTING_DEPTH {
             return Err((
-                locate(root, |n, _| n, MAX_NESTING_DEPTH),
+                locate(root, 0, MAX_NESTING_DEPTH),
                 format!(
                     "nesting is too deep after macro expansion (more than {} levels)",
                     MAX_NESTING_DEPTH
                 ),
             ));
         }
-        if else_if > MAX_ELSE_IF_CHAIN {
+        if total(1) > MAX_ELSE_IF_CHAIN {
             return Err((
-                locate(root, |_, e| e, MAX_ELSE_IF_CHAIN),
+                locate(root, 1, MAX_ELSE_IF_CHAIN),
                 format!(
                     "else-if chain is too long after macro expansion (more than {} `else if`s, counting enclosing chains)",
                     MAX_ELSE_IF_CHAIN
+                ),
+            ));
+        }
+        if total(2) > MAX_OPERATOR_CHAIN {
+            return Err((
+                locate(root, 2, MAX_OPERATOR_CHAIN),
+                format!(
+                    "operator chain is too long after macro expansion (more than {} operators, counting enclosing chains)",
+                    MAX_OPERATOR_CHAIN
                 ),
             ));
         }
@@ -287,9 +306,9 @@ pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(),
     for &root in roots {
         if sizes[root] > max_size {
             let mut id = root;
-            while let Some((child, _, _)) = nesting_edges(arena, id)
+            while let Some((child, _)) = nesting_edges(arena, id)
                 .into_iter()
-                .find(|&(c, _, _)| sizes[c] > max_size)
+                .find(|&(c, _)| sizes[c] > max_size)
             {
                 id = child;
             }
@@ -305,12 +324,16 @@ pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(),
     Ok(())
 }
 
-/// An expression's children, each with the nesting levels and `else if`s
-/// the parser counts for it (see `check_expanded_nesting`).
-fn nesting_edges(arena: &ExprArena, id: ExprID) -> Vec<(ExprID, u32, u32)> {
+/// An expression's children, each with the nesting levels, `else if`s and
+/// operator links the parser counts for it (see `check_expanded_nesting`):
+/// `[nesting, else_if, chain]`. An edge's chain weight is one when the
+/// child is an operator link (`parser::is_chain_link`), so a path's total
+/// is the links on it below the root, as `parser::MAX_OPERATOR_CHAIN`
+/// counts them.
+fn nesting_edges(arena: &ExprArena, id: ExprID) -> Vec<(ExprID, [u32; 3])> {
     let expr = &arena.exprs[id];
     let level = |ids: &[ExprID]| ids.iter().map(|&c| (c, 1, 0)).collect::<Vec<_>>();
-    match expr {
+    let edges = match expr {
         Expr::Block(es) | Expr::Tuple(es) | Expr::ArrayLiteral(es) | Expr::Macro(_, es) => {
             level(es)
         }
@@ -328,7 +351,11 @@ fn nesting_edges(arena: &ExprArena, id: ExprID) -> Vec<(ExprID, u32, u32)> {
             vec![(*c, 0, 0), (*t, 0, 0), (*el, 0, else_if)]
         }
         _ => expr.subexprs().into_iter().map(|c| (c, 0, 0)).collect(),
-    }
+    };
+    edges
+        .into_iter()
+        .map(|(c, nest, else_if)| (c, [nest, else_if, is_chain_link(&arena.exprs[c]) as u32]))
+        .collect()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]

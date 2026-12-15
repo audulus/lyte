@@ -1665,6 +1665,43 @@ mod tests {
         assert!(errors[0].contains("else-if chain is too long after macro expansion"), "{:?}", errors);
     }
 
+    /// Operator chains count across macro calls: the links at the call site
+    /// and in the expanded body add up, so macros whose bodies each stay
+    /// under the limit can't compose past it.
+    #[test]
+    fn operator_chains_count_across_macro_calls() {
+        let n = crate::parser::MAX_OPERATOR_CHAIN as usize;
+        let program = |outer: usize, inner: usize| {
+            format!(
+                "macro m(x) {{\n x{}\n}}\nmain {{\n var z = 1\n let s = @m(z){}\n assert(s == {})\n}}\n",
+                " + 1".repeat(inner),
+                " + 1".repeat(outer),
+                1 + outer + inner
+            )
+        };
+        // At the limit: half the links at the call site, half in the body.
+        let code = program(n / 2, n / 2);
+        on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
+
+        let errors = check_errors(program(n / 2 + 1, n / 2));
+        assert_eq!(errors.len(), 1, "{:?}", errors);
+        assert!(
+            errors[0].contains("operator chain is too long after macro expansion"),
+            "{:?}",
+            errors
+        );
+
+        // Ten macros, each adding 300 links around the next one's call.
+        let chain = |inner: String| format!("{inner}{}", " + 1".repeat(300));
+        let errors = check_errors(macro_chain(10, chain) + "main {\n var z = 1\n let s = @m0(z)\n}\n");
+        assert_eq!(errors.len(), 1, "{:?}", errors);
+        assert!(
+            errors[0].contains("operator chain is too long after macro expansion"),
+            "{:?}",
+            errors
+        );
+    }
+
     /// A macro argument is shared by every use of its parameter, so the
     /// expansion is a DAG with exponentially many paths. The check visits
     /// each node once: 300 macros that each use their argument twice are

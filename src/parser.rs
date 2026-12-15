@@ -31,7 +31,8 @@ pub const MAX_NESTING_DEPTH: u32 = 256;
 /// expanded into their call sites afterwards, so macros that invoke each
 /// other inside chains or brackets could compose a tree deeper than either
 /// limit. `decl::check_expanded_nesting` measures each expanded function the
-/// way the parser counts and enforces both limits again.
+/// way the parser counts and enforces both limits (and
+/// `MAX_OPERATOR_CHAIN`) again.
 pub const MAX_ELSE_IF_CHAIN: u32 = 1024;
 
 /// Most operator and postfix links the parser accepts along any path from
@@ -46,9 +47,9 @@ pub const MAX_ELSE_IF_CHAIN: u32 = 1024;
 /// stays bounded along any path. This is a stopgap for walking chains
 /// without recursing in those passes (issue #105).
 ///
-/// Unlike the other two limits, this one isn't enforced again after macro
-/// expansion yet (`decl::check_expanded_nesting`), so chains composed
-/// through macro calls aren't counted (issue #106).
+/// Like the other two limits, it's checked per parsed body and enforced
+/// again after macro expansion by `decl::check_expanded_nesting`, since
+/// macros that invoke each other inside chains can compose longer ones.
 pub const MAX_OPERATOR_CHAIN: u32 = 1024;
 
 struct ParseContext<'a> {
@@ -213,7 +214,7 @@ impl<'a> ParseContext<'a> {
 /// Expressions the parser builds in a loop, one tree level per operator:
 /// binary operators and postfix calls, struct literals, fields, indexing
 /// and casts. See `MAX_OPERATOR_CHAIN`.
-fn is_chain_link(e: &Expr) -> bool {
+pub(crate) fn is_chain_link(e: &Expr) -> bool {
     matches!(
         e,
         Expr::Binop(..)
