@@ -1624,7 +1624,11 @@ impl Checker {
             // compute them once.
             let solved_types = self.solved_types();
             self.check_void_declarations(fd, &solved_types);
-            if self.errors.len() == errors_before {
+            // A parse error placeholder has no type, so a body holding one
+            // (its error already reported) would only add a misleading
+            // inference error.
+            let has_parse_error = fd.arena.exprs.iter().any(|e| matches!(e, Expr::Error));
+            if self.errors.len() == errors_before && !has_parse_error {
                 self.check_unsolved_types(fd, &solved_types);
             }
         }
