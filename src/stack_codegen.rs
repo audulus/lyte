@@ -533,7 +533,7 @@ impl<'a> FunctionTranslator<'a> {
                 // Push closure_local, load the address at offset i*8.
                 func.emit(StackOp::LocalGet(closure_local));
                 func.emit(StackOp::I64Const((i * 8) as i64));
-                func.emit(StackOp::IAdd);
+                func.emit(StackOp::PtrAdd);
                 func.emit(StackOp::Load64);
                 // Store the captured variable address in a scalar local.
                 let addr_local = self.alloc_scalar();
@@ -1632,6 +1632,14 @@ impl<'a> FunctionTranslator<'a> {
             Binop::Or => func.emit(StackOp::Or),
             Binop::Assign => unreachable!(),
         }
+
+        // The integer arithmetic ops wrap to 32 bits and sign-extend; a u32
+        // result must stay zero-extended.
+        if matches!(&*ty, Type::UInt32)
+            && matches!(op, Binop::Plus | Binop::Minus | Binop::Mult | Binop::Pow)
+        {
+            func.emit(StackOp::I64ToU32);
+        }
     }
 
     /// Translate an assignment expression.
@@ -1808,7 +1816,13 @@ impl<'a> FunctionTranslator<'a> {
 
         // For Func type field assignment, only copy func_idx (8 bytes).
         if matches!(&*lhs_ty, Type::Func(_, _)) {
-            if matches!(&self.decl.arena.exprs[lhs_id], Expr::Field(_, _)) {
+            // Tuple elements hold the full fat pointer, so only struct fields
+            // take this path.
+            let struct_field = match &self.decl.arena.exprs[lhs_id] {
+                Expr::Field(base, _) => matches!(&*self.expr_type(*base), Type::Name(_, _)),
+                _ => false,
+            };
+            if struct_field {
                 // rhs is a fat pointer address; load func_idx and store.
                 func.emit(StackOp::Load64); // load func_idx from value (which is fat ptr addr)
                 func.emit(StackOp::Store64);
@@ -1872,15 +1886,11 @@ impl<'a> FunctionTranslator<'a> {
             (Binop::Minus, Type::Float32) => StackOp::FusedGetGetFSubSet(a_slot, b_slot, dst_slot),
             (Binop::Mult, Type::Float32) => StackOp::FusedGetGetFMulSet(a_slot, b_slot, dst_slot),
             (Binop::Div, Type::Float32) => StackOp::FusedGetGetFDivSet(a_slot, b_slot, dst_slot),
-            (Binop::Plus, _) if !matches!(&*ty, Type::Float64) => {
-                StackOp::FusedGetGetIAddSet(a_slot, b_slot, dst_slot)
-            }
-            (Binop::Minus, _) if !matches!(&*ty, Type::Float64) => {
-                StackOp::FusedGetGetISubSet(a_slot, b_slot, dst_slot)
-            }
-            (Binop::Mult, _) if !matches!(&*ty, Type::Float64) => {
-                StackOp::FusedGetGetIMulSet(a_slot, b_slot, dst_slot)
-            }
+            // The fused integer forms are i32 ops (wrap and sign-extend), so
+            // u32 takes the unfused path, which re-zero-extends the result.
+            (Binop::Plus, Type::Int32) => StackOp::FusedGetGetIAddSet(a_slot, b_slot, dst_slot),
+            (Binop::Minus, Type::Int32) => StackOp::FusedGetGetISubSet(a_slot, b_slot, dst_slot),
+            (Binop::Mult, Type::Int32) => StackOp::FusedGetGetIMulSet(a_slot, b_slot, dst_slot),
             _ => return false,
         };
         func.emit(fused);
@@ -1931,7 +1941,7 @@ impl<'a> FunctionTranslator<'a> {
                         "w" | "a" => 12,
                         _ => panic!("invalid f32x4 field: {}", name),
                     };
-                    func.emit(StackOp::IAddImm(offset));
+                    func.emit(StackOp::PtrAddImm(offset));
                     return;
                 }
 
@@ -1945,8 +1955,12 @@ impl<'a> FunctionTranslator<'a> {
                             .map(|(tv, ty)| (mk_type(Type::Var(*tv)), *ty))
                             .collect();
                         let offset = s.field_offset(&name, self.decls, &inst);
-                        func.emit(StackOp::IAddImm(offset));
+                        func.emit(StackOp::PtrAddImm(offset));
                     }
+                } else if let Type::Tuple(elem_types) = &*lhs_ty {
+                    let (_, offset) =
+                        crate::types::tuple_field_offset(elem_types, &name, self.decls);
+                    func.emit(StackOp::PtrAddImm(offset));
                 }
             }
 
@@ -1961,8 +1975,8 @@ impl<'a> FunctionTranslator<'a> {
                 if matches!(&*arr_ty, Type::Float32x4) {
                     self.translate_expr(idx_id, func);
                     func.emit(StackOp::I64Const(4));
-                    func.emit(StackOp::IMul);
-                    func.emit(StackOp::IAdd);
+                    func.emit(StackOp::PtrMul);
+                    func.emit(StackOp::PtrAdd);
                     return;
                 }
 
@@ -1981,8 +1995,8 @@ impl<'a> FunctionTranslator<'a> {
                 // Compute offset: idx * elem_size
                 self.translate_expr(idx_id, func);
                 func.emit(StackOp::I64Const(elem_size as i64));
-                func.emit(StackOp::IMul);
-                func.emit(StackOp::IAdd); // base + offset
+                func.emit(StackOp::PtrMul);
+                func.emit(StackOp::PtrAdd); // base + offset
             }
 
             _ => {
@@ -2010,7 +2024,13 @@ impl<'a> FunctionTranslator<'a> {
             Unop::Neg => match &*ty {
                 Type::Float32 => func.emit(StackOp::FNegF),
                 Type::Float64 => func.emit(StackOp::DNegD),
-                _ => func.emit(StackOp::INeg),
+                _ => {
+                    func.emit(StackOp::INeg);
+                    if matches!(&*ty, Type::UInt32) {
+                        // INeg sign-extends; keep the u32 zero-extended.
+                        func.emit(StackOp::I64ToU32);
+                    }
+                }
             },
             Unop::Not => {
                 func.emit(StackOp::Not);
@@ -2832,7 +2852,7 @@ impl<'a> FunctionTranslator<'a> {
 
                     // Pointer types: return address of field.
                     if self.is_ptr_type(&field_ty) {
-                        func.emit(StackOp::IAddImm(offset));
+                        func.emit(StackOp::PtrAddImm(offset));
                         return;
                     }
 
@@ -2843,14 +2863,10 @@ impl<'a> FunctionTranslator<'a> {
             }
         } else if let Type::Tuple(elem_types) = &*lhs_ty {
             // Tuple field access: x.0, x.1, etc.
-            let index: usize = name.parse().expect("tuple field should be numeric");
-            let mut offset = 0i32;
-            for i in 0..index {
-                offset += elem_types[i].size(self.decls) as i32;
-            }
+            let (index, offset) = crate::types::tuple_field_offset(elem_types, &name, self.decls);
             let elem_ty = &elem_types[index];
             if self.is_ptr_type(elem_ty) {
-                func.emit(StackOp::IAddImm(offset));
+                func.emit(StackOp::PtrAddImm(offset));
             } else {
                 self.emit_load_offset(elem_ty, offset, func);
             }
@@ -2869,8 +2885,8 @@ impl<'a> FunctionTranslator<'a> {
             self.translate_expr(arr_id, func);
             self.translate_expr(idx_id, func);
             func.emit(StackOp::I64Const(4));
-            func.emit(StackOp::IMul);
-            func.emit(StackOp::IAdd);
+            func.emit(StackOp::PtrMul);
+            func.emit(StackOp::PtrAdd);
             func.emit(StackOp::LoadF32F);
             return;
         }
@@ -2887,6 +2903,8 @@ impl<'a> FunctionTranslator<'a> {
         // Fused 32-bit scalar load for slices and inline local arrays.
         let elem_size = elem_ty.size(self.decls);
         let elem_is_f32 = matches!(&*elem_ty, Type::Float32);
+        // The 32-bit loads sign-extend; a u32 must stay zero-extended.
+        let elem_is_u32 = matches!(&*elem_ty, Type::UInt32);
         if !self.is_ptr_type(&elem_ty) && elem_size == 4 {
             if let (Some(arr_slot), Some(idx_local)) =
                 (self.get_memory_slot(arr_id), self.get_scalar_local(idx_id))
@@ -2902,6 +2920,9 @@ impl<'a> FunctionTranslator<'a> {
                 } else {
                     func.emit(StackOp::FusedLocalArrayLoad32(arr_slot, idx_local));
                 }
+                if elem_is_u32 {
+                    func.emit(StackOp::I64ToU32);
+                }
                 return;
             }
             if is_slice {
@@ -2912,6 +2933,9 @@ impl<'a> FunctionTranslator<'a> {
                     func.emit(StackOp::SliceLoad32F);
                 } else {
                     func.emit(StackOp::SliceLoad32);
+                }
+                if elem_is_u32 {
+                    func.emit(StackOp::I64ToU32);
                 }
                 return;
             }
@@ -2928,8 +2952,8 @@ impl<'a> FunctionTranslator<'a> {
         self.translate_expr(idx_id, func);
         let elem_size = elem_ty.size(self.decls);
         func.emit(StackOp::I64Const(elem_size as i64));
-        func.emit(StackOp::IMul);
-        func.emit(StackOp::IAdd);
+        func.emit(StackOp::PtrMul);
+        func.emit(StackOp::PtrAdd);
 
         if self.is_ptr_type(&elem_ty) {
             // Return address.
@@ -3051,9 +3075,9 @@ impl<'a> FunctionTranslator<'a> {
                 func.emit(StackOp::I64Const(0xFF));
                 func.emit(StackOp::And);
             }
-            (Type::Int32, Type::UInt32) | (Type::UInt32, Type::Int32) => {
-                func.emit(StackOp::I64ToU32)
-            }
+            (Type::Int32, Type::UInt32) => func.emit(StackOp::I64ToU32),
+            // Same size, just reinterpret — keep the i32 sign-extended.
+            (Type::UInt32, Type::Int32) => func.emit(StackOp::I64ToI32),
             _ => {
                 // No conversion needed.
             }
@@ -3232,7 +3256,12 @@ impl<'a> FunctionTranslator<'a> {
         match &**ty {
             Type::Bool | Type::Int8 | Type::UInt8 => func.emit(StackOp::Load8),
             Type::Float32 => func.emit(StackOp::LoadF32F),
-            Type::Int32 | Type::UInt32 => func.emit(StackOp::Load32),
+            Type::Int32 => func.emit(StackOp::Load32),
+            Type::UInt32 => {
+                // Load32 sign-extends; u32 lives in a slot zero-extended.
+                func.emit(StackOp::Load32);
+                func.emit(StackOp::I64ToU32);
+            }
             Type::Float64 => func.emit(StackOp::LoadF64D),
             _ => func.emit(StackOp::Load64),
         }
@@ -3242,14 +3271,19 @@ impl<'a> FunctionTranslator<'a> {
     fn emit_load_offset(&self, ty: &TypeID, offset: i32, func: &mut StackFunction) {
         match &**ty {
             Type::Bool | Type::Int8 | Type::UInt8 => {
-                func.emit(StackOp::IAddImm(offset));
+                func.emit(StackOp::PtrAddImm(offset));
                 func.emit(StackOp::Load8);
             }
             Type::Float32 => {
                 func.emit(StackOp::LoadF32OffF(offset));
             }
-            Type::Int32 | Type::UInt32 => {
+            Type::Int32 => {
                 func.emit(StackOp::Load32Off(offset));
+            }
+            Type::UInt32 => {
+                // Load32Off sign-extends; u32 lives in a slot zero-extended.
+                func.emit(StackOp::Load32Off(offset));
+                func.emit(StackOp::I64ToU32);
             }
             Type::Float64 => {
                 func.emit(StackOp::LoadF64OffD(offset));
@@ -3283,7 +3317,7 @@ impl<'a> FunctionTranslator<'a> {
     fn emit_dest_addr(&self, slot: u32, ty: &TypeID, offset: i32, func: &mut StackFunction) {
         func.emit(StackOp::LocalAddr(slot));
         if self.is_ptr_type(ty) && offset != 0 {
-            func.emit(StackOp::IAddImm(offset));
+            func.emit(StackOp::PtrAddImm(offset));
         }
     }
 

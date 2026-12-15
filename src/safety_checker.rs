@@ -187,11 +187,11 @@ struct Var {
 /// - **Assignments**: `i = 5` updates the interval to `[5, 5]`
 /// - **Arithmetic**: intervals are propagated through `+`, `-`, `*`, `/`, `%`
 ///   and negation. Integer arithmetic wraps to the type's width, so a result
-///   that can leave the type's range widens to the whole range.
+///   that can leave the type's range widens to the whole range. `/` and `%`
+///   truncate toward zero.
 ///
 /// # Limitations
 ///
-/// - `/` and `%` are modeled as signed truncating division for signed types
 /// - Constraints from while loop conditions don't persist after mutation
 /// - Complex expressions may result in unconstrained intervals
 /// - A lambda body is checked with its parameters unconstrained, the same way
@@ -1552,7 +1552,10 @@ impl SafetyChecker {
     /// Inject constraints from top-level `assume` declarations.
     /// Uses a temporary FuncDecl so `match_expr` can access the assume's arena.
     fn inject_global_assumes(&mut self, decls: &DeclTable) {
-        for decl in &decls.decls {
+        // Every top-level assume is named `__assume`, so `find` gives them all
+        // without scanning every decl, which would be quadratic in the number
+        // of functions.
+        for decl in decls.find(Name::str("__assume")) {
             if let Decl::Assume { arena, cond } = decl {
                 let tmp = FuncDecl {
                     name: Name::str("__assume"),
@@ -3622,5 +3625,46 @@ mod tests {
         let errors = check(s);
         // match_expr visits the rhs twice; the diagnostic is still reported once.
         assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    pub fn test_mod_range_is_remainder_not_quotient() {
+        // i % 7 for i in [0, 9] is in [0, 6], not the quotient range [0, 1].
+        let s = "
+        f() {
+            var a: [i32; 2]
+            for i in 0 .. 10 {
+                a[i % 7] = 0
+            }
+        }
+        ";
+        assert_eq!(check(s).len(), 1);
+
+        let s = "
+        f() {
+            var a: [i32; 2]
+            for i in 0 .. 10 {
+                a[i % 2] = 0
+            }
+        }
+        ";
+        assert_eq!(check(s).len(), 0);
+    }
+
+    #[test]
+    pub fn test_div_by_minus_one_wraps_min() {
+        // i32::MIN / -1 wraps to i32::MIN, so q < 4 doesn't make a[q] safe.
+        let s = "
+        f(x: i32) {
+            var a: [i32; 4]
+            if x < 0 {
+                let q = x / (0 - 1)
+                if q < 4 {
+                    a[q] = 0
+                }
+            }
+        }
+        ";
+        assert_eq!(check(s).len(), 1);
     }
 }

@@ -1,9 +1,12 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/not_a_struct.lyte:11:14: ambiguous constraint: i32.foo == ?3
+// ❌ ../tests/cases/checker/not_a_struct.lyte:14:14: type i32 has no field foo
 //         var y = x.foo
 //                  ^
-// ❌ ../tests/cases/checker/not_a_struct.lyte:11:5: ambiguous constraint: ?3 == ?3
+// ❌ ../tests/cases/checker/not_a_struct.lyte:14:14: ambiguous constraint: i32.foo == ?3
+//         var y = x.foo
+//                  ^
+// ❌ ../tests/cases/checker/not_a_struct.lyte:14:5: ambiguous constraint: ?3 == ?3
 //         var y = x.foo
 //         ^
 f {

@@ -331,6 +331,10 @@ pub(crate) mod tags {
     pub const LOAD_IMM_WIDE32: u8 = 184; // A+data: A=dst, next word=wide_i64 index
     pub const LOAD_F64_WIDE32: u8 = 185; // A+data: A=dst, next word=wide_f64 index
     pub const LOAD_CONST_WIDE: u8 = 186; // A+data: A=dst, next word=const_pool index
+    // 64-bit address arithmetic (IADD/IMUL/IADD_IMM are 32-bit).
+    pub const PTR_ADD: u8 = 187;
+    pub const PTR_MUL: u8 = 188;
+    pub const PTR_ADD_IMM: u8 = 189; // ABC: A=dst, B=src, C=imm (i8)
 }
 
 /// Maximum number of C-level arguments for an extern function (including context).
@@ -693,13 +697,24 @@ impl LinkedProgram {
             Opcode::INeg { dst, src } => PackedOp::abc(tags::INEG, r(dst), r(src), 0),
             Opcode::IAddImm { dst, src, imm } => {
                 // C is a single signed byte and there is no WIDE form; codegen
-                // must materialize larger constants (see emit_offset_addr).
+                // must materialize larger constants.
                 debug_assert!(
                     (i8::MIN as i32..=i8::MAX as i32).contains(&imm),
                     "IAddImm immediate {} does not fit in i8",
                     imm
                 );
                 PackedOp::abc(tags::IADD_IMM, r(dst), r(src), imm as i8 as u8)
+            }
+            Opcode::PtrAdd { dst, a, b } => PackedOp::abc(tags::PTR_ADD, r(dst), r(a), r(b)),
+            Opcode::PtrMul { dst, a, b } => PackedOp::abc(tags::PTR_MUL, r(dst), r(a), r(b)),
+            Opcode::PtrAddImm { dst, src, imm } => {
+                // Same encoding as IAddImm (see emit_offset_addr).
+                debug_assert!(
+                    (i8::MIN as i32..=i8::MAX as i32).contains(&imm),
+                    "PtrAddImm immediate {} does not fit in i8",
+                    imm
+                );
+                PackedOp::abc(tags::PTR_ADD_IMM, r(dst), r(src), imm as i8 as u8)
             }
             // Float32 arithmetic — ABC
             Opcode::FAdd { dst, a, b } => PackedOp::abc(tags::FADD, r(dst), r(a), r(b)),
@@ -1633,22 +1648,27 @@ impl VM {
                         r_set!(op.a(), program.constants[idx]);
                     }
 
-                    // Integer arithmetic — ABC
+                    // i32 arithmetic — ABC. Wraps to 32 bits and sign-extends,
+                    // matching the JIT.
                     tags::IADD => {
-                        set_i64!(op.a(), get_i64!(op.b()).wrapping_add(get_i64!(op.c())));
+                        let (a, b) = (get_i64!(op.b()) as i32, get_i64!(op.c()) as i32);
+                        set_i64!(op.a(), a.wrapping_add(b) as i64);
                     }
                     tags::ISUB => {
-                        set_i64!(op.a(), get_i64!(op.b()).wrapping_sub(get_i64!(op.c())));
+                        let (a, b) = (get_i64!(op.b()) as i32, get_i64!(op.c()) as i32);
+                        set_i64!(op.a(), a.wrapping_sub(b) as i64);
                     }
                     tags::IMUL => {
-                        set_i64!(op.a(), get_i64!(op.b()).wrapping_mul(get_i64!(op.c())));
+                        let (a, b) = (get_i64!(op.b()) as i32, get_i64!(op.c()) as i32);
+                        set_i64!(op.a(), a.wrapping_mul(b) as i64);
                     }
                     tags::IDIV => {
-                        let b = get_i64!(op.c());
+                        let b = get_i64!(op.c()) as i32;
                         if b == 0 {
                             panic!("Division by zero");
                         }
-                        set_i64!(op.a(), get_i64!(op.b()) / b);
+                        // i32::MIN / -1 wraps to i32::MIN.
+                        set_i64!(op.a(), (get_i64!(op.b()) as i32).wrapping_div(b) as i64);
                     }
                     tags::UDIV => {
                         let b = r!(op.c());
@@ -1662,19 +1682,31 @@ impl VM {
                         if b == 0 {
                             panic!("Division by zero");
                         }
-                        set_i64!(op.a(), get_i64!(op.b()) % b);
+                        // 64-bit remainder of normalized i32/u32 values is exact,
+                        // and i32::MIN % -1 == 0.
+                        set_i64!(op.a(), get_i64!(op.b()).wrapping_rem(b));
                     }
                     tags::IPOW => {
-                        set_i64!(
-                            op.a(),
-                            get_i64!(op.b()).wrapping_pow(get_i64!(op.c()) as u32)
-                        );
+                        let base = get_i64!(op.b()) as i32;
+                        set_i64!(op.a(), base.wrapping_pow(get_i64!(op.c()) as u32) as i64);
                     }
                     tags::INEG => {
-                        set_i64!(op.a(), -get_i64!(op.b()));
+                        set_i64!(op.a(), (get_i64!(op.b()) as i32).wrapping_neg() as i64);
                     }
                     tags::IADD_IMM => {
-                        set_i64!(op.a(), get_i64!(op.b()).wrapping_add(op.c_i8() as i64));
+                        let a = get_i64!(op.b()) as i32;
+                        set_i64!(op.a(), a.wrapping_add(op.c_i8() as i32) as i64);
+                    }
+
+                    // 64-bit address arithmetic
+                    tags::PTR_ADD => {
+                        r_set!(op.a(), r!(op.b()).wrapping_add(r!(op.c())));
+                    }
+                    tags::PTR_MUL => {
+                        r_set!(op.a(), r!(op.b()).wrapping_mul(r!(op.c())));
+                    }
+                    tags::PTR_ADD_IMM => {
+                        r_set!(op.a(), r!(op.b()).wrapping_add(op.c_i8() as i64 as u64));
                     }
 
                     // Float32 arithmetic — ABC
@@ -2989,7 +3021,10 @@ pub fn create_biquad_program() -> VMProgram {
 
     let biquad_idx = program.add_function(biquad);
 
-    // Create main function that runs the biquad filter N times
+    // Create main function that runs the biquad filter N times. Registers
+    // are shared with the callee and this hand-written code saves none, so
+    // main keeps its live values in r40 and up, which biquad_process
+    // (r0-r21) doesn't touch.
     let mut main = VMFunction::new("main");
     main.locals_size = 64; // Space for state and coefficients
 
@@ -2997,8 +3032,8 @@ pub fn create_biquad_program() -> VMProgram {
     main.emit(Opcode::AllocLocals { size: 64 });
 
     // Get pointers to state and coefficients
-    main.emit(Opcode::LocalAddr { dst: 10, slot: 0 }); // r10 = &state (slots 0-1)
-    main.emit(Opcode::LocalAddr { dst: 11, slot: 2 }); // r11 = &coeffs (slots 2-4)
+    main.emit(Opcode::LocalAddr { dst: 40, slot: 0 }); // r40 = &state (slots 0-1)
+    main.emit(Opcode::LocalAddr { dst: 41, slot: 2 }); // r41 = &coeffs (slots 2-4)
 
     // Initialize state to zero (already done by AllocLocals)
 
@@ -3010,7 +3045,7 @@ pub fn create_biquad_program() -> VMProgram {
         value: 0.0675,
     });
     main.emit(Opcode::Store32Off {
-        base: 11,
+        base: 41,
         offset: 0,
         src: 0,
     }); // b0
@@ -3019,7 +3054,7 @@ pub fn create_biquad_program() -> VMProgram {
         value: 0.135,
     });
     main.emit(Opcode::Store32Off {
-        base: 11,
+        base: 41,
         offset: 4,
         src: 0,
     }); // b1
@@ -3028,7 +3063,7 @@ pub fn create_biquad_program() -> VMProgram {
         value: 0.0675,
     });
     main.emit(Opcode::Store32Off {
-        base: 11,
+        base: 41,
         offset: 8,
         src: 0,
     }); // b2
@@ -3037,7 +3072,7 @@ pub fn create_biquad_program() -> VMProgram {
         value: -1.143,
     });
     main.emit(Opcode::Store32Off {
-        base: 11,
+        base: 41,
         offset: 12,
         src: 0,
     }); // a1
@@ -3046,31 +3081,31 @@ pub fn create_biquad_program() -> VMProgram {
         value: 0.413,
     });
     main.emit(Opcode::Store32Off {
-        base: 11,
+        base: 41,
         offset: 16,
         src: 0,
     }); // a2
 
     // Loop counter
-    main.emit(Opcode::LoadImm { dst: 20, value: 0 }); // r20 = i = 0
+    main.emit(Opcode::LoadImm { dst: 50, value: 0 }); // r50 = i = 0
     main.emit(Opcode::LoadImm {
-        dst: 21,
+        dst: 51,
         value: 10000,
-    }); // r21 = N = 10000
+    }); // r51 = N = 10000
 
     // Accumulator for output
     main.emit(Opcode::LoadF32 {
-        dst: 30,
+        dst: 60,
         value: 0.0,
-    }); // r30 = sum = 0.0
+    }); // r60 = sum = 0.0
 
     // Loop start (instruction index for jump target)
     let loop_start = main.code.len();
 
     // Check i < N using superinstruction (jumps if NOT i < N)
     let jump_end = main.emit(Opcode::ILtJump {
-        a: 20,
-        b: 21,
+        a: 50,
+        b: 51,
         offset: 0,
     }); // patched later
 
@@ -3082,7 +3117,7 @@ pub fn create_biquad_program() -> VMProgram {
     });
     main.emit(Opcode::IRem {
         dst: 24,
-        a: 20,
+        a: 50,
         b: 23,
     }); // r24 = i % 100
     main.emit(Opcode::I32ToF32 { dst: 25, src: 24 }); // r25 = (float)(i % 100)
@@ -3106,8 +3141,8 @@ pub fn create_biquad_program() -> VMProgram {
     }); // r0 = r0 - 0.5 (input)
 
     // Call biquad_process(input, &state, &coeffs)
-    main.emit(Opcode::Move { dst: 1, src: 10 }); // r1 = &state
-    main.emit(Opcode::Move { dst: 2, src: 11 }); // r2 = &coeffs
+    main.emit(Opcode::Move { dst: 1, src: 40 }); // r1 = &state
+    main.emit(Opcode::Move { dst: 2, src: 41 }); // r2 = &coeffs
     main.emit(Opcode::Call {
         func: biquad_idx,
         args_start: 0,
@@ -3116,15 +3151,15 @@ pub fn create_biquad_program() -> VMProgram {
 
     // Accumulate output
     main.emit(Opcode::FAdd {
-        dst: 30,
-        a: 30,
+        dst: 60,
+        a: 60,
         b: 0,
     }); // sum += output
 
     // i++ using superinstruction
     main.emit(Opcode::IAddImm {
-        dst: 20,
-        src: 20,
+        dst: 50,
+        src: 50,
         imm: 1,
     });
 
@@ -3138,7 +3173,7 @@ pub fn create_biquad_program() -> VMProgram {
     main.patch_jump(jump_end);
 
     // Return the sum (for verification)
-    main.emit(Opcode::Move { dst: 0, src: 30 });
+    main.emit(Opcode::Move { dst: 0, src: 60 });
     main.emit(Opcode::Return);
 
     let main_idx = program.add_function(main);
@@ -3633,6 +3668,61 @@ mod tests {
         let mut vm = VM::new();
         let result = vm.run(&program);
         assert_eq!(result, 42);
+    }
+
+    /// i32 ops on the given operands, and the wrapped, sign-extended
+    /// result each must produce. PtrAdd/PtrMul/PtrAddImm must not wrap.
+    fn int_wrap_cases() -> Vec<(Opcode, i64, i64, i64)> {
+        let (max, min) = (i32::MAX as i64, i32::MIN as i64);
+        let abc = |op: fn(Reg, Reg, Reg) -> Opcode| op(0, 0, 1);
+        vec![
+            (abc(|dst, a, b| Opcode::IAdd { dst, a, b }), max, 1, min),
+            (abc(|dst, a, b| Opcode::ISub { dst, a, b }), min, 1, max),
+            (abc(|dst, a, b| Opcode::IMul { dst, a, b }), 65536, 65536, 0),
+            (abc(|dst, a, b| Opcode::IMul { dst, a, b }), max, 2, -2),
+            (abc(|dst, a, b| Opcode::IDiv { dst, a, b }), min, -1, min),
+            (abc(|dst, a, b| Opcode::IDiv { dst, a, b }), -7, 2, -3),
+            (abc(|dst, a, b| Opcode::IRem { dst, a, b }), min, -1, 0),
+            (abc(|dst, a, b| Opcode::IRem { dst, a, b }), -7, 2, -1),
+            (abc(|dst, a, b| Opcode::IPow { dst, a, b }), 2, 31, min),
+            (abc(|dst, a, b| Opcode::IPow { dst, a, b }), 3, 40, 689956897),
+            (Opcode::INeg { dst: 0, src: 0 }, min, 0, min),
+            (Opcode::IAddImm { dst: 0, src: 0, imm: 1 }, max, 0, min),
+            (Opcode::IAddImm { dst: 0, src: 0, imm: -1 }, min, 0, max),
+            (abc(|dst, a, b| Opcode::PtrAdd { dst, a, b }), max, 1, max + 1),
+            (abc(|dst, a, b| Opcode::PtrMul { dst, a, b }), 65536, 65536, 1 << 32),
+            (Opcode::PtrAddImm { dst: 0, src: 0, imm: 1 }, max, 0, max + 1),
+        ]
+    }
+
+    fn int_wrap_program(op: Opcode, a: i64, b: i64) -> VMProgram {
+        let mut func = VMFunction::new("test");
+        func.emit(Opcode::LoadImm { dst: 0, value: a });
+        func.emit(Opcode::LoadImm { dst: 1, value: b });
+        func.emit(op);
+        func.emit(Opcode::Return);
+        let mut program = VMProgram::new();
+        program.entry = program.add_function(func);
+        program
+    }
+
+    #[test]
+    fn test_i32_ops_wrap() {
+        for (op, a, b, expected) in int_wrap_cases() {
+            let mut vm = VM::new();
+            let result = vm.run(&int_wrap_program(op.clone(), a, b));
+            assert_eq!(result, expected, "{:?} on {}, {}", op, a, b);
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn test_i32_ops_wrap_asm() {
+        for (op, a, b, expected) in int_wrap_cases() {
+            let mut vm = VM::new();
+            let result = vm.run_asm(&int_wrap_program(op.clone(), a, b));
+            assert_eq!(result, expected, "{:?} on {}, {}", op, a, b);
+        }
     }
 
     #[test]

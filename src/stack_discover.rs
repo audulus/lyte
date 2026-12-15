@@ -32,6 +32,9 @@ pub enum OpTag {
     INeg,
     DNeg,
     IAddImm,
+    PtrAdd,
+    PtrMul,
+    PtrAddImm,
     IEq,
     INe,
     ILt,
@@ -113,6 +116,9 @@ fn tag_of(op: &StackOp) -> OpTag {
         StackOp::INeg => OpTag::INeg,
         StackOp::DNeg => OpTag::DNeg,
         StackOp::IAddImm(_) => OpTag::IAddImm,
+        StackOp::PtrAdd => OpTag::PtrAdd,
+        StackOp::PtrMul => OpTag::PtrMul,
+        StackOp::PtrAddImm(_) => OpTag::PtrAddImm,
         StackOp::IEq => OpTag::IEq,
         StackOp::INe => OpTag::INe,
         StackOp::ILt => OpTag::ILt,
@@ -191,6 +197,8 @@ fn tag_delta(tag: &OpTag) -> i32 {
         | OpTag::ISub
         | OpTag::IMul
         | OpTag::IDiv
+        | OpTag::PtrAdd
+        | OpTag::PtrMul
         | OpTag::FAdd
         | OpTag::FSub
         | OpTag::FMul
@@ -323,6 +331,7 @@ pub fn discover(
                             | OpTag::I64Const
                             | OpTag::F32Const
                             | OpTag::IAddImm
+                            | OpTag::PtrAddImm
                             | OpTag::Load32Off
                             | OpTag::Load64Off
                             | OpTag::Store8Off
@@ -362,10 +371,10 @@ pub fn format_pattern(p: &FusionPattern) -> String {
             OpTag::LocalTee => "local.tee",
             OpTag::LocalAddr => "local.addr",
             OpTag::GlobalAddr => "global.addr",
-            OpTag::IAdd => "i64.add",
-            OpTag::ISub => "i64.sub",
-            OpTag::IMul => "i64.mul",
-            OpTag::IDiv => "i64.div",
+            OpTag::IAdd => "i32.add",
+            OpTag::ISub => "i32.sub",
+            OpTag::IMul => "i32.mul",
+            OpTag::IDiv => "i32.div",
             OpTag::FAdd => "f32.add",
             OpTag::FSub => "f32.sub",
             OpTag::FMul => "f32.mul",
@@ -375,9 +384,12 @@ pub fn format_pattern(p: &FusionPattern) -> String {
             OpTag::DMul => "f64.mul",
             OpTag::DDiv => "f64.div",
             OpTag::FNeg => "f32.neg",
-            OpTag::INeg => "i64.neg",
+            OpTag::INeg => "i32.neg",
             OpTag::DNeg => "f64.neg",
-            OpTag::IAddImm => "i64.add_imm",
+            OpTag::IAddImm => "i32.add_imm",
+            OpTag::PtrAdd => "ptr.add",
+            OpTag::PtrMul => "ptr.mul",
+            OpTag::PtrAddImm => "ptr.add_imm",
             OpTag::IEq => "i64.eq",
             OpTag::INe => "i64.ne",
             OpTag::ILt => "i64.lt",

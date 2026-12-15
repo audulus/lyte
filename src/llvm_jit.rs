@@ -16,7 +16,9 @@ use inkwell::module::{Linkage, Module};
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetMachine};
 use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType};
-use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue, PointerValue};
+use inkwell::values::{
+    BasicMetadataValueEnum, BasicValueEnum, FunctionValue, IntValue, PointerValue,
+};
 use inkwell::AddressSpace;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
@@ -1001,11 +1003,60 @@ impl<'ctx> LLVMJITState<'ctx> {
         }
     }
 
+    /// Compile a function and every function it reaches that isn't defined
+    /// yet.
+    ///
+    /// Functions are compiled in depth-first order, but with an explicit
+    /// stack, so that stack depth doesn't grow with call-chain length.
     fn compile_function(
         &mut self,
         decls: &DeclTable,
         decl: &FuncDecl,
     ) -> Result<FunctionValue<'ctx>, String> {
+        let (function, reached) = self.compile_one_function(decls, decl)?;
+        let mut stack = vec![reached.into_iter()];
+        while let Some(top) = stack.last_mut() {
+            let Some(next) = top.next() else {
+                stack.pop();
+                continue;
+            };
+            let reached = match next {
+                Reached::Lambda(lambda_decl) => {
+                    if self.defined_functions.contains(&lambda_decl.name) {
+                        continue;
+                    }
+                    self.compile_one_function(decls, &lambda_decl)?.1
+                }
+                Reached::Call(name) => {
+                    // Compile called user functions.
+                    if self.defined_functions.contains(&name) {
+                        continue;
+                    }
+                    let found = decls.find(name);
+                    if found.is_empty() {
+                        continue;
+                    }
+                    let Decl::Func(d) = &found[0] else {
+                        continue;
+                    };
+                    if d.body.is_none() {
+                        continue;
+                    }
+                    self.compile_one_function(decls, d)?.1
+                }
+            };
+            stack.push(reached.into_iter());
+        }
+        Ok(function)
+    }
+
+    /// Compile a single function. Returns it and what its body reaches that
+    /// may still need compiling: its lambdas, then the functions it calls.
+    fn compile_one_function(
+        &mut self,
+        decls: &DeclTable,
+        decl: &FuncDecl,
+    ) -> Result<(FunctionValue<'ctx>, Vec<Reached>), String> {
         // Build the LLVM function type (globals + closure + params → ret).
         let fn_type = build_fn_type(self.context, decl.domain(), decl.ret, true);
 
@@ -1022,7 +1073,7 @@ impl<'ctx> LLVMJITState<'ctx> {
             Some(id) => id,
             None => {
                 self.defined_functions.insert(decl.name);
-                return Ok(function);
+                return Ok((function, Vec::new()));
             }
         };
 
@@ -1172,32 +1223,22 @@ impl<'ctx> LLVMJITState<'ctx> {
 
         self.defined_functions.insert(decl.name);
 
-        // Compile pending lambdas.
-        for lambda_decl in pending {
-            if !self.defined_functions.contains(&lambda_decl.name) {
-                self.compile_function(decls, &lambda_decl)?;
-            }
-        }
-
-        // Compile called user functions.
-        for name in called {
-            if self.defined_functions.contains(&name) {
-                continue;
-            }
-            let found = decls.find(name);
-            if found.is_empty() {
-                continue;
-            }
-            if let Decl::Func(d) = &found[0] {
-                if d.body.is_none() {
-                    continue;
-                }
-                self.compile_function(decls, d)?;
-            }
-        }
-
-        Ok(function)
+        let reached = pending
+            .into_iter()
+            .map(Reached::Lambda)
+            .chain(called.into_iter().map(Reached::Call))
+            .collect();
+        Ok((function, reached))
     }
+}
+
+/// Something a compiled function's body reaches that may still need
+/// compiling.
+enum Reached {
+    /// A lambda extracted from the body.
+    Lambda(FuncDecl),
+    /// A function the body calls.
+    Call(Name),
 }
 
 // ─── Per-function translator ────────────────────────────────────────────────────
@@ -1229,6 +1270,25 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
     fn ctx(&self) -> &'ctx Context {
         self.state.context
     }
+    /// For a signed `sdiv`/`srem` divisor, returns whether it is -1 and the
+    /// divisor with -1 replaced by 1, so `MIN / -1` (undefined behavior in
+    /// LLVM) is never emitted.
+    fn signed_div_guard(&self, rhs: IntValue<'ctx>) -> (IntValue<'ctx>, IntValue<'ctx>) {
+        let ty = rhs.get_type();
+        let neg_one = ty.const_all_ones();
+        let one = ty.const_int(1, false);
+        let is_neg_one = self
+            .builder()
+            .build_int_compare(IntPredicate::EQ, rhs, neg_one, "is_neg_one")
+            .unwrap();
+        let safe_rhs = self
+            .builder()
+            .build_select(is_neg_one, one, rhs, "safe_rhs")
+            .unwrap()
+            .into_int_value();
+        (is_neg_one, safe_rhs)
+    }
+
     fn builder(&self) -> &Builder<'ctx> {
         &self.state.builder
     }
@@ -1908,12 +1968,8 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 return self.ptr_at_offset(base, off as u64);
             }
         } else if let crate::Type::Tuple(elem_types) = &*lhs_ty {
-            let index: usize = field_name.parse().expect("tuple field numeric");
-            let mut off = 0u64;
-            for i in 0..index {
-                off += elem_types[i].size(self.decls) as u64;
-            }
-            return self.ptr_at_offset(base, off);
+            let (_, off) = crate::types::tuple_field_offset(elem_types, field_name, self.decls);
+            return self.ptr_at_offset(base, off as u64);
         }
         panic!("compute_field_ptr: unexpected type {:?}", lhs_ty)
     }
@@ -2805,11 +2861,22 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                         .build_float_div(lhs.into_float_value(), rhs.into_float_value(), "fdiv")
                         .unwrap()
                         .into(),
-                    crate::Type::Int32 | crate::Type::Int8 => self
-                        .builder()
-                        .build_int_signed_div(lhs.into_int_value(), rhs.into_int_value(), "sdiv")
-                        .unwrap()
-                        .into(),
+                    crate::Type::Int32 | crate::Type::Int8 => {
+                        // `sdiv` of `MIN / -1` is undefined behavior. Lyte wraps,
+                        // so that case gives `MIN`, which is `-lhs` for any lhs.
+                        // Divide by 1 instead of -1 so `sdiv` never sees it.
+                        let lhs = lhs.into_int_value();
+                        let rhs = rhs.into_int_value();
+                        let (is_neg_one, safe_rhs) = self.signed_div_guard(rhs);
+                        let quot = self
+                            .builder()
+                            .build_int_signed_div(lhs, safe_rhs, "sdiv")
+                            .unwrap();
+                        let neg = self.builder().build_int_neg(lhs, "neg").unwrap();
+                        self.builder()
+                            .build_select(is_neg_one, neg, quot, "sdiv_wrap")
+                            .unwrap()
+                    }
                     _ => self
                         .builder()
                         .build_int_unsigned_div(lhs.into_int_value(), rhs.into_int_value(), "udiv")
@@ -2827,11 +2894,15 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                     crate::Type::Float32 | crate::Type::Float64 | crate::Type::Float32x4 => {
                         unreachable!("type {:?} not supported for modulo", t)
                     }
-                    crate::Type::Int32 | crate::Type::Int8 => self
-                        .builder()
-                        .build_int_signed_rem(lhs.into_int_value(), rhs.into_int_value(), "srem")
-                        .unwrap()
-                        .into(),
+                    crate::Type::Int32 | crate::Type::Int8 => {
+                        // `srem` of `MIN % -1` is undefined behavior. Anything
+                        // `% -1` is 0, and so is `x % 1`, so use 1 instead.
+                        let (_, safe_rhs) = self.signed_div_guard(rhs.into_int_value());
+                        self.builder()
+                            .build_int_signed_rem(lhs.into_int_value(), safe_rhs, "srem")
+                            .unwrap()
+                            .into()
+                    }
                     _ => self
                         .builder()
                         .build_int_unsigned_rem(lhs.into_int_value(), rhs.into_int_value(), "urem")

@@ -42,18 +42,6 @@ pub struct StackVM {
     cancel_userdata: *mut u8,
 }
 
-fn ipow(mut base: i64, mut exp: u32) -> i64 {
-    let mut result: i64 = 1;
-    while exp > 0 {
-        if exp & 1 == 1 {
-            result = result.wrapping_mul(base);
-        }
-        base = base.wrapping_mul(base);
-        exp >>= 1;
-    }
-    result
-}
-
 impl StackVM {
     pub fn new() -> Self {
         Self {
@@ -225,28 +213,30 @@ impl StackVM {
                 }
 
                 // === Integer arithmetic ===
+                // i32 ops: wrap to 32 bits and sign-extend.
                 StackOp::IAdd => {
-                    let b = self.pop();
-                    let a = self.pop();
-                    self.push((a as i64).wrapping_add(b as i64) as u64);
+                    let b = self.pop() as i32;
+                    let a = self.pop() as i32;
+                    self.push(a.wrapping_add(b) as i64 as u64);
                 }
                 StackOp::ISub => {
-                    let b = self.pop();
-                    let a = self.pop();
-                    self.push((a as i64).wrapping_sub(b as i64) as u64);
+                    let b = self.pop() as i32;
+                    let a = self.pop() as i32;
+                    self.push(a.wrapping_sub(b) as i64 as u64);
                 }
                 StackOp::IMul => {
-                    let b = self.pop();
-                    let a = self.pop();
-                    self.push((a as i64).wrapping_mul(b as i64) as u64);
+                    let b = self.pop() as i32;
+                    let a = self.pop() as i32;
+                    self.push(a.wrapping_mul(b) as i64 as u64);
                 }
                 StackOp::IDiv => {
-                    let b = self.pop() as i64;
-                    let a = self.pop() as i64;
+                    let b = self.pop() as i32;
+                    let a = self.pop() as i32;
                     if b == 0 {
                         panic!("division by zero");
                     }
-                    self.push(a.wrapping_div(b) as u64);
+                    // i32::MIN / -1 wraps to i32::MIN.
+                    self.push(a.wrapping_div(b) as i64 as u64);
                 }
                 StackOp::UDiv => {
                     let b = self.pop();
@@ -266,16 +256,32 @@ impl StackVM {
                 }
                 StackOp::IPow => {
                     let b = self.pop() as u32;
-                    let a = self.pop() as i64;
-                    self.push(ipow(a, b) as u64);
+                    let a = self.pop() as i32;
+                    self.push(a.wrapping_pow(b) as i64 as u64);
                 }
                 StackOp::INeg => {
-                    let a = self.pop() as i64;
-                    self.push(a.wrapping_neg() as u64);
+                    let a = self.pop() as i32;
+                    self.push(a.wrapping_neg() as i64 as u64);
                 }
                 StackOp::IAddImm(imm) => {
-                    let a = self.pop() as i64;
-                    self.push(a.wrapping_add(imm as i64) as u64);
+                    let a = self.pop() as i32;
+                    self.push(a.wrapping_add(imm) as i64 as u64);
+                }
+
+                // 64-bit address arithmetic
+                StackOp::PtrAdd => {
+                    let b = self.pop();
+                    let a = self.pop();
+                    self.push(a.wrapping_add(b));
+                }
+                StackOp::PtrMul => {
+                    let b = self.pop();
+                    let a = self.pop();
+                    self.push(a.wrapping_mul(b));
+                }
+                StackOp::PtrAddImm(imm) => {
+                    let a = self.pop();
+                    self.push(a.wrapping_add(imm as i64 as u64));
                 }
 
                 // (Float32 arithmetic is F-window only — routed through
@@ -1109,6 +1115,14 @@ mod tests {
         // The buffer itself must not move or resize, whatever the allocator
         // does with a growing Vec.
         assert_eq!((vm.local_memory.as_ptr(), vm.local_memory.len()), buf);
+    }
+
+    #[test]
+    fn test_i32_ops_wrap() {
+        for (program, expected) in crate::stack_ir::int_wrap_cases(false) {
+            let mut vm = StackVM::new();
+            assert_eq!(vm.run(&program), expected, "{:?}", program.functions[0].ops);
+        }
     }
 
     #[test]

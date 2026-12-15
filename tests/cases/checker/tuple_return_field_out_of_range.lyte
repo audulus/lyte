@@ -1,0 +1,11 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/tuple_return_field_out_of_range.lyte:10:12: no such field 2 on tuple (f32, i32)
+//         print(p.2)
+//                ^
+pair(a: f32, b: i32) -> (f32, i32) { (a, b) }
+
+main {
+    var p = pair(1.5, 2)
+    print(p.2)
+}

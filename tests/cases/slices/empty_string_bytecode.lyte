@@ -10,8 +10,8 @@
 //      5: MemCopy { dst: 1, src: 2, size: 1 }
 //      6: LoadImm { dst: 2, value: 0 }
 //      7: LoadImm { dst: 3, value: 1 }
-//      8: IMul { dst: 4, a: 2, b: 3 }
-//      9: IAdd { dst: 2, a: 1, b: 4 }
+//      8: PtrMul { dst: 4, a: 2, b: 3 }
+//      9: PtrAdd { dst: 2, a: 1, b: 4 }
 //     10: Load8 { dst: 3, addr: 2 }
 //     11: I8ToI32 { dst: 3, src: 3 }
 //     12: LoadImm { dst: 2, value: 0 }

@@ -133,8 +133,9 @@ static inline void store_v4f(void* p, v4f v) {
 // Integer power
 // ============================================================================
 
-static int64_t ipow(int64_t base, uint32_t exp) {
-    int64_t result = 1;
+// i32 power, wrapping. Unsigned arithmetic so overflow is defined.
+static uint32_t ipow32(uint32_t base, uint32_t exp) {
+    uint32_t result = 1;
     while (exp > 0) {
         if (exp & 1) result *= base;
         base *= base;
@@ -142,6 +143,10 @@ static int64_t ipow(int64_t base, uint32_t exp) {
     }
     return result;
 }
+
+// Slots hold i32 values sign-extended to 64 bits. The i32 arithmetic ops
+// compute in uint32_t (wrapping, no UB) and sign-extend the result.
+#define SEXT32(x) ((uint64_t)(int64_t)(int32_t)(uint32_t)(x))
 
 // ============================================================================
 // TOS window macros (4-register window: t0=top, t3=deepest)
@@ -315,28 +320,30 @@ HANDLER(op_global_addr) {
 
 // --- Integer arithmetic (binary: consume t0 and t1, push result) ---
 
+// i32 ops: wrap to 32 bits and sign-extend.
 HANDLER(op_iadd) {
-    t0 = (uint64_t)((int64_t)t1 + (int64_t)t0);
+    t0 = SEXT32((uint32_t)t1 + (uint32_t)t0);
     BINOP_SHIFT();
     NEXT();
 }
 
 HANDLER(op_isub) {
-    t0 = (uint64_t)((int64_t)t1 - (int64_t)t0);
+    t0 = SEXT32((uint32_t)t1 - (uint32_t)t0);
     BINOP_SHIFT();
     NEXT();
 }
 
 HANDLER(op_imul) {
-    t0 = (uint64_t)((int64_t)t1 * (int64_t)t0);
+    t0 = SEXT32((uint32_t)t1 * (uint32_t)t0);
     BINOP_SHIFT();
     NEXT();
 }
 
 HANDLER(op_idiv) {
-    int64_t b = (int64_t)t0;
-    int64_t a = (int64_t)t1;
-    t0 = (uint64_t)(b != 0 ? a / b : 0);
+    int32_t b = (int32_t)t0;
+    int32_t a = (int32_t)t1;
+    // i32::MIN / -1 wraps to i32::MIN (C leaves it undefined).
+    t0 = b == 0 ? 0 : b == -1 ? SEXT32(0u - (uint32_t)a) : SEXT32(a / b);
     BINOP_SHIFT();
     NEXT();
 }
@@ -358,21 +365,38 @@ HANDLER(op_irem) {
 }
 
 HANDLER(op_ipow) {
-    uint32_t exp = (uint32_t)t0;
-    int64_t base = (int64_t)t1;
-    t0 = (uint64_t)ipow(base, exp);
+    t0 = SEXT32(ipow32((uint32_t)t1, (uint32_t)t0));
     BINOP_SHIFT();
     NEXT();
 }
 
 // Unary integer ops
 HANDLER(op_ineg) {
-    t0 = (uint64_t)(-(int64_t)t0);
+    t0 = SEXT32(0u - (uint32_t)t0);
     NEXT();
 }
 
 HANDLER(op_iadd_imm) {
-    t0 = (uint64_t)((int64_t)t0 + (int64_t)pc->imm[0]);
+    t0 = SEXT32((uint32_t)t0 + (uint32_t)pc->imm[0]);
+    NEXT();
+}
+
+// --- 64-bit address arithmetic ---
+
+HANDLER(op_ptr_add) {
+    t0 = t1 + t0;
+    BINOP_SHIFT();
+    NEXT();
+}
+
+HANDLER(op_ptr_mul) {
+    t0 = t1 * t0;
+    BINOP_SHIFT();
+    NEXT();
+}
+
+HANDLER(op_ptr_add_imm) {
+    t0 = t0 + pc->imm[0];
     NEXT();
 }
 
@@ -1294,9 +1318,9 @@ HANDLER(op_get_closure_ptr) {
 // shared dispatch BR. F handlers are now the only path for f32
 // arithmetic; see the float-window section further down.
 
-// locals[a] + locals[b] (i64) -- push
+// locals[a] + locals[b] (i32) -- push
 HANDLER(op_fused_get_get_iadd) {
-    PUSH((uint64_t)((int64_t)locals[pc->imm[0]] + (int64_t)locals[pc->imm[1]]));
+    PUSH(SEXT32((uint32_t)locals[pc->imm[0]] + (uint32_t)locals[pc->imm[1]]));
     NEXT();
 }
 
@@ -1314,7 +1338,7 @@ HANDLER(op_fused_addr_load32off) {
 
 // locals[dst] = locals[src] + imm -- no stack change
 HANDLER(op_fused_get_addimm_set) {
-    locals[pc->imm[2]] = (uint64_t)((int64_t)locals[pc->imm[0]] + (int64_t)pc->imm[1]);
+    locals[pc->imm[2]] = SEXT32((uint32_t)locals[pc->imm[0]] + (uint32_t)pc->imm[1]);
     NEXT();
 }
 
@@ -1415,15 +1439,15 @@ HANDLER(op_fused_get_get_fdiv_set) {
     NEXT();
 }
 HANDLER(op_fused_get_get_iadd_set) {
-    locals[pc->imm[2]] = (uint64_t)((int64_t)locals[pc->imm[0]] + (int64_t)locals[pc->imm[1]]);
+    locals[pc->imm[2]] = SEXT32((uint32_t)locals[pc->imm[0]] + (uint32_t)locals[pc->imm[1]]);
     NEXT();
 }
 HANDLER(op_fused_get_get_isub_set) {
-    locals[pc->imm[2]] = (uint64_t)((int64_t)locals[pc->imm[0]] - (int64_t)locals[pc->imm[1]]);
+    locals[pc->imm[2]] = SEXT32((uint32_t)locals[pc->imm[0]] - (uint32_t)locals[pc->imm[1]]);
     NEXT();
 }
 HANDLER(op_fused_get_get_imul_set) {
-    locals[pc->imm[2]] = (uint64_t)((int64_t)locals[pc->imm[0]] * (int64_t)locals[pc->imm[1]]);
+    locals[pc->imm[2]] = SEXT32((uint32_t)locals[pc->imm[0]] * (uint32_t)locals[pc->imm[1]]);
     NEXT();
 }
 

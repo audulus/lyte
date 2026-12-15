@@ -406,7 +406,33 @@ pub fn iterate_solver(
                             });
                         }
                     }
-                    _ => (),
+                    Type::Tuple(elems) => {
+                        if let Some(index) = tuple_index(&field_name, elems.len()) {
+                            solve_as_equal(constraint, elems[index], ft, loc, instance, errors);
+                        } else {
+                            errors.push(TypeError {
+                                location: loc,
+                                message: format!(
+                                    "no such field {} on tuple {}",
+                                    field_name,
+                                    resolved.subst(instance)
+                                ),
+                            });
+                        }
+                    }
+                    // Not resolved yet. Leave the constraint for a later
+                    // iteration.
+                    Type::Anon(_) => (),
+                    _ => {
+                        errors.push(TypeError {
+                            location: loc,
+                            message: format!(
+                                "type {} has no field {}",
+                                resolved.subst(instance),
+                                field_name
+                            ),
+                        });
+                    }
                 }
             }
             Constraint::ArrayOf(arr_ty, elem_ty, loc) => {
