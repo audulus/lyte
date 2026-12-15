@@ -27,11 +27,11 @@ pub const MAX_NESTING_DEPTH: u32 = 256;
 /// every `else if` being parsed, so a chain nested in the last branch of
 /// another adds to it.
 ///
-/// Known gap: this and `MAX_NESTING_DEPTH` are checked per parsed body, but
-/// macros are expanded into their call sites afterwards, so macros that
-/// invoke each other inside chains or brackets can compose an expanded tree
-/// deeper than either limit. Checking depth after macro expansion would close
-/// it.
+/// This and `MAX_NESTING_DEPTH` are checked per parsed body, but macros are
+/// expanded into their call sites afterwards, so macros that invoke each
+/// other inside chains or brackets could compose a tree deeper than either
+/// limit. `decl::check_expanded_nesting` measures each expanded function the
+/// way the parser counts and enforces both limits again.
 pub const MAX_ELSE_IF_CHAIN: u32 = 1024;
 
 /// Most operator and postfix links the parser accepts along any path from
@@ -46,9 +46,9 @@ pub const MAX_ELSE_IF_CHAIN: u32 = 1024;
 /// stays bounded along any path. This is a stopgap for walking chains
 /// without recursing in those passes (issue #105).
 ///
-/// The same known gap as `MAX_ELSE_IF_CHAIN` applies: macros are expanded
-/// after parsing, so chains composed through macro calls aren't counted
-/// (issue #106).
+/// Unlike the other two limits, this one isn't enforced again after macro
+/// expansion yet (`decl::check_expanded_nesting`), so chains composed
+/// through macro calls aren't counted (issue #106).
 pub const MAX_OPERATOR_CHAIN: u32 = 1024;
 
 struct ParseContext<'a> {
