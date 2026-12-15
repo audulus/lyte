@@ -1,0 +1,12 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/literal_i32_binary_minus.lyte:11:13: integer literal 2147483648 is out of range for i32
+//         a = 3 - 2147483648
+//                 ^
+
+// Only a unary minus in front of the literal makes 2147483648 valid; as the
+// right operand of a subtraction it is out of range.
+main {
+    var a: i32
+    a = 3 - 2147483648
+}

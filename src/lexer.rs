@@ -6,6 +6,8 @@ pub enum Token {
     Integer(i64, Option<IntLiteralSuffix>),
     Real(Name, Option<FloatLiteralSuffix>),
     InvalidNumberSuffix(Name),
+    /// An integer literal too large for 64 bits (its digits).
+    IntegerTooLarge(Name),
     Lparen,
     Rparen,
     Lbrace,
@@ -280,12 +282,12 @@ impl Lexer {
                     match suffix {
                         "i32" => match self.code[start..number_end].parse() {
                             Ok(value) => Token::Integer(value, Some(IntLiteralSuffix::I32)),
-                            Err(_) => Token::Error,
+                            Err(_) => Token::IntegerTooLarge(Name::str(&self.code[start..number_end])),
                         },
                         // `u` is accepted as a normalized alias for `u32`.
                         "u" | "u32" => match self.code[start..number_end].parse() {
                             Ok(value) => Token::Integer(value, Some(IntLiteralSuffix::U32)),
-                            Err(_) => Token::Error,
+                            Err(_) => Token::IntegerTooLarge(Name::str(&self.code[start..number_end])),
                         },
                         _ => Token::InvalidNumberSuffix(Name::str(suffix)),
                     }
@@ -297,7 +299,7 @@ impl Lexer {
             } else if let Ok(int_value) = self.code[start..self.i].parse() {
                 Token::Integer(int_value, None)
             } else {
-                Token::Error
+                Token::IntegerTooLarge(Name::str(&self.code[start..self.i]))
             };
         }
 
@@ -649,6 +651,14 @@ mod tests {
             vec![Lparen, Lparen, id("x"), Rparen, Rparen]
         );
         assert_eq!(tokens("1x"), vec![InvalidNumberSuffix(Name::str("x"))]);
+        assert_eq!(
+            tokens("99999999999999999999"),
+            vec![IntegerTooLarge(Name::str("99999999999999999999"))]
+        );
+        assert_eq!(
+            tokens("99999999999999999999u32"),
+            vec![IntegerTooLarge(Name::str("99999999999999999999"))]
+        );
         assert_eq!(tokens("1i8"), vec![InvalidNumberSuffix(Name::str("i8"))]);
         assert_eq!(tokens("1u8"), vec![InvalidNumberSuffix(Name::str("u8"))]);
         assert_eq!(tokens("1i64"), vec![InvalidNumberSuffix(Name::str("i64"))]);

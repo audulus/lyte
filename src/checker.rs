@@ -335,6 +335,14 @@ impl Checker {
                     self.types[arg] = ty;
                     return ty;
                 }
+                // The same for unsuffixed literals, which are always i32:
+                // `-2147483648` is i32::MIN.
+                if let Expr::Int(n, None) = &arena[arg] {
+                    let ty =
+                        self.check_int_literal_suffix(arg, *n, IntLiteralSuffix::I32, arena, true);
+                    self.types[arg] = ty;
+                    return ty;
+                }
 
                 let overloads = self.neg_overloads.clone();
                 self.check_unary_overload(
@@ -530,7 +538,11 @@ impl Checker {
         self.visited[id] = true;
         let ty = match &arena[id] {
             Expr::True | Expr::False => mk_type(Type::Bool),
-            Expr::Int(_, None) => {
+            Expr::Int(n, None) => {
+                // Unsuffixed integer literals are i32 (the only alternative
+                // below), so check them like `i32`-suffixed ones rather than
+                // let them wrap.
+                self.check_int_literal_suffix(id, *n, IntLiteralSuffix::I32, arena, false);
                 let ty = self.fresh();
                 let alts = vec![
                     Alt {

@@ -104,10 +104,11 @@ impl<'a> ParseContext<'a> {
     }
 
     pub fn err(&mut self, message: String) {
-        self.errors.push(ParseError {
-            location: self.lex.loc,
-            message,
-        })
+        self.err_at(self.lex.loc, message)
+    }
+
+    pub fn err_at(&mut self, location: Loc, message: String) {
+        self.errors.push(ParseError { location, message })
     }
 }
 
@@ -222,10 +223,18 @@ fn parse_basic_type(typevars: &[Name], cx: &mut ParseContext) -> TypeID {
                     }
                     if n == 0 {
                         cx.err(String::from("array size must be greater than 0"));
+                    } else if n > i32::MAX as i64 {
+                        // Sizes are i32; `n as i32` would silently wrap.
+                        cx.err(format!("array size {n} is out of range for i32"));
                     }
                     cx.next();
                     expect(Token::Rbracket, cx);
-                    Type::Array(r, ArraySize::Known(n as i32))
+                    Type::Array(r, ArraySize::Known(n.clamp(0, i32::MAX as i64) as i32))
+                } else if let Token::IntegerTooLarge(digits) = cx.lex.tok {
+                    cx.err(format!("integer literal {} is too large", digits));
+                    cx.next();
+                    expect(Token::Rbracket, cx);
+                    Type::Array(r, ArraySize::Known(0))
                 } else if let Token::Id(name) = cx.lex.tok {
                     if let Some(&value) = cx.consts.get(&name) {
                         if value <= 0 {
@@ -233,7 +242,8 @@ fn parse_basic_type(typevars: &[Name], cx: &mut ParseContext) -> TypeID {
                         }
                         cx.next();
                         expect(Token::Rbracket, cx);
-                        Type::Array(r, ArraySize::Known(value as i32))
+                        // Out-of-range consts were reported at their declaration.
+                        Type::Array(r, ArraySize::Known(value.clamp(0, i32::MAX as i64) as i32))
                     } else if typevars.contains(&name) {
                         cx.next();
                         expect(Token::Rbracket, cx);
@@ -809,6 +819,12 @@ fn parse_atom(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -
         Token::InvalidNumberSuffix(suffix) => {
             let loc = cx.lex.loc;
             cx.err(format!("invalid numeric literal suffix '{}'", suffix));
+            cx.next();
+            arena.add(Expr::Error, loc)
+        }
+        Token::IntegerTooLarge(digits) => {
+            let loc = cx.lex.loc;
+            cx.err(format!("integer literal {} is too large", digits));
             cx.next();
             arena.add(Expr::Error, loc)
         }
@@ -1407,6 +1423,7 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
             cx.next();
             let name = expect_id(cx);
             expect(Token::Assign, cx);
+            let value_loc = cx.lex.loc;
             let value = match cx.lex.tok {
                 Token::Integer(n, None) => {
                     cx.next();
@@ -1417,6 +1434,11 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
                     cx.next();
                     0
                 }
+                Token::IntegerTooLarge(digits) => {
+                    cx.err(format!("integer literal {} is too large", digits));
+                    cx.next();
+                    0
+                }
                 Token::Minus => {
                     cx.next();
                     if let Token::Integer(n, None) = cx.lex.tok {
@@ -1424,6 +1446,10 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
                         -n
                     } else if let Token::Integer(_, Some(_)) = cx.lex.tok {
                         cx.err(String::from("integer const cannot have a suffix"));
+                        cx.next();
+                        0
+                    } else if let Token::IntegerTooLarge(digits) = cx.lex.tok {
+                        cx.err(format!("integer literal {} is too large", digits));
                         cx.next();
                         0
                     } else {
@@ -1437,6 +1463,11 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
                     0
                 }
             };
+            // Consts are substituted as i32 literals, so check the range here,
+            // once, rather than let each use wrap.
+            if value < i32::MIN as i64 || value > i32::MAX as i64 {
+                cx.err_at(value_loc, format!("const {name} = {value} is out of range for i32"));
+            }
             cx.consts.insert(name, value);
             Decl::Const { name, value }
         }
