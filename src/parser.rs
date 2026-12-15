@@ -965,6 +965,10 @@ fn parse_postfix(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext
                     }
                     cx.next();
                     Name::new(n.to_string())
+                } else if let Token::IntegerTooLarge(digits) = cx.lex.tok {
+                    cx.err(format!("tuple index {} is too large", digits));
+                    cx.next();
+                    digits
                 } else {
                     expect_id(cx)
                 };

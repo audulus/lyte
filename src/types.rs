@@ -527,7 +527,10 @@ pub fn tuple_field_offset(elems: &[TypeID], field: &str, decls: &DeclTable) -> (
             elems.len()
         )
     });
-    let offset = elems[..index].iter().map(|t| t.size(decls)).sum();
+    let offset = elems[..index]
+        .iter()
+        .try_fold(0i32, |acc, t| acc.checked_add(t.size(decls)))
+        .expect("internal error: tuple field offset overflows i32");
     (index, offset)
 }
 

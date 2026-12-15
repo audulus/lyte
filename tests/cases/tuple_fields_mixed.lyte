@@ -8,6 +8,7 @@
 // assert(true)
 // 3
 // assert(true)
+// 11
 
 pair(a: f32, b: i32) -> (f32, i32) { (a, b) }
 
@@ -39,4 +40,14 @@ main {
     // The lambda's parameter type is unknown when t.1 is first seen.
     let f = |u| u.1
     assert(f((1, 2.5)) == 2.5)
+
+    // Assigning a closure to a tuple field copies its environment too.
+    let a = 1
+    let b = 10
+    var c = (|x: i32| x + a, 1)
+    let g = |x: i32| x + b
+    c.0 = g
+    var h = c.0
+    var r = h(1)
+    print(r)
 }

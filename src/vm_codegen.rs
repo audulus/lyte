@@ -2249,7 +2249,13 @@ impl<'a> FunctionTranslator<'a> {
         // Struct field assignment of Func type: only copy 8 bytes (func_idx).
         // The struct field stores only the func_idx, not the full 16-byte fat pointer.
         if matches!(&*ty, Type::Func(_, _)) {
-            if matches!(&self.decl.arena.exprs[lhs_id], Expr::Field(_, _)) {
+            // Tuple elements hold the full fat pointer, so only struct fields
+            // take this path.
+            let struct_field = match &self.decl.arena.exprs[lhs_id] {
+                Expr::Field(base, _) => matches!(&*self.expr_type(*base), Type::Name(_, _)),
+                _ => false,
+            };
+            if struct_field {
                 // rhs is a fat pointer address; load func_idx from it and store to struct field.
                 let func_idx_reg = self.alloc_reg();
                 func.emit(Opcode::Load64 {
