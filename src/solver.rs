@@ -278,8 +278,7 @@ pub fn iterate_solver(
                 // Try to narrow it down.
                 alts.retain(|alt| {
                     // Start from the instance we know so far.
-                    let mut inst = instance.clone();
-                    unify(*t, alt.ty, &mut inst)
+                    unify_succeeds(*t, alt.ty, instance)
                 });
 
                 // Nothing works!
