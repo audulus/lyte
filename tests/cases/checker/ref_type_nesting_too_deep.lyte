@@ -1,0 +1,10 @@
+// args: --check
+// expected stdout:
+// ../tests/cases/checker/ref_type_nesting_too_deep.lyte:8:518: nesting is too deep (more than 256 levels)
+
+// One level past the limit: the parameter list's paren plus 256 `&`s is 257.
+// `&` recurses without a bracket, so each one counts as a level.
+
+f(x: & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & & i32) { }
+
+main { }
