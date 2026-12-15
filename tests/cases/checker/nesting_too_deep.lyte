@@ -1,0 +1,526 @@
+// args: --check
+// expected stdout:
+// ../tests/cases/checker/nesting_too_deep.lyte:268:1: nesting is too deep (more than 256 levels)
+
+// One level past the limit: main's braces plus 256 nested ifs is 257. The
+// parser reports one located error instead of recursing until the stack
+// overflows.
+
+main {
+    var z = 1
+    var s = 0
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+if z > 0 {
+s = 7
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+    print(s)
+}

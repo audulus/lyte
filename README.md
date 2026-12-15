@@ -419,6 +419,8 @@ Entry point handles are resolved once at compile time and called with zero overh
 
 On the JIT backends, Lyte locals live on the calling thread's stack. The compiler allows stack frames up to 1 MB, and all backends allow nested calls to use about 4 MB of frames in total before trapping. So call JIT entry points from a thread with a stack of at least 8 MB, which leaves margin for the host's own frames. A smaller stack can crash the process instead of trapping. The 512 KB default for secondary pthreads on macOS is far too small. The VM backends keep locals in their own preallocated 4 MB buffer and don't depend on the thread stack size.
 
+Compiling doesn't need a large thread stack: the compiler's entry points switch to their own 64 MB stack when less than 32 MB is left, so hosts and editors can check and compile from any thread. Code may nest at most 256 levels deep (brackets, blocks and unary operators, counting the function body's braces); deeper code is a compile error. Flat operator chains like `a + b + c` don't count toward that limit.
+
 ## Releasing
 
 Run the **Release xcframework** workflow from the Actions tab (or with `gh`),

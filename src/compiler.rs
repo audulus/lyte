@@ -820,6 +820,29 @@ pub struct Compiler {
     pub no_recursion: bool,
 }
 
+/// Native stack the compiler's passes run on. The parser and every later
+/// pass recurse once per nesting level (up to `parser::MAX_NESTING_DEPTH`),
+/// and flat operator chains like `a + b + c` recurse once per term in the
+/// passes after parsing. Hosts and the LSP call the compiler from their own
+/// threads, often with small stacks (512 KB is the macOS default for
+/// secondary threads), so entry points switch to a stack of this size when
+/// less than `COMPILER_STACK_RESERVE` is left.
+pub const COMPILER_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// Remaining stack below which compiler entry points switch to a fresh
+/// `COMPILER_STACK_BYTES` stack. Nested entry points (`run` calling
+/// `compile_vm`, say) already have that much left, so they don't switch
+/// again.
+const COMPILER_STACK_RESERVE: usize = 32 * 1024 * 1024;
+
+/// Runs `f` with at least `COMPILER_STACK_RESERVE` bytes of native stack,
+/// switching to a fresh stack on the same thread if needed (as rustc does).
+/// Staying on the caller's thread matters: compiled programs and LLVM state
+/// aren't `Send`, and the print callback is thread-local.
+fn with_compiler_stack<R>(f: impl FnOnce() -> R) -> R {
+    stacker::maybe_grow(COMPILER_STACK_RESERVE, COMPILER_STACK_BYTES, f)
+}
+
 impl Compiler {
     pub fn new() -> Self {
         let mut c = Self {
@@ -904,158 +927,164 @@ impl Compiler {
     }
 
     pub fn print_ast(&self) {
-        for tree in self.ast.iter().skip(self.stdlib_trees) {
-            for decl in &tree.decls {
-                println!("{}", decl.pretty_print());
+        with_compiler_stack(|| {
+            for tree in self.ast.iter().skip(self.stdlib_trees) {
+                for decl in &tree.decls {
+                    println!("{}", decl.pretty_print());
+                }
             }
-        }
+        })
     }
 
     pub fn parse(&mut self, contents: &str, path: &str) -> bool {
-        let mut lexer = Lexer::new(&contents, &path);
-
-        let mut tree = Tree::default();
-
-        lexer.next();
-        tree.decls = parse_program(&mut lexer, &mut tree.errors);
-
-        self.last_errors.clear();
-        self.last_parse_errors.clear();
-        for err in &tree.errors {
-            let msg = format_error(err.location, &err.message);
-            if !self.quiet {
-                println!("{}", msg);
+        with_compiler_stack(|| {
+            let mut lexer = Lexer::new(&contents, &path);
+    
+            let mut tree = Tree::default();
+    
+            lexer.next();
+            tree.decls = parse_program(&mut lexer, &mut tree.errors);
+    
+            self.last_errors.clear();
+            self.last_parse_errors.clear();
+            for err in &tree.errors {
+                let msg = format_error(err.location, &err.message);
+                if !self.quiet {
+                    println!("{}", msg);
+                }
+                self.last_errors.push(msg);
+                self.last_parse_errors.push(err.clone());
             }
-            self.last_errors.push(msg);
-            self.last_parse_errors.push(err.clone());
-        }
-
-        let success = tree.errors.is_empty();
-        self.ast.push(tree);
-        success
+    
+            let success = tree.errors.is_empty();
+            self.ast.push(tree);
+            success
+        })
     }
 
     pub fn check(&mut self) -> bool {
-        self.last_errors.clear();
-        self.last_type_errors.clear();
-        self.last_safety_errors.clear();
-        let mut decls = builtin_decls();
-        for tree in &self.ast {
-            decls.append(&mut tree.decls.clone());
-        }
-
-        // Collect macros for expansion, rejecting duplicates.
-        let mut macros: HashMap<Name, FuncDecl> = HashMap::new();
-        let mut has_errors = false;
-        for d in &decls {
-            if let Decl::Macro(m) = d {
-                if macros.contains_key(&m.name) {
-                    let msg = format!("duplicate macro: {}", m.name);
-                    if !self.quiet {
-                        print_error_with_context(m.loc, &msg);
+        with_compiler_stack(|| {
+            self.last_errors.clear();
+            self.last_type_errors.clear();
+            self.last_safety_errors.clear();
+            let mut decls = builtin_decls();
+            for tree in &self.ast {
+                decls.append(&mut tree.decls.clone());
+            }
+    
+            // Collect macros for expansion, rejecting duplicates.
+            let mut macros: HashMap<Name, FuncDecl> = HashMap::new();
+            let mut has_errors = false;
+            for d in &decls {
+                if let Decl::Macro(m) = d {
+                    if macros.contains_key(&m.name) {
+                        let msg = format!("duplicate macro: {}", m.name);
+                        if !self.quiet {
+                            print_error_with_context(m.loc, &msg);
+                        }
+                        self.last_errors.push(format_error(m.loc, &msg));
+                        has_errors = true;
+                    } else {
+                        macros.insert(m.name, m.clone());
                     }
-                    self.last_errors.push(format_error(m.loc, &msg));
-                    has_errors = true;
-                } else {
-                    macros.insert(m.name, m.clone());
                 }
             }
-        }
-        if has_errors {
-            return false;
-        }
-
-        // Expand macros in all function bodies.
-        for decl in &mut decls {
-            if let Decl::Func(ref mut fdecl) = decl {
-                if let Err((loc, msg)) = fdecl.expand_macros(&macros) {
-                    if !self.quiet {
-                        print_error_with_context(loc, &msg);
+            if has_errors {
+                return false;
+            }
+    
+            // Expand macros in all function bodies.
+            for decl in &mut decls {
+                if let Decl::Func(ref mut fdecl) = decl {
+                    if let Err((loc, msg)) = fdecl.expand_macros(&macros) {
+                        if !self.quiet {
+                            print_error_with_context(loc, &msg);
+                        }
+                        self.last_errors.push(format_error(loc, &msg));
+                        return false;
                     }
-                    self.last_errors.push(format_error(loc, &msg));
+                }
+            }
+    
+            self.decls = DeclTable::new(decls);
+            let orig_decls = self.decls.clone();
+    
+            // Rewrite qualified enum accesses (e.g. Direction.Up -> .Up)
+            // before type-checking, so the checker and downstream passes
+            // see them as Expr::Enum nodes.
+            for decl in &mut self.decls.decls {
+                if let Decl::Func(ref mut fdecl) | Decl::Macro(ref mut fdecl) = decl {
+                    rewrite_qualified_enums(&mut fdecl.arena, &orig_decls);
+                }
+            }
+    
+            for decl in &mut self.decls.decls {
+                // Skip type-checking macro declarations (they are untyped templates).
+                if matches!(decl, Decl::Macro(_)) {
+                    continue;
+                }
+    
+                let mut checker = Checker::new();
+                checker.check_decl(decl, &orig_decls);
+    
+                if !self.quiet {
+                    checker.print_errors();
+                }
+                for err in &checker.errors {
+                    self.last_errors
+                        .push(format_error(err.location, &err.message));
+                }
+                self.last_type_errors.extend(checker.errors.iter().cloned());
+                if !checker.errors.is_empty() && !self.check_all {
                     return false;
                 }
+                has_errors = has_errors || !checker.errors.is_empty();
+    
+                if let Decl::Func(ref mut fdecl) = decl {
+                    fdecl.types = checker.solved_types();
+                }
             }
-        }
-
-        self.decls = DeclTable::new(decls);
-        let orig_decls = self.decls.clone();
-
-        // Rewrite qualified enum accesses (e.g. Direction.Up -> .Up)
-        // before type-checking, so the checker and downstream passes
-        // see them as Expr::Enum nodes.
-        for decl in &mut self.decls.decls {
-            if let Decl::Func(ref mut fdecl) | Decl::Macro(ref mut fdecl) = decl {
-                rewrite_qualified_enums(&mut fdecl.arena, &orig_decls);
+    
+            // Rewrite overloaded binary ops (e.g. Point + Point) to function calls.
+            for decl in &mut self.decls.decls {
+                if let Decl::Func(ref mut fdecl) = decl {
+                    rewrite_overloaded_binops(fdecl);
+                }
             }
-        }
-
-        for decl in &mut self.decls.decls {
-            // Skip type-checking macro declarations (they are untyped templates).
-            if matches!(decl, Decl::Macro(_)) {
-                continue;
+    
+            // Reject types too large for the i32 sizes and offsets codegen uses.
+            if !self.report_type_size_errors() {
+                has_errors = true;
             }
-
-            let mut checker = Checker::new();
-            checker.check_decl(decl, &orig_decls);
-
+    
+            // Reject calls with more arguments than the VM backends encode.
+            // Monomorphization can't add parameters, so this runs only here.
+            let param_errors = check_param_counts(&self.decls);
+            if !self.report_decl_errors(&param_errors) {
+                has_errors = true;
+            }
+    
+            // Static safety checks (array bounds, division by zero).
+            let mut safety_checker = SafetyChecker::new();
+            if self.no_recursion {
+                safety_checker.check_recursion(&self.decls);
+            }
+            safety_checker.check(&self.decls);
             if !self.quiet {
-                checker.print_errors();
+                safety_checker.print_errors();
             }
-            for err in &checker.errors {
+            for err in &safety_checker.errors {
                 self.last_errors
                     .push(format_error(err.location, &err.message));
             }
-            self.last_type_errors.extend(checker.errors.iter().cloned());
-            if !checker.errors.is_empty() && !self.check_all {
-                return false;
+            self.last_safety_errors
+                .extend(safety_checker.errors.iter().cloned());
+            if !safety_checker.errors.is_empty() {
+                has_errors = true;
             }
-            has_errors = has_errors || !checker.errors.is_empty();
-
-            if let Decl::Func(ref mut fdecl) = decl {
-                fdecl.types = checker.solved_types();
-            }
-        }
-
-        // Rewrite overloaded binary ops (e.g. Point + Point) to function calls.
-        for decl in &mut self.decls.decls {
-            if let Decl::Func(ref mut fdecl) = decl {
-                rewrite_overloaded_binops(fdecl);
-            }
-        }
-
-        // Reject types too large for the i32 sizes and offsets codegen uses.
-        if !self.report_type_size_errors() {
-            has_errors = true;
-        }
-
-        // Reject calls with more arguments than the VM backends encode.
-        // Monomorphization can't add parameters, so this runs only here.
-        let param_errors = check_param_counts(&self.decls);
-        if !self.report_decl_errors(&param_errors) {
-            has_errors = true;
-        }
-
-        // Static safety checks (array bounds, division by zero).
-        let mut safety_checker = SafetyChecker::new();
-        if self.no_recursion {
-            safety_checker.check_recursion(&self.decls);
-        }
-        safety_checker.check(&self.decls);
-        if !self.quiet {
-            safety_checker.print_errors();
-        }
-        for err in &safety_checker.errors {
-            self.last_errors
-                .push(format_error(err.location, &err.message));
-        }
-        self.last_safety_errors
-            .extend(safety_checker.errors.iter().cloned());
-        if !safety_checker.errors.is_empty() {
-            has_errors = true;
-        }
-
-        !has_errors
+    
+            !has_errors
+        })
     }
 
     /// Checks that every concrete type, and the globals buffer as a whole,
@@ -1089,66 +1118,68 @@ impl Compiler {
     }
 
     pub fn specialize(&mut self) -> Result<(), String> {
-        let mut pass = MonomorphPass::new();
-        let entry_points = self.effective_entry_points();
-        let all_decls = pass.monomorphize_multi(&self.decls, &entry_points)?;
-        // Capture the names of newly-generated specialized decls so we can
-        // run a focused safety-check pass on them (their bodies were skipped
-        // pre-monomorph because they contained size variables).
-        let specialized_names: std::collections::HashSet<Name> =
-            pass.instantiated_names().collect();
-        self.decls = DeclTable::new(all_decls);
-
-        // Rename non-generic overloaded functions to unique symbols.
-        // Must happen after monomorphization so specialized generic bodies
-        // can resolve overloaded calls (e.g. cmp in a generic quicksort).
-        rename_overloaded_functions(&mut self.decls);
-        self.decls = DeclTable::new(self.decls.decls.clone());
-
-        // Monomorphization can produce new concrete types (e.g. `[T; N]`
-        // instantiated with a large N), so check sizes again.
-        if !self.report_type_size_errors() {
-            return Err("type too large".to_string());
-        }
-
-        // Re-run the safety checker on specialized declarations only.
-        // Their bodies were skipped pre-monomorph because they had non-empty
-        // size_vars; now sizes are concrete (`[T; Known(K)]`) so bounds and
-        // require clauses can be verified properly.
-        if !specialized_names.is_empty() {
-            let mut sc = SafetyChecker::new();
-            for decl in &self.decls.decls {
-                if let Decl::Func(f) = decl {
-                    if specialized_names.contains(&f.name) {
-                        sc.check_decl(decl, &self.decls);
+        with_compiler_stack(|| {
+            let mut pass = MonomorphPass::new();
+            let entry_points = self.effective_entry_points();
+            let all_decls = pass.monomorphize_multi(&self.decls, &entry_points)?;
+            // Capture the names of newly-generated specialized decls so we can
+            // run a focused safety-check pass on them (their bodies were skipped
+            // pre-monomorph because they contained size variables).
+            let specialized_names: std::collections::HashSet<Name> =
+                pass.instantiated_names().collect();
+            self.decls = DeclTable::new(all_decls);
+    
+            // Rename non-generic overloaded functions to unique symbols.
+            // Must happen after monomorphization so specialized generic bodies
+            // can resolve overloaded calls (e.g. cmp in a generic quicksort).
+            rename_overloaded_functions(&mut self.decls);
+            self.decls = DeclTable::new(self.decls.decls.clone());
+    
+            // Monomorphization can produce new concrete types (e.g. `[T; N]`
+            // instantiated with a large N), so check sizes again.
+            if !self.report_type_size_errors() {
+                return Err("type too large".to_string());
+            }
+    
+            // Re-run the safety checker on specialized declarations only.
+            // Their bodies were skipped pre-monomorph because they had non-empty
+            // size_vars; now sizes are concrete (`[T; Known(K)]`) so bounds and
+            // require clauses can be verified properly.
+            if !specialized_names.is_empty() {
+                let mut sc = SafetyChecker::new();
+                for decl in &self.decls.decls {
+                    if let Decl::Func(f) = decl {
+                        if specialized_names.contains(&f.name) {
+                            sc.check_decl(decl, &self.decls);
+                        }
+                    }
+                }
+                if !self.quiet {
+                    sc.print_errors();
+                }
+                for err in &sc.errors {
+                    self.last_errors
+                        .push(format_error(err.location, &err.message));
+                }
+                self.last_safety_errors.extend(sc.errors.iter().cloned());
+                if !sc.errors.is_empty() {
+                    return Err(format!("safety check failed for {} call(s)", sc.errors.len()));
+                }
+            }
+    
+            // Hoist loop-invariant struct field reads (after monomorphization
+            // so we operate on concrete types, and after safety checking).
+            {
+                let effects = crate::hoist::SideEffects::analyze(&self.decls);
+                for decl in &mut self.decls.decls {
+                    if let Decl::Func(ref mut fdecl) = decl {
+                        hoist_loop_invariant_fields(fdecl, &effects);
                     }
                 }
             }
-            if !self.quiet {
-                sc.print_errors();
-            }
-            for err in &sc.errors {
-                self.last_errors
-                    .push(format_error(err.location, &err.message));
-            }
-            self.last_safety_errors.extend(sc.errors.iter().cloned());
-            if !sc.errors.is_empty() {
-                return Err(format!("safety check failed for {} call(s)", sc.errors.len()));
-            }
-        }
-
-        // Hoist loop-invariant struct field reads (after monomorphization
-        // so we operate on concrete types, and after safety checking).
-        {
-            let effects = crate::hoist::SideEffects::analyze(&self.decls);
-            for decl in &mut self.decls.decls {
-                if let Decl::Func(ref mut fdecl) = decl {
-                    hoist_loop_invariant_fields(fdecl, &effects);
-                }
-            }
-        }
-
-        Ok(())
+    
+            Ok(())
+        })
     }
 
     pub fn has_decls(&self) -> bool {
@@ -1207,22 +1238,24 @@ impl Compiler {
 
     #[cfg(feature = "llvm")]
     pub fn run_llvm(&mut self) -> (std::time::Duration, std::time::Duration) {
-        let mut jit = LLVMJIT::new();
-        jit.print_ir = self.print_ir;
-        jit.no_recursion = self.no_recursion;
-        let entry_points = self.effective_entry_points();
-        match jit.compile_and_run_multi(&self.decls, &entry_points) {
-            Ok((trap_reason, compile_time, exec_time)) => {
-                if let Some(msg) = crate::cancel::trap_reason_message(trap_reason) {
-                    eprintln!("trap: {}", msg);
+        with_compiler_stack(|| {
+            let mut jit = LLVMJIT::new();
+            jit.print_ir = self.print_ir;
+            jit.no_recursion = self.no_recursion;
+            let entry_points = self.effective_entry_points();
+            match jit.compile_and_run_multi(&self.decls, &entry_points) {
+                Ok((trap_reason, compile_time, exec_time)) => {
+                    if let Some(msg) = crate::cancel::trap_reason_message(trap_reason) {
+                        eprintln!("trap: {}", msg);
+                    }
+                    (compile_time, exec_time)
                 }
-                (compile_time, exec_time)
+                Err(e) => {
+                    println!("{}", e);
+                    panic!();
+                }
             }
-            Err(e) => {
-                println!("{}", e);
-                panic!();
-            }
-        }
+        })
     }
 
     /// Ahead-of-time compile to a Mach-O object file for `target` and write
@@ -1240,185 +1273,205 @@ impl Compiler {
         prefix: &str,
         target: crate::llvm_aot::AotTarget,
     ) -> Result<(), String> {
-        if self.decls.decls.is_empty() {
-            return Err("No declarations to compile".into());
-        }
-        if !self.no_recursion {
-            return Err(
-                "--aot requires --no-recursion (call-depth machinery is unavailable at link time)"
-                    .into(),
-            );
-        }
-        let entry_points = self.effective_entry_points();
-        crate::llvm_aot::compile_aot(
-            &self.decls,
-            &entry_points,
-            output_path,
-            prefix,
-            target,
-            self.print_ir,
-        )
+        with_compiler_stack(|| {
+            if self.decls.decls.is_empty() {
+                return Err("No declarations to compile".into());
+            }
+            if !self.no_recursion {
+                return Err(
+                    "--aot requires --no-recursion (call-depth machinery is unavailable at link time)"
+                        .into(),
+                );
+            }
+            let entry_points = self.effective_entry_points();
+            crate::llvm_aot::compile_aot(
+                &self.decls,
+                &entry_points,
+                output_path,
+                prefix,
+                target,
+                self.print_ir,
+            )
+        })
     }
 
     /// Compile with LLVM and print IR, but do not execute.
     #[cfg(feature = "llvm")]
     pub fn print_llvm_ir(&mut self) {
-        let mut jit = LLVMJIT::new();
-        jit.print_ir = true;
-        jit.ir_only = true;
-        jit.no_recursion = self.no_recursion;
-        let entry_points = self.effective_entry_points();
-        match jit.compile_and_run_multi(&self.decls, &entry_points) {
-            Ok(_) => {}
-            Err(e) => {
-                println!("{}", e);
-                panic!();
+        with_compiler_stack(|| {
+            let mut jit = LLVMJIT::new();
+            jit.print_ir = true;
+            jit.ir_only = true;
+            jit.no_recursion = self.no_recursion;
+            let entry_points = self.effective_entry_points();
+            match jit.compile_and_run_multi(&self.decls, &entry_points) {
+                Ok(_) => {}
+                Err(e) => {
+                    println!("{}", e);
+                    panic!();
+                }
             }
-        }
+        })
     }
 
     /// Compile to native code via Cranelift JIT. Returns the code pointer of
     /// the first entry point that's defined.
     #[cfg(feature = "cranelift")]
     pub fn jit(&self) -> Result<(*const u8, usize, JIT), String> {
-        let mut jit = JIT::default();
-        jit.print_ir = self.print_ir;
-        jit.no_recursion = self.no_recursion;
-        if self.decls.decls.is_empty() {
-            return Err(String::from("No declarations to compile"));
-        }
-        let entry_points = self.effective_entry_points();
-        let (map, globals_size) = jit.compile_multi(&self.decls, &entry_points)?;
-        let code_ptr = entry_points
-            .iter()
-            .find_map(|name| map.get(name).copied())
-            .ok_or_else(|| match entry_points.first() {
-                Some(name) => format!("entry point function '{}' not found", name),
-                None => "no entry point to run".to_string(),
-            })?;
-        Ok((code_ptr, globals_size, jit))
+        with_compiler_stack(|| {
+            let mut jit = JIT::default();
+            jit.print_ir = self.print_ir;
+            jit.no_recursion = self.no_recursion;
+            if self.decls.decls.is_empty() {
+                return Err(String::from("No declarations to compile"));
+            }
+            let entry_points = self.effective_entry_points();
+            let (map, globals_size) = jit.compile_multi(&self.decls, &entry_points)?;
+            let code_ptr = entry_points
+                .iter()
+                .find_map(|name| map.get(name).copied())
+                .ok_or_else(|| match entry_points.first() {
+                    Some(name) => format!("entry point function '{}' not found", name),
+                    None => "no entry point to run".to_string(),
+                })?;
+            Ok((code_ptr, globals_size, jit))
+        })
     }
 
     /// Compile to native code via Cranelift JIT with multiple entry points.
     #[cfg(feature = "cranelift")]
     pub fn jit_multi(&self) -> Result<(HashMap<Name, *const u8>, usize, JIT), String> {
-        let mut jit = JIT::default();
-        jit.print_ir = self.print_ir;
-        jit.no_recursion = self.no_recursion;
-        if self.decls.decls.is_empty() {
-            return Err(String::from("No declarations to compile"));
-        }
-        let entry_points = self.effective_entry_points();
-        let (map, globals_size) = jit.compile_multi(&self.decls, &entry_points)?;
-        Ok((map, globals_size, jit))
+        with_compiler_stack(|| {
+            let mut jit = JIT::default();
+            jit.print_ir = self.print_ir;
+            jit.no_recursion = self.no_recursion;
+            if self.decls.decls.is_empty() {
+                return Err(String::from("No declarations to compile"));
+            }
+            let entry_points = self.effective_entry_points();
+            let (map, globals_size) = jit.compile_multi(&self.decls, &entry_points)?;
+            Ok((map, globals_size, jit))
+        })
     }
 
     #[cfg(feature = "cranelift")]
     pub fn run(&mut self) {
-        let r = self.jit();
-        if let Ok((code_ptr, globals_size, jit)) = r {
-            println!("compilation successful");
-
-            type Entry = fn(*mut u8) -> ();
-            let mut globals: Vec<u8> = vec![0u8; globals_size];
-            let trap_reason = unsafe {
-                extern "C" {
-                    fn setjmp(env: *mut u8) -> i32;
+        with_compiler_stack(|| {
+            let r = self.jit();
+            if let Ok((code_ptr, globals_size, jit)) = r {
+                println!("compilation successful");
+    
+                type Entry = fn(*mut u8) -> ();
+                let mut globals: Vec<u8> = vec![0u8; globals_size];
+                let trap_reason = unsafe {
+                    extern "C" {
+                        fn setjmp(env: *mut u8) -> i32;
+                    }
+                    crate::cancel::set_cancel_callback(
+                        globals.as_mut_ptr(),
+                        None,
+                        std::ptr::null_mut(),
+                    );
+                    let jmp_buf_ptr = globals.as_mut_ptr().add(crate::cancel::JMPBUF_OFFSET);
+                    if setjmp(jmp_buf_ptr) == 0 {
+                        let code_fn = mem::transmute::<_, Entry>(code_ptr);
+                        code_fn(globals.as_mut_ptr());
+                        crate::cancel::TRAP_NONE
+                    } else {
+                        crate::cancel::read_trap_reason(globals.as_ptr())
+                    }
+                };
+                if let Some(msg) = crate::cancel::trap_reason_message(trap_reason) {
+                    eprintln!("trap: {}", msg);
                 }
-                crate::cancel::set_cancel_callback(
-                    globals.as_mut_ptr(),
-                    None,
-                    std::ptr::null_mut(),
-                );
-                let jmp_buf_ptr = globals.as_mut_ptr().add(crate::cancel::JMPBUF_OFFSET);
-                if setjmp(jmp_buf_ptr) == 0 {
-                    let code_fn = mem::transmute::<_, Entry>(code_ptr);
-                    code_fn(globals.as_mut_ptr());
-                    crate::cancel::TRAP_NONE
-                } else {
-                    crate::cancel::read_trap_reason(globals.as_ptr())
-                }
-            };
-            if let Some(msg) = crate::cancel::trap_reason_message(trap_reason) {
-                eprintln!("trap: {}", msg);
+                jit.free_memory();
+            } else if let Err(e) = r {
+                eprintln!("compilation error: {}", e);
             }
-            jit.free_memory();
-        } else if let Err(e) = r {
-            eprintln!("compilation error: {}", e);
-        }
+        })
     }
 
     /// Compile the declarations to a VM program.
     pub fn compile_vm(&self) -> Result<VMProgram, String> {
-        if self.decls.decls.is_empty() {
-            return Err(String::from("No declarations to compile"));
-        }
-        let mut codegen = VMCodegen::new();
-        let entry_points = self.effective_entry_points();
-        codegen.compile_multi(&self.decls, &entry_points)
+        with_compiler_stack(|| {
+            if self.decls.decls.is_empty() {
+                return Err(String::from("No declarations to compile"));
+            }
+            let mut codegen = VMCodegen::new();
+            let entry_points = self.effective_entry_points();
+            codegen.compile_multi(&self.decls, &entry_points)
+        })
     }
 
     /// Compile to stack-based IR (for Silverfir-nano-style interpreters).
     pub fn compile_stack(&self) -> Result<crate::stack_ir::StackProgram, String> {
-        if self.decls.decls.is_empty() {
-            return Err(String::from("No declarations to compile"));
-        }
-        let mut codegen = crate::stack_codegen::StackCodegen::new();
-        let entry_points = self.effective_entry_points();
-        let mut program = codegen.compile_multi(&self.decls, &entry_points)?;
-        // Inline trivial leaf functions (like cmp(a, b) -> a - b) so their
-        // call sites become the raw ops and can participate in fusion.
-        crate::stack_inline::inline_trivial(&mut program);
-        // Rebase memory-slot references so they are relative to fp instead
-        // of a separate lm pointer. After this, lm is no longer needed —
-        // the C interpreter allocates locals+local_memory contiguously.
-        for func in &mut program.functions {
-            crate::stack_rebase_lm::rebase(func);
-        }
-        // Fuse common instruction sequences into superinstructions.
-        for func in &mut program.functions {
-            crate::stack_optimize::optimize(func);
-        }
-        // Fill in Call.preserve from static stack depth. Must run AFTER
-        // fusion since fusion can change op positions and stack_delta values.
-        for func in &mut program.functions {
-            crate::stack_rebase_lm::patch_call_preserve(func);
-        }
-        Ok(program)
+        with_compiler_stack(|| {
+            if self.decls.decls.is_empty() {
+                return Err(String::from("No declarations to compile"));
+            }
+            let mut codegen = crate::stack_codegen::StackCodegen::new();
+            let entry_points = self.effective_entry_points();
+            let mut program = codegen.compile_multi(&self.decls, &entry_points)?;
+            // Inline trivial leaf functions (like cmp(a, b) -> a - b) so their
+            // call sites become the raw ops and can participate in fusion.
+            crate::stack_inline::inline_trivial(&mut program);
+            // Rebase memory-slot references so they are relative to fp instead
+            // of a separate lm pointer. After this, lm is no longer needed —
+            // the C interpreter allocates locals+local_memory contiguously.
+            for func in &mut program.functions {
+                crate::stack_rebase_lm::rebase(func);
+            }
+            // Fuse common instruction sequences into superinstructions.
+            for func in &mut program.functions {
+                crate::stack_optimize::optimize(func);
+            }
+            // Fill in Call.preserve from static stack depth. Must run AFTER
+            // fusion since fusion can change op positions and stack_delta values.
+            for func in &mut program.functions {
+                crate::stack_rebase_lm::patch_call_preserve(func);
+            }
+            Ok(program)
+        })
     }
 
     /// Compile to stack IR WITHOUT the fusion optimizer (for profiling).
     pub fn compile_stack_unfused(&self) -> Result<crate::stack_ir::StackProgram, String> {
-        if self.decls.decls.is_empty() {
-            return Err(String::from("No declarations to compile"));
-        }
-        let mut codegen = crate::stack_codegen::StackCodegen::new();
-        let entry_points = self.effective_entry_points();
-        codegen.compile_multi(&self.decls, &entry_points)
+        with_compiler_stack(|| {
+            if self.decls.decls.is_empty() {
+                return Err(String::from("No declarations to compile"));
+            }
+            let mut codegen = crate::stack_codegen::StackCodegen::new();
+            let entry_points = self.effective_entry_points();
+            codegen.compile_multi(&self.decls, &entry_points)
+        })
     }
 
     /// Run the code using the stack VM interpreter.
     pub fn run_stack(&mut self) -> Result<i64, String> {
-        let program = self.compile_stack()?;
-        if program.entry_points.is_empty() {
-            return Err(self.no_entry_point_error());
-        }
-        let mut vm = crate::stack_vm::StackVM::new();
-        let result = vm.run(&program);
-        match vm.error {
-            Some(err) => Err(err.to_string()),
-            None => Ok(result),
-        }
+        with_compiler_stack(|| {
+            let program = self.compile_stack()?;
+            if program.entry_points.is_empty() {
+                return Err(self.no_entry_point_error());
+            }
+            let mut vm = crate::stack_vm::StackVM::new();
+            let result = vm.run(&program);
+            match vm.error {
+                Some(err) => Err(err.to_string()),
+                None => Ok(result),
+            }
+        })
     }
 
     /// Run the code using the VM interpreter.
     pub fn run_vm(&mut self) -> Result<i64, String> {
-        let program = self.compile_vm()?;
-        if program.entry_points.is_empty() {
-            return Err(self.no_entry_point_error());
-        }
-        let mut vm = VM::new();
-        Ok(vm.run(&program))
+        with_compiler_stack(|| {
+            let program = self.compile_vm()?;
+            if program.entry_points.is_empty() {
+                return Err(self.no_entry_point_error());
+            }
+            let mut vm = VM::new();
+            Ok(vm.run(&program))
+        })
     }
 
     /// Running requires an entry point, even though compiling doesn't.
@@ -1432,38 +1485,107 @@ impl Compiler {
     /// Compile to a backend-agnostic CompiledProgram.
     /// Auto-selects LLVM JIT (when available) or VM.
     pub fn compile_program(&self) -> Result<CompiledProgram, String> {
-        if self.decls.decls.is_empty() {
-            return Err(String::from("No declarations to compile"));
-        }
-        let entry_points = self.effective_entry_points();
-
-        #[cfg(feature = "llvm")]
-        {
-            let mut jit = crate::llvm_jit::LLVMJIT::new();
-            jit.print_ir = self.print_ir;
-            jit.no_recursion = self.no_recursion;
-            let llvm_prog = jit.compile_only(&self.decls, &entry_points)?;
-            return Ok(CompiledProgram::Llvm(llvm_prog));
-        }
-
-        #[cfg(not(feature = "llvm"))]
-        {
-            let mut codegen = VMCodegen::new();
-            let program = codegen.compile_multi(&self.decls, &entry_points)?;
-            let linked = LinkedProgram::from_program(&program);
-            let vm = VM::new();
-            Ok(CompiledProgram::Vm {
-                program,
-                linked,
-                vm,
-            })
-        }
+        with_compiler_stack(|| {
+            if self.decls.decls.is_empty() {
+                return Err(String::from("No declarations to compile"));
+            }
+            let entry_points = self.effective_entry_points();
+    
+            #[cfg(feature = "llvm")]
+            {
+                let mut jit = crate::llvm_jit::LLVMJIT::new();
+                jit.print_ir = self.print_ir;
+                jit.no_recursion = self.no_recursion;
+                let llvm_prog = jit.compile_only(&self.decls, &entry_points)?;
+                return Ok(CompiledProgram::Llvm(llvm_prog));
+            }
+    
+            #[cfg(not(feature = "llvm"))]
+            {
+                let mut codegen = VMCodegen::new();
+                let program = codegen.compile_multi(&self.decls, &entry_points)?;
+                let linked = LinkedProgram::from_program(&program);
+                let vm = VM::new();
+                Ok(CompiledProgram::Vm {
+                    program,
+                    linked,
+                    vm,
+                })
+            }
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `f` on a thread with a 256 KB native stack: half the macOS
+    /// default for secondary threads, and far too little for the parser and
+    /// later passes to recurse through deep code without the stack guard.
+    fn on_small_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// Checks, compiles for the VM and the stack backend, and runs `code` on
+    /// the VM, returning `main`'s printed output.
+    fn compile_and_run_vm(code: String) -> Result<i64, String> {
+        let mut compiler = Compiler::new();
+        compiler.quiet = true;
+        compiler.parse(&code, "deep.lyte");
+        if !compiler.check() {
+            return Err(format!("{:?}", compiler.last_errors));
+        }
+        compiler.specialize()?;
+        compiler.compile_stack()?;
+        #[cfg(feature = "cranelift")]
+        compiler.jit_multi()?;
+        compiler.run_vm()
+    }
+
+    /// Code at the nesting limit compiles on a small host thread: 255 nested
+    /// `if`s inside `main`'s braces, each with a parenthesized condition.
+    #[test]
+    fn nesting_limit_compiles_on_small_thread() {
+        let n = crate::parser::MAX_NESTING_DEPTH as usize - 1;
+        let code = format!(
+            "main {{\n var z = 1\n var s = 0\n{}s = 7\n{}}}\n",
+            "if (z > 0) {\n".repeat(n),
+            "}\n".repeat(n)
+        );
+        on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
+    }
+
+    /// Flat operator chains don't count toward the nesting limit, but later
+    /// passes recurse once per term, so they rely on the stack guard too.
+    /// (Debug builds use about 13 KB of stack per term, so 2,000 terms need
+    /// about 26 MB.)
+    #[test]
+    fn long_flat_sum_compiles_on_small_thread() {
+        let terms = vec!["z"; 2000].join(" + ");
+        let code = format!("main {{\n var z = 1\n let x = {}\n assert(x == 2000)\n}}\n", terms);
+        on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
+    }
+
+    /// Past the limit is a located parse error, not a crash, however deep.
+    #[test]
+    fn nesting_past_limit_is_an_error() {
+        let n = 100_000;
+        let code = format!("main {{\n let x = {}1{}\n}}\n", "(".repeat(n), ")".repeat(n));
+        let errors = on_small_thread(move || {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.parse(&code, "deep.lyte");
+            compiler.last_errors.clone()
+        });
+        assert_eq!(errors.len(), 1, "{:?}", errors);
+        assert!(errors[0].contains("nesting is too deep"), "{:?}", errors);
+    }
 
     #[cfg(feature = "cranelift")]
     fn jit(code: &str) {
