@@ -1,0 +1,11 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/tuple_field_type_mismatch.lyte:9:7: assignment requires matching types: i32 vs f32
+//         y = t.0
+//           ^
+main {
+    var t = (1.5, 2)
+    var y = 0
+    y = t.0
+    print(y)
+}

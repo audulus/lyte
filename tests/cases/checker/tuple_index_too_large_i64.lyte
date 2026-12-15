@@ -1,0 +1,7 @@
+// args: --check
+// expected stdout:
+// ../tests/cases/checker/tuple_index_too_large_i64.lyte:6:13: tuple index 99999999999999999999 is too large
+main {
+    var t = (1, 2)
+    print(t.99999999999999999999)
+}

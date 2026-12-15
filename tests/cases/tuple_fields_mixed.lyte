@@ -1,0 +1,53 @@
+// expected stdout:
+// compilation successful
+// 2
+// assert(true)
+// 7
+// assert(true)
+// 9
+// assert(true)
+// 3
+// assert(true)
+// 11
+
+pair(a: f32, b: i32) -> (f32, i32) { (a, b) }
+
+first<A, B>(t: (A, B)) -> A { t.0 }
+second<A, B>(t: (A, B)) -> B { t.1 }
+
+main {
+    // Fields of a tuple returned from a function keep their own types.
+    var p = pair(1.5, 2)
+    var y = 0
+    y = p.1
+    print(y)
+    var z = 0.0
+    z = p.0
+    assert(z == 1.5)
+
+    // Generic accessors.
+    print(second((2.5, 7)))
+    assert(first((2.5, 7)) == 2.5)
+
+    // Assigning a tuple field writes the right element.
+    var t = (1, 2.5, 3)
+    t.0 = 9
+    t.1 = 4.5
+    print(t.0)
+    assert(t.1 == 4.5)
+    print(t.2)
+
+    // The lambda's parameter type is unknown when t.1 is first seen.
+    let f = |u| u.1
+    assert(f((1, 2.5)) == 2.5)
+
+    // Assigning a closure to a tuple field copies its environment too.
+    let a = 1
+    let b = 10
+    var c = (|x: i32| x + a, 1)
+    let g = |x: i32| x + b
+    c.0 = g
+    var h = c.0
+    var r = h(1)
+    print(r)
+}

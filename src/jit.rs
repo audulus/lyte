@@ -823,6 +823,10 @@ impl<'a> FunctionTranslator<'a> {
                             struct_name, struct_decl[0]
                         );
                     }
+                } else if let crate::Type::Tuple(elem_types) = &*lhs_ty {
+                    let (_, off) = crate::types::tuple_field_offset(elem_types, name, decls);
+                    let off_value = self.builder.ins().iconst(I64, off as i64);
+                    self.builder.ins().iadd(lhs_value, off_value)
                 } else {
                     panic!("JIT lvalue field: expected struct type, got {:?}", lhs_ty);
                 }
@@ -1412,11 +1416,7 @@ impl<'a> FunctionTranslator<'a> {
                     }
                 } else if let crate::Type::Tuple(elem_types) = &*lhs_ty {
                     // Tuple field access: x.0, x.1, etc.
-                    let index: usize = name.parse().expect("tuple field should be numeric");
-                    let mut off = 0i32;
-                    for i in 0..index {
-                        off += elem_types[i].size(decls) as i32;
-                    }
+                    let (_, off) = crate::types::tuple_field_offset(elem_types, name, decls);
                     let field_ty = &decl.types[expr];
                     if is_indirect(*field_ty) {
                         let off_val = self.builder.ins().iconst(I64, off as i64);
