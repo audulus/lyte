@@ -3496,6 +3496,10 @@ impl<'a> FunctionTranslator<'a> {
                     slice: arr,
                     index: idx,
                 });
+                if matches!(&*elem_ty, Type::UInt32) {
+                    // SliceLoad32 sign-extends; keep the u32 zero-extended.
+                    func.emit(Opcode::I64ToU32 { dst, src: dst });
+                }
                 return dst;
             }
         }
@@ -3855,7 +3859,12 @@ impl<'a> FunctionTranslator<'a> {
             Type::Bool | Type::UInt8 => {
                 func.emit(Opcode::Load8 { dst, addr });
             }
-            Type::Int32 | Type::UInt32 | Type::Float32 => {
+            Type::UInt32 => {
+                // Load32 sign-extends; u32 lives in a register zero-extended.
+                func.emit(Opcode::Load32 { dst, addr });
+                func.emit(Opcode::I64ToU32 { dst, src: dst });
+            }
+            Type::Int32 | Type::Float32 => {
                 func.emit(Opcode::Load32 { dst, addr });
             }
             Type::Float64 => {
@@ -3886,7 +3895,12 @@ impl<'a> FunctionTranslator<'a> {
                 let addr = self.emit_offset_addr(base, offset, func);
                 func.emit(Opcode::Load8 { dst, addr });
             }
-            Type::Int32 | Type::UInt32 | Type::Float32 => {
+            Type::UInt32 => {
+                // Load32Off sign-extends; u32 lives in a register zero-extended.
+                func.emit(Opcode::Load32Off { dst, base, offset });
+                func.emit(Opcode::I64ToU32 { dst, src: dst });
+            }
+            Type::Int32 | Type::Float32 => {
                 func.emit(Opcode::Load32Off { dst, base, offset });
             }
             Type::Float64 => {

@@ -2897,6 +2897,8 @@ impl<'a> FunctionTranslator<'a> {
         // Fused 32-bit scalar load for slices and inline local arrays.
         let elem_size = elem_ty.size(self.decls);
         let elem_is_f32 = matches!(&*elem_ty, Type::Float32);
+        // The 32-bit loads sign-extend; a u32 must stay zero-extended.
+        let elem_is_u32 = matches!(&*elem_ty, Type::UInt32);
         if !self.is_ptr_type(&elem_ty) && elem_size == 4 {
             if let (Some(arr_slot), Some(idx_local)) =
                 (self.get_memory_slot(arr_id), self.get_scalar_local(idx_id))
@@ -2912,6 +2914,9 @@ impl<'a> FunctionTranslator<'a> {
                 } else {
                     func.emit(StackOp::FusedLocalArrayLoad32(arr_slot, idx_local));
                 }
+                if elem_is_u32 {
+                    func.emit(StackOp::I64ToU32);
+                }
                 return;
             }
             if is_slice {
@@ -2922,6 +2927,9 @@ impl<'a> FunctionTranslator<'a> {
                     func.emit(StackOp::SliceLoad32F);
                 } else {
                     func.emit(StackOp::SliceLoad32);
+                }
+                if elem_is_u32 {
+                    func.emit(StackOp::I64ToU32);
                 }
                 return;
             }
@@ -3242,7 +3250,12 @@ impl<'a> FunctionTranslator<'a> {
         match &**ty {
             Type::Bool | Type::Int8 | Type::UInt8 => func.emit(StackOp::Load8),
             Type::Float32 => func.emit(StackOp::LoadF32F),
-            Type::Int32 | Type::UInt32 => func.emit(StackOp::Load32),
+            Type::Int32 => func.emit(StackOp::Load32),
+            Type::UInt32 => {
+                // Load32 sign-extends; u32 lives in a slot zero-extended.
+                func.emit(StackOp::Load32);
+                func.emit(StackOp::I64ToU32);
+            }
             Type::Float64 => func.emit(StackOp::LoadF64D),
             _ => func.emit(StackOp::Load64),
         }
@@ -3258,8 +3271,13 @@ impl<'a> FunctionTranslator<'a> {
             Type::Float32 => {
                 func.emit(StackOp::LoadF32OffF(offset));
             }
-            Type::Int32 | Type::UInt32 => {
+            Type::Int32 => {
                 func.emit(StackOp::Load32Off(offset));
+            }
+            Type::UInt32 => {
+                // Load32Off sign-extends; u32 lives in a slot zero-extended.
+                func.emit(StackOp::Load32Off(offset));
+                func.emit(StackOp::I64ToU32);
             }
             Type::Float64 => {
                 func.emit(StackOp::LoadF64OffD(offset));
