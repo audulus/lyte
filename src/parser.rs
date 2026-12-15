@@ -15,7 +15,7 @@ impl std::ops::Index<ExprID> for ExprArena {
 /// level, so unbounded nesting would overflow the native stack and crash.
 /// Like C compilers' bracket-depth limit (Clang's default is also 256),
 /// going past it is a located error. Flat operator chains like `a + b + c`
-/// are parsed in a loop and don't count.
+/// are parsed in a loop and count toward `MAX_OPERATOR_CHAIN` instead.
 pub const MAX_NESTING_DEPTH: u32 = 256;
 
 /// Most `else if`s the parser accepts around any point. A chain is stored as
@@ -34,6 +34,23 @@ pub const MAX_NESTING_DEPTH: u32 = 256;
 /// it.
 pub const MAX_ELSE_IF_CHAIN: u32 = 1024;
 
+/// Most operator and postfix links the parser accepts along any path from
+/// an expression's root to a leaf. The parser builds `a + b + c` and
+/// `x.a.b`, `f()()`, `x[i][j]`, `x as T as U` in loops (assignment `=` is
+/// a binary operator too), but each link is
+/// one more level in a left-deep tree, and every later pass (checker,
+/// safety checker, monomorphization, the code generators, the AST printer)
+/// recurses once per level, so a long enough chain would overflow the
+/// native stack. Links are counted through any nesting, so a chain inside
+/// an operand, argument or block of another adds to it, and the recursion
+/// stays bounded along any path. This is a stopgap for walking chains
+/// without recursing in those passes (issue #105).
+///
+/// The same known gap as `MAX_ELSE_IF_CHAIN` applies: macros are expanded
+/// after parsing, so chains composed through macro calls aren't counted
+/// (issue #106).
+pub const MAX_OPERATOR_CHAIN: u32 = 1024;
+
 struct ParseContext<'a> {
     pub lex: &'a mut Lexer,
     pub errors: &'a mut Vec<ParseError>,
@@ -47,6 +64,14 @@ struct ParseContext<'a> {
     else_if_depth: u32,
     /// Whether the too-long chain error was already reported.
     reported_long_chain: bool,
+    /// For each expression of the arena being parsed, the most operator
+    /// links along any path below it (see `MAX_OPERATOR_CHAIN`). Indexed by
+    /// `ExprID`; filled in lazily, since children are always added before
+    /// their parents. Cleared when a new arena starts.
+    chain_depths: Vec<u32>,
+    /// Whether the too-long operator chain error was already reported in
+    /// this arena.
+    reported_long_operator_chain: bool,
     /// Whether the too-deep error was already reported, so one deep
     /// construct produces one error.
     reported_too_deep: bool,
@@ -63,6 +88,8 @@ impl<'a> ParseContext<'a> {
             reported_too_deep: false,
             else_if_depth: 0,
             reported_long_chain: false,
+            chain_depths: vec![],
+            reported_long_operator_chain: false,
         }
     }
 
@@ -125,6 +152,55 @@ impl<'a> ParseContext<'a> {
         }
     }
 
+    /// Most chain links below any of `e`'s children.
+    fn chain_depth_below(&self, e: &Expr) -> u32 {
+        e.subexprs()
+            .iter()
+            .map(|&c| self.chain_depths.get(c).copied().unwrap_or(0))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Records chain depths for the expressions added to `arena` since the
+    /// last call. A link (see `is_chain_link`) adds one to the deepest of
+    /// its children.
+    fn update_chain_depths(&mut self, arena: &ExprArena) {
+        for id in self.chain_depths.len()..arena.exprs.len() {
+            let e = &arena.exprs[id];
+            let depth = self.chain_depth_below(e) + is_chain_link(e) as u32;
+            self.chain_depths.push(depth);
+        }
+    }
+
+    /// Adds a chain link (see `is_chain_link`), or past `MAX_OPERATOR_CHAIN`
+    /// reports the error (once) and adds an error placeholder instead. The
+    /// placeholder has no children, so a chain continuing from it starts
+    /// over and the tree stays shallow.
+    fn add_link(&mut self, arena: &mut ExprArena, expr: Expr, loc: Loc) -> ExprID {
+        debug_assert!(is_chain_link(&expr));
+        self.update_chain_depths(arena);
+        if self.chain_depth_below(&expr) + 1 > MAX_OPERATOR_CHAIN {
+            if !self.reported_long_operator_chain {
+                self.reported_long_operator_chain = true;
+                self.err_at(
+                    loc,
+                    format!(
+                        "operator chain is too long (more than {MAX_OPERATOR_CHAIN} operators, counting enclosing chains)"
+                    ),
+                );
+            }
+            return arena.add(Expr::Error, loc);
+        }
+        arena.add(expr, loc)
+    }
+
+    /// Starts a new arena: chain depths are per arena, and each function
+    /// reports its own too-long chain.
+    fn start_arena(&mut self) {
+        self.chain_depths.clear();
+        self.reported_long_operator_chain = false;
+    }
+
     pub fn err(&mut self, message: String) {
         self.err_at(self.lex.loc, message)
     }
@@ -132,6 +208,21 @@ impl<'a> ParseContext<'a> {
     pub fn err_at(&mut self, location: Loc, message: String) {
         self.errors.push(ParseError { location, message })
     }
+}
+
+/// Expressions the parser builds in a loop, one tree level per operator:
+/// binary operators and postfix calls, struct literals, fields, indexing
+/// and casts. See `MAX_OPERATOR_CHAIN`.
+fn is_chain_link(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Binop(..)
+            | Expr::Call(..)
+            | Expr::StructLit(..)
+            | Expr::Field(..)
+            | Expr::ArrayIndex(..)
+            | Expr::AsTy(..)
+    )
 }
 
 fn expect(tok: Token, cx: &mut ParseContext) {
@@ -543,7 +634,7 @@ fn parse_assign(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext)
         cx.next();
         let rhs = parse_logic(arena, typevars, cx);
 
-        lhs = arena.add(binop(&t, lhs, rhs), loc)
+        lhs = cx.add_link(arena, binop(&t, lhs, rhs), loc)
     }
 
     lhs
@@ -558,7 +649,7 @@ fn parse_logic(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) 
         cx.next();
         let rhs = parse_eq(arena, typevars, cx);
 
-        lhs = arena.add(binop(&t, lhs, rhs), loc)
+        lhs = cx.add_link(arena, binop(&t, lhs, rhs), loc)
     }
 
     lhs
@@ -573,7 +664,7 @@ fn parse_eq(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -> 
         cx.next();
         let rhs = parse_rel(arena, typevars, cx);
 
-        lhs = arena.add(binop(&t, lhs, rhs), loc)
+        lhs = cx.add_link(arena, binop(&t, lhs, rhs), loc)
     }
 
     lhs
@@ -592,7 +683,7 @@ fn parse_rel(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) ->
         cx.next();
         let rhs = parse_bitor(arena, typevars, cx);
 
-        lhs = arena.add(binop(&t, lhs, rhs), loc)
+        lhs = cx.add_link(arena, binop(&t, lhs, rhs), loc)
     }
 
     lhs
@@ -639,7 +730,7 @@ fn parse_left_assoc(
         cx.next();
         let rhs = next(arena, typevars, cx);
 
-        lhs = arena.add(binop(&t, lhs, rhs), loc)
+        lhs = cx.add_link(arena, binop(&t, lhs, rhs), loc)
     }
 
     lhs
@@ -654,7 +745,7 @@ fn parse_sum(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) ->
         cx.next();
         let rhs = parse_term(arena, typevars, cx);
 
-        lhs = arena.add(binop(&t, lhs, rhs), loc)
+        lhs = cx.add_link(arena, binop(&t, lhs, rhs), loc)
     }
 
     lhs
@@ -665,10 +756,11 @@ fn parse_term(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -
 
     while cx.lex.tok == Token::Mult || cx.lex.tok == Token::Div || cx.lex.tok == Token::TokMod {
         let t = cx.lex.tok.clone();
+        let loc = cx.lex.loc;
         cx.next();
         let rhs = parse_exp(arena, typevars, cx);
 
-        lhs = arena.add(binop(&t, lhs, rhs), cx.lex.loc)
+        lhs = cx.add_link(arena, binop(&t, lhs, rhs), loc)
     }
 
     lhs
@@ -678,11 +770,12 @@ fn parse_exp(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) ->
     let mut lhs = parse_factor(arena, typevars, cx);
 
     while cx.lex.tok == Token::Power {
+        let loc = cx.lex.loc;
         cx.next();
 
         let rhs = parse_factor(arena, typevars, cx);
 
-        lhs = arena.add(binop(&Token::Power, lhs, rhs), cx.lex.loc)
+        lhs = cx.add_link(arena, binop(&Token::Power, lhs, rhs), loc)
     }
 
     lhs
@@ -742,7 +835,7 @@ fn parse_postfix(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext
                 if cx.lex.tok == Token::Rparen {
                     // Empty parens: function call with no args.
                     cx.next();
-                    e = arena.add(Expr::Call(e, vec![]), call_loc);
+                    e = cx.add_link(arena, Expr::Call(e, vec![]), call_loc);
                 } else if let Token::Id(first_name) = cx.lex.tok {
                     // Peek ahead: if Id followed by Colon, parse as struct literal.
                     let saved_i = cx.lex.i;
@@ -774,7 +867,7 @@ fn parse_postfix(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext
                             fields.push((fname, fval));
                         }
                         expect(Token::Rparen, cx);
-                        e = arena.add(Expr::StructLit(struct_name, fields), call_loc);
+                        e = cx.add_link(arena, Expr::StructLit(struct_name, fields), call_loc);
                     } else {
                         // Not a struct literal — restore and parse as function call.
                         cx.lex.i = saved_i;
@@ -785,12 +878,12 @@ fn parse_postfix(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext
                         cx.bracket_depth = saved_bracket_depth;
                         let args = parse_exprlist(arena, typevars, cx);
                         expect(Token::Rparen, cx);
-                        e = arena.add(Expr::Call(e, args), call_loc);
+                        e = cx.add_link(arena, Expr::Call(e, args), call_loc);
                     }
                 } else {
                     let args = parse_exprlist(arena, typevars, cx);
                     expect(Token::Rparen, cx);
-                    e = arena.add(Expr::Call(e, args), call_loc);
+                    e = cx.add_link(arena, Expr::Call(e, args), call_loc);
                 }
             }
             Token::Lbracket => {
@@ -798,7 +891,7 @@ fn parse_postfix(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext
                 cx.next();
                 let idx = parse_expr(arena, typevars, cx);
                 expect(Token::Rbracket, cx);
-                e = arena.add(Expr::ArrayIndex(e, idx), index_loc);
+                e = cx.add_link(arena, Expr::ArrayIndex(e, idx), index_loc);
             }
             Token::Dot => {
                 let dot_loc = cx.lex.loc;
@@ -813,12 +906,13 @@ fn parse_postfix(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext
                 } else {
                     expect_id(cx)
                 };
-                e = arena.add(Expr::Field(e, field), dot_loc);
+                e = cx.add_link(arena, Expr::Field(e, field), dot_loc);
             }
             Token::As => {
+                let loc = cx.lex.loc;
                 cx.next();
                 let ty = parse_type(typevars, cx);
-                e = arena.add(Expr::AsTy(e, ty), cx.lex.loc);
+                e = cx.add_link(arena, Expr::AsTy(e, ty), loc);
             }
             _ => {
                 return e;
@@ -1258,6 +1352,7 @@ fn parse_func_decl(name: Name, cx: &mut ParseContext) -> FuncDecl {
     let mut requires = vec![];
     let loc = cx.lex.loc;
     let mut arena = ExprArena::new();
+    cx.start_arena();
 
     if cx.lex.tok == Token::Less {
         all_vars = parse_typevar_list(cx);
@@ -1481,6 +1576,7 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
             }
             cx.next();
             let mut arena = ExprArena::new();
+            cx.start_arena();
             let cond = parse_expr(&mut arena, &[], cx);
             Decl::Assume { arena, cond }
         }

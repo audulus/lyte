@@ -822,8 +822,8 @@ pub struct Compiler {
 
 /// Native stack the compiler's passes run on. The parser and every later
 /// pass recurse once per nesting level (up to `parser::MAX_NESTING_DEPTH`),
-/// and flat operator chains like `a + b + c` recurse once per term in the
-/// passes after parsing. Hosts and the LSP call the compiler from their own
+/// and flat operator chains like `a + b + c` recurse once per operator in
+/// the passes after parsing (up to `parser::MAX_OPERATOR_CHAIN`). Hosts and the LSP call the compiler from their own
 /// threads, often with small stacks (512 KB is the macOS default for
 /// secondary threads), so entry points switch to a stack of this size when
 /// less than `COMPILER_STACK_RESERVE` is left.
@@ -1561,17 +1561,6 @@ mod tests {
         on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
     }
 
-    /// Flat operator chains don't count toward the nesting limit, but later
-    /// passes recurse once per term, so they rely on the stack guard too.
-    /// (Debug builds use about 13 KB of stack per term, so 2,000 terms need
-    /// about 26 MB.)
-    #[test]
-    fn long_flat_sum_compiles_on_small_thread() {
-        let terms = vec!["z"; 2000].join(" + ");
-        let code = format!("main {{\n var z = 1\n let x = {}\n assert(x == 2000)\n}}\n", terms);
-        on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
-    }
-
     /// An else-if chain at the limit compiles on a small host thread: the
     /// chain is one `If` level per `else if`, so it relies on the stack
     /// guard like bracket nesting does.
@@ -1604,6 +1593,119 @@ mod tests {
         });
         assert_eq!(errors.len(), 1, "{:?}", errors);
         assert!(errors[0].contains("else-if chain is too long"), "{:?}", errors);
+    }
+
+    /// An operator chain at the limit compiles on a small host thread: the
+    /// chain is one `Binop` level per operator, so the passes after parsing
+    /// rely on the stack guard. The chain sits in blocks nested to the
+    /// nesting limit, in the last branch of an else-if chain at its limit:
+    /// the deepest tree all three limits allow along one path.
+    fn operator_chain_at_all_limits(blocks: usize) -> String {
+        let n = crate::parser::MAX_OPERATOR_CHAIN as usize;
+        let k = crate::parser::MAX_ELSE_IF_CHAIN as usize;
+        // `s = …` is one operator, and the sum the other n - 1.
+        let sum = vec!["one"; n].join(" + ");
+        let branches: String = (1..k)
+            .map(|i| format!(" else if z == {i} {{ s = {i} }}"))
+            .collect();
+        format!(
+            "main {{\n var z = {k}\n var one = 1\n var s = 0\n if z == 0 {{ s = 0 }}{branches} else if z == {k} {{ {}s = {sum}{} }}\n assert(s == {n})\n}}\n",
+            "{ ".repeat(blocks),
+            " }".repeat(blocks),
+        )
+    }
+
+    #[test]
+    fn operator_chain_limit_compiles_on_small_thread() {
+        // `main`'s braces and the branch's are two levels; the blocks fill
+        // the rest of the nesting limit.
+        let blocks = crate::parser::MAX_NESTING_DEPTH as usize - 2;
+        let code = operator_chain_at_all_limits(blocks);
+        on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
+        // One more block is past the nesting limit, so the test is at it.
+        let code = operator_chain_at_all_limits(blocks + 1);
+        let errors = on_small_thread(move || {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.parse(&code, "deep.lyte");
+            compiler.last_errors.clone()
+        });
+        assert!(errors.iter().any(|e| e.contains("nesting is too deep")), "{:?}", errors);
+    }
+
+    /// Checking after a too-long chain, as the LSP does, reports only the
+    /// parse error: no inference error for the placeholder.
+    #[test]
+    fn operator_chain_error_has_no_follow_on_type_error() {
+        // With n + 1 terms, the sum is at the limit and the placeholder
+        // replaces the assignment, leaving the branch's type unsolved.
+        let n = crate::parser::MAX_OPERATOR_CHAIN as usize;
+        let sum = vec!["z"; n + 1].join(" + ");
+        let code = format!(
+            "main {{\n var z = 1\n var s = 0\n if z == 0 {{ s = 0 }} else if z == 1 {{ s = 1 }} else if z == 2 {{ s = 2 }} else if z == 1 {{ s = {sum} }}\n}}\n"
+        );
+        let mut compiler = Compiler::new();
+        compiler.quiet = true;
+        compiler.check_all = true;
+        assert!(!compiler.parse(&code, "chain.lyte"));
+        compiler.check();
+        assert!(
+            !compiler.last_errors.iter().any(|e| e.contains("could not fully infer")),
+            "{:?}",
+            compiler.last_errors
+        );
+    }
+
+    /// Each function reports its own too-long chain, at the operator past
+    /// the limit, for `*` as for `+`.
+    #[test]
+    fn operator_chain_errors_are_per_function_and_located() {
+        let n = crate::parser::MAX_OPERATOR_CHAIN as usize;
+        let sum = vec!["z"; n + 2].join(" + ");
+        let product = vec!["z"; n + 2].join(" * ");
+        let code = format!(
+            "f {{\n var z = 1\n let x = {sum}\n}}\ng {{\n var z = 1\n let x = {product}\n}}\n"
+        );
+        let mut compiler = Compiler::new();
+        compiler.quiet = true;
+        compiler.parse(&code, "chain.lyte");
+        // Column of the operator after term n + 1: the first term is at
+        // column 10, each term with its operator takes 4, and the operator
+        // follows its term's space.
+        let col = 10 + n * 4 + 2;
+        assert_eq!(
+            compiler.last_errors,
+            vec![
+                format!("chain.lyte:3:{col}: operator chain is too long (more than {n} operators, counting enclosing chains)"),
+                format!("chain.lyte:7:{col}: operator chain is too long (more than {n} operators, counting enclosing chains)"),
+            ]
+        );
+    }
+
+    /// A chain past the limit is one located error, however long, and
+    /// chains in operands, arguments and postfix chains count together.
+    #[test]
+    fn operator_chain_past_limit_is_an_error() {
+        let long = vec!["z"; 200_000].join(" + ");
+        let inner = vec!["z"; 600].join(" * ");
+        let outer = vec!["z"; 500].join(" + ");
+        let fields = ".x".repeat(1100);
+        for expr in [
+            long,
+            format!("f({inner}) + {outer}"),
+            format!("({inner}) - {outer}"),
+            format!("p{fields}"),
+        ] {
+            let code = format!("main {{\n var z = 1\n let y = {expr}\n}}\n");
+            let errors = on_small_thread(move || {
+                let mut compiler = Compiler::new();
+                compiler.quiet = true;
+                compiler.parse(&code, "chain.lyte");
+                compiler.last_errors.clone()
+            });
+            assert_eq!(errors.len(), 1, "{:?}", errors);
+            assert!(errors[0].contains("operator chain is too long"), "{:?}", errors);
+        }
     }
 
     /// Past the limit is a located parse error, not a crash, however deep:
