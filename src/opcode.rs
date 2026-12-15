@@ -3,9 +3,11 @@
 //! Defines the Opcode enum and methods for inspecting/rewriting instructions.
 
 /// Register index.
-/// Virtual registers during codegen/optimization may exceed 255.
+/// Virtual registers during codegen/optimization may exceed 255: codegen
+/// gives every intermediate value a fresh number and never reuses one, so
+/// a large function (or array literal) can number millions of them.
 /// Physical registers (after allocation) are always 0-255.
-pub type Reg = u16;
+pub type Reg = u32;
 
 /// Instruction pointer offset for jumps
 pub type Offset = i32;

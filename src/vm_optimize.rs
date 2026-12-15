@@ -164,9 +164,9 @@ fn strip_nops(code: &mut Vec<Opcode>) {
 }
 
 /// Count how many times each register is read as a source operand.
-fn compute_use_counts(code: &[Opcode]) -> Vec<u16> {
+fn compute_use_counts(code: &[Opcode]) -> Vec<u32> {
     let n = num_vregs(code);
-    let mut counts = vec![0u16; n];
+    let mut counts = vec![0u32; n];
     for op in code {
         op.for_each_src(|r| {
             counts[r as usize] += 1;
@@ -287,7 +287,7 @@ fn copy_propagation(code: &mut [Opcode]) {
 
             // [subst_src D S rest]: replace reads of D with S in subsequent
             // instructions within the basic block.
-            let mut propagated = 0u16;
+            let mut propagated = 0u32;
             for j in (i + 1)..code.len() {
                 // Basic block boundary — the proof assumes sequential flow.
                 if targets.contains(&j) {
@@ -1113,30 +1113,7 @@ fn register_allocation(code: &mut Vec<Opcode>, param_count: u8) -> (u8, Vec<Reg>
         .expect("register allocation overflow: need >255 physical registers");
 
     // Validate: no two vregs with overlapping live ranges share a physical register.
-    for a in 0..n {
-        if !is_used[a] || mapping[a] == UNASSIGNED {
-            continue;
-        }
-        let a_start = def_point[a];
-        let a_end = last_use[a].max(a_start);
-        for b in (a + 1)..n {
-            if !is_used[b] || mapping[b] == UNASSIGNED {
-                continue;
-            }
-            if mapping[a] != mapping[b] {
-                continue;
-            }
-            let b_start = def_point[b];
-            let b_end = last_use[b].max(b_start);
-            if a_start <= b_end && b_start <= a_end {
-                panic!(
-                    "register allocation conflict: vreg {} and vreg {} both mapped to preg {} \
-                     with overlapping live ranges [{},{}] and [{},{}]",
-                    a, b, mapping[a], a_start, a_end, b_start, b_end
-                );
-            }
-        }
-    }
+    assert_no_conflicts(&mapping, &def_point, &last_use, &is_used);
 
     // Step 6: Patch SaveRegs/RestoreRegs BEFORE rewriting (start_reg still has virtual numbers).
     for op in code.iter_mut() {
@@ -1165,10 +1142,99 @@ fn register_allocation(code: &mut Vec<Opcode>, param_count: u8) -> (u8, Vec<Reg>
     (new_count, mapping)
 }
 
+/// Panics if two virtual registers with overlapping live ranges share a
+/// physical register. Sorting by (preg, start) makes this O(n log n):
+/// within one preg, an interval overlaps an earlier one exactly when it
+/// starts at or before the latest end seen so far.
+fn assert_no_conflicts(mapping: &[Reg], def_point: &[u32], last_use: &[u32], is_used: &[bool]) {
+    let mut assigned: Vec<(Reg, u32, u32, usize)> = (0..mapping.len())
+        .filter(|&r| is_used[r] && mapping[r] != UNASSIGNED)
+        .map(|r| (mapping[r], def_point[r], last_use[r].max(def_point[r]), r))
+        .collect();
+    assigned.sort_unstable();
+    // The interval of the current preg that ends last: (preg, start, end, vreg).
+    let mut latest: Option<(Reg, u32, u32, usize)> = None;
+    for &(preg, start, end, vreg) in &assigned {
+        match latest {
+            Some((lp, ls, le, lv)) if lp == preg => {
+                if start <= le {
+                    panic!(
+                        "register allocation conflict: vreg {} and vreg {} both mapped to preg {} \
+                         with overlapping live ranges [{},{}] and [{},{}]",
+                        lv, vreg, preg, ls, le, start, end
+                    );
+                }
+                if end > le {
+                    latest = Some((preg, start, end, vreg));
+                }
+            }
+            _ => latest = Some((preg, start, end, vreg)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::vm::Opcode;
+
+    // ========== wide virtual register tests ==========
+
+    /// Codegen numbers every intermediate value afresh, so a large function
+    /// can use virtual registers past 65,535. They must survive optimization
+    /// and allocation, and compact into a few physical registers.
+    #[test]
+    fn test_virtual_registers_past_u16() {
+        let (a, b, c, d): (Reg, Reg, Reg, Reg) = (65_536, 70_000, 100_000, 131_071);
+        let mut code = vec![
+            Opcode::LoadImm { dst: a, value: 7 },
+            Opcode::LoadImm { dst: b, value: 5 },
+            Opcode::IAdd { dst: c, a, b },
+            Opcode::IAddImm { dst: d, src: c, imm: 30 },
+            Opcode::Move { dst: 0, src: d },
+            Opcode::Return,
+        ];
+        let (count, mapping) = optimize(&mut code, 0).expect("non-empty code");
+        assert!(count <= 4, "expected a few physical registers, got {}", count);
+        for &v in &[a, b, c, d] {
+            assert!(mapping[v as usize] == UNASSIGNED || mapping[v as usize] < 256);
+        }
+        let mut func = crate::vm::VMFunction::new("main");
+        func.code = code;
+        func.locals_size = 0;
+        let mut program = crate::vm::VMProgram::new();
+        program.entry = program.add_function(func);
+        assert_eq!(crate::vm::VM::new().run(&program), 42);
+    }
+
+    // ========== conflict check tests ==========
+
+    /// Runs `assert_no_conflicts` on (preg, start, end) per vreg.
+    fn check(intervals: &[(Reg, u32, u32)]) {
+        let mapping: Vec<Reg> = intervals.iter().map(|i| i.0).collect();
+        let def_point: Vec<u32> = intervals.iter().map(|i| i.1).collect();
+        let last_use: Vec<u32> = intervals.iter().map(|i| i.2).collect();
+        assert_no_conflicts(&mapping, &def_point, &last_use, &vec![true; intervals.len()]);
+    }
+
+    #[test]
+    fn test_no_conflicts_accepts_disjoint_and_other_pregs() {
+        check(&[(1, 0, 3), (1, 4, 9), (2, 0, 9), (1, 10, 12)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "register allocation conflict")]
+    fn test_no_conflicts_catches_overlap() {
+        check(&[(1, 0, 5), (1, 5, 9)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "register allocation conflict")]
+    fn test_no_conflicts_catches_overlap_after_nested_interval() {
+        // [0,10] contains [1,2]; [4,5] overlaps [0,10], not [1,2]. Comparing
+        // only adjacent intervals would miss it.
+        check(&[(3, 0, 10), (3, 1, 2), (3, 4, 5)]);
+    }
 
     // ========== move_forwarding tests ==========
 
