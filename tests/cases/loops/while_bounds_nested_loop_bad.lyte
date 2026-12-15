@@ -1,0 +1,26 @@
+// `i` is only assigned inside a nested loop: the outer body still sees the
+// values it leaves behind.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/loops/while_bounds_nested_loop_bad.lyte:18:9: couldn't prove index is >= 0
+//             a[i] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_nested_loop_bad.lyte:18:9: couldn't prove index is less than array length
+//             a[i] = 1
+//             ^
+
+var a: [i32; 10]
+main {
+    var i = 0
+    var k = 0
+    while k < 3 {
+        a[i] = 1
+        var j = 0
+        while j < 5 {
+            i = i + 1
+            j = j + 1
+        }
+        k = k + 1
+    }
+}

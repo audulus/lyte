@@ -1,0 +1,64 @@
+// A loop can change a variable without assigning it in its body: through
+// a reference parameter, a global written by a callee, a lambda that
+// assigns a capture, or a struct field.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:40:9: couldn't prove index is >= 0
+//             a[i] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:40:9: couldn't prove index is less than array length
+//             a[i] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:46:9: couldn't prove index is >= 0
+//             a[g] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:46:9: couldn't prove index is less than array length
+//             a[g] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:54:9: couldn't prove index is >= 0
+//             a[k] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:54:9: couldn't prove index is less than array length
+//             a[k] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:61:9: couldn't prove index is less than array length
+//             a[c.index] = 1
+//             ^
+
+struct Cursor { index: i32 }
+
+var a: [i32; 10]
+var g: i32
+
+bump(x: &i32) { x = x + 1 }
+bump_global() { g = g + 1 }
+
+main {
+    var i = 0
+    while i < 20 {
+        a[i] = 1
+        bump(i)
+    }
+
+    g = 0
+    while g < 20 {
+        a[g] = 1
+        bump_global()
+    }
+
+    var k = 0
+    let step = |x| { k = k + x }
+    k = 0
+    while k < 20 {
+        a[k] = 1
+        step(1)
+    }
+
+    var c: Cursor
+    c.index = 0
+    while c.index < 20 {
+        a[c.index] = 1
+        c.index = c.index + 1
+    }
+}

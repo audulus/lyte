@@ -1,0 +1,19 @@
+// The body of a while loop has to be checked against every value the loop
+// can give `i`, not just the one it has before the loop (issue #122). Here
+// `i` reaches 19, past the end of `a`.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/loops/while_bounds_bad.lyte:15:9: couldn't prove index is less than array length
+//             a[i] = 1
+//             ^
+
+var a: [i32; 10]
+main {
+    var i = 0
+    while i < 20 {
+        a[i] = 1
+        i = i + 1
+    }
+    print(i)
+}

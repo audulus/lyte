@@ -32,6 +32,84 @@ fn collect_size_subst(param_ty: TypeID, arg_ty: TypeID, out: &mut Vec<(Name, i64
     }
 }
 
+/// The arguments of the call `callee(args)` that may be passed by reference,
+/// and so assigned by the callee. A `&T` parameter takes its argument by
+/// reference without any marker at the call site, so unless the callee's
+/// type shows a parameter isn't a reference, assume it is.
+fn ref_args(callee: ExprID, args: &[ExprID], decl: &FuncDecl) -> Vec<ExprID> {
+    let param_tys = match decl.types.get(callee).map(|t| &**t) {
+        Some(Type::Func(dom, _)) => match &**dom {
+            Type::Tuple(tys) => Some(tys.clone()),
+            _ => Some(vec![*dom]),
+        },
+        _ => None,
+    };
+    args.iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            let by_value = param_tys
+                .as_ref()
+                .and_then(|tys| tys.get(*i))
+                .is_some_and(|ty| ty.solved() && !matches!(**ty, Type::Reference(_)));
+            !by_value
+        })
+        .map(|(_, arg)| *arg)
+        .collect()
+}
+
+/// Whether evaluating `expr` always ends in a `break`, `continue` or
+/// `return`, so control never reaches the code after it.
+fn diverges(expr: ExprID, arena: &ExprArena) -> bool {
+    match &arena[expr] {
+        Expr::Break | Expr::Continue | Expr::Return(_) => true,
+        Expr::Block(exprs) => exprs.iter().any(|e| diverges(*e, arena)),
+        Expr::If(_, t, Some(e)) => diverges(*t, arena) && diverges(*e, arena),
+        _ => false,
+    }
+}
+
+/// The variable at the root of a `a.b.c` place expression.
+fn root_name(id: ExprID, arena: &ExprArena) -> Option<Name> {
+    match &arena[id] {
+        Expr::Id(name) => Some(*name),
+        Expr::Field(base, _) => root_name(*base, arena),
+        _ => None,
+    }
+}
+
+/// The globals that some function in the program can assign, directly or
+/// by passing them to a reference parameter. A call can change these, and
+/// only these. Over-approximates: a local that shares a global's name counts.
+fn assigned_globals(decls: &DeclTable) -> Vec<Name> {
+    let globals: Vec<Name> = decls
+        .decls
+        .iter()
+        .filter_map(|d| match d {
+            Decl::Global { name, .. } => Some(*name),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::new();
+    for d in &decls.decls {
+        let Decl::Func(f) = d else { continue };
+        for e in &f.arena.exprs {
+            let places = match e {
+                Expr::Binop(Binop::Assign, lhs, _) => vec![*lhs],
+                Expr::Call(callee, args) => ref_args(*callee, args, f),
+                _ => vec![],
+            };
+            for place in places {
+                if let Some(name) = root_name(place, &f.arena) {
+                    if globals.contains(&name) && !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Extract a trackable name from an expression for constraint tracking.
 /// Returns the variable name for `Expr::Id(name)`, or a synthetic compound
 /// name for `Expr::Field(base, field)` (e.g., `h.index` becomes a single
@@ -178,6 +256,15 @@ struct Var {
 ///   function — including inside the lambda itself — is unconstrained in the
 ///   body, so the body has to guard it too. A directly-called lambda is
 ///   exempt: its definition site is its call site.
+/// - A loop body is checked against a loop invariant for the variables the
+///   loop can assign: intervals found by iterating to a fixpoint, widening
+///   any bound that moves to infinity. Relational facts about those
+///   variables (`i < a.len`, `i < n`) come only from the loop condition or
+///   `for` range, so e.g. `j = i + 1` doesn't give `i < j` on later
+///   iterations.
+/// - A call is assumed to assign the globals some function assigns,
+///   anything a lambda in the function assigns, and every variable passed
+///   to a reference parameter.
 pub struct SafetyChecker {
     /// Currently declared vars, as we're checking.
     vars: Vec<Var>,
@@ -203,6 +290,24 @@ pub struct SafetyChecker {
     /// immediately.
     fn_assigned: Vec<Name>,
 
+    /// The globals that a call can assign (see `assigned_globals`), computed
+    /// on first use.
+    globals: Option<Vec<Name>>,
+
+    /// Every variable a lambda in the current function assigns. A call can
+    /// reach the lambda (through an argument, or a captured function value),
+    /// so any call can assign these too.
+    lambda_assigned: Vec<Name>,
+
+    /// Set while looking for a loop invariant: the loop body is checked
+    /// with errors discarded, and nested loops are skipped (see
+    /// `check_loop_body`).
+    dry_run: bool,
+
+    /// One frame per loop body being checked, innermost last: the variables
+    /// the loop assigns, and their intervals at each `continue`.
+    loop_frames: Vec<(Vec<Name>, Vec<Vec<IndexInterval>>)>,
+
     pub errors: Vec<SafetyError>,
 }
 
@@ -216,6 +321,10 @@ impl SafetyChecker {
             min_len_bounds: vec![],
             var_bounds: vec![],
             fn_assigned: vec![],
+            globals: None,
+            lambda_assigned: vec![],
+            dry_run: false,
+            loop_frames: vec![],
             errors: vec![],
         }
     }
@@ -275,6 +384,28 @@ impl SafetyChecker {
             .retain(|b| b.index != name && b.array != name);
         self.min_len_bounds.retain(|b| b.array != name);
         self.var_bounds.retain(|b| b.lo != name && b.hi != name);
+    }
+
+    /// Drop everything we know about each of `names` and about their
+    /// fields (`h.index` for `h`), whose facts are keyed by compound names.
+    fn forget_all(&mut self, names: &[Name]) {
+        let mut hit: Vec<Name> = Vec::new();
+        let mut known: Vec<Name> = self.constraints.iter().map(|c| c.name).collect();
+        known.extend(self.len_bounds.iter().flat_map(|b| [b.index, b.array]));
+        known.extend(self.leq_len_bounds.iter().flat_map(|b| [b.index, b.array]));
+        known.extend(self.min_len_bounds.iter().map(|b| b.array));
+        known.extend(self.var_bounds.iter().flat_map(|b| [b.lo, b.hi]));
+        for k in known {
+            let is_hit = names.iter().any(|n| {
+                k == *n || (k.len() > n.len() && k.starts_with(n.as_str()) && k.as_bytes()[n.len()] == b'.')
+            });
+            if is_hit && !hit.contains(&k) {
+                hit.push(k);
+            }
+        }
+        for name in hit {
+            self.forget(name);
+        }
     }
 
     fn find(&self, name: Name) -> Option<IndexConstraint> {
@@ -555,6 +686,57 @@ impl SafetyChecker {
         }
     }
 
+    /// Given `expr` evaluates to false, add constraints accordingly. Handles
+    /// comparisons against a variable or field, and `a || b`; anything else
+    /// adds nothing.
+    fn match_negated(&mut self, expr: ExprID, decl: &FuncDecl, decls: &DeclTable) {
+        let Expr::Binop(op, lhs, rhs) = &decl.arena[expr] else {
+            return;
+        };
+        let (op, lhs, rhs) = (*op, *lhs, *rhs);
+        if op == Binop::Or {
+            self.match_negated(lhs, decl, decls);
+            self.match_negated(rhs, decl, decls);
+            self.propagate_len_bounds();
+            return;
+        }
+        // !(l < r) is l >= r, and so on: as `lo <= hi + strict`, with lo, hi
+        // the operands in that order.
+        let (lo, hi, strict) = match op {
+            Binop::Less => (rhs, lhs, 0),
+            Binop::Leq => (rhs, lhs, 1),
+            Binop::Greater => (lhs, rhs, 0),
+            Binop::Geq => (lhs, rhs, 1),
+            _ => return,
+        };
+        // lo <= hi - strict.
+        let lo_r = self.check_expr(lo, decl, decls);
+        let hi_r = self.check_expr(hi, decl, decls);
+        if let Some(name) = expr_constraint_name(lo, &decl.arena) {
+            if hi_r.max != i64::MAX {
+                self.add(name, None, Some(hi_r.max - strict));
+            }
+        }
+        if let Some(name) = expr_constraint_name(hi, &decl.arena) {
+            if lo_r.min != i64::MIN {
+                self.add(name, Some(lo_r.min + strict), None);
+            }
+        }
+        // !(i >= a.len) and !(a.len <= i) are i < a.len.
+        if strict == 1 {
+            if let (Expr::Id(index), Expr::Field(arr, field)) = (&decl.arena[lo], &decl.arena[hi]) {
+                if field.as_str() == "len" {
+                    if let Expr::Id(array) = &decl.arena[*arr] {
+                        self.len_bounds.push(LenBound {
+                            index: *index,
+                            array: *array,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     /// Propagate LenBounds through VarBounds transitively.
     ///
     /// If we know `lo < hi` (VarBound) and `hi < a.len` (LenBound),
@@ -730,29 +912,77 @@ impl SafetyChecker {
                 IndexInterval { min, max, non_zero }
             }
             Expr::If(cond, then_expr, else_expr) => {
-                let initial_constraint_count = self.constraints.len();
-                let initial_len_bound_count = self.len_bounds.len();
-                let initial_min_len_bound_count = self.min_len_bounds.len();
-                let initial_var_bound_count = self.var_bounds.len();
+                // An assignment inside the condition happens on both paths;
+                // just forget what it assigns.
+                let mut cond_assigned = Vec::new();
+                self.collect_may_assign(*cond, decl, &mut cond_assigned);
+                self.forget_all(&cond_assigned);
+
+                let saved_constraints = self.constraints.clone();
+                let saved_len_bounds = self.len_bounds.clone();
+                let saved_leq_len_bounds = self.leq_len_bounds.clone();
+                let saved_min_len_bounds = self.min_len_bounds.clone();
+                let saved_var_bounds = self.var_bounds.clone();
+                let restore = |s: &mut Self| {
+                    s.constraints = saved_constraints.clone();
+                    s.len_bounds = saved_len_bounds.clone();
+                    s.leq_len_bounds = saved_leq_len_bounds.clone();
+                    s.min_len_bounds = saved_min_len_bounds.clone();
+                    s.var_bounds = saved_var_bounds.clone();
+                };
+                let mut assigned = Vec::new();
+                self.collect_may_assign(*then_expr, decl, &mut assigned);
+                if let Some(else_expr) = else_expr {
+                    self.collect_may_assign(*else_expr, decl, &mut assigned);
+                }
+                let then_exits = diverges(*then_expr, &decl.arena);
+                let else_exits = else_expr.is_some_and(|e| diverges(e, &decl.arena));
 
                 self.match_expr(*cond, decl, decls);
                 self.propagate_len_bounds();
 
                 let mut r = self.check_expr(*then_expr, decl, decls);
+                let then_ivals: Vec<_> = assigned.iter().map(|n| self.interval_of(*n)).collect();
+                let then_state = (else_exits && !then_exits).then(|| {
+                    (
+                        self.constraints.clone(),
+                        self.len_bounds.clone(),
+                        self.leq_len_bounds.clone(),
+                        self.min_len_bounds.clone(),
+                        self.var_bounds.clone(),
+                    )
+                });
 
-                // Pop condition constraints before checking else branch —
-                // the else branch executes when the condition is false,
-                // so it must not inherit the then-branch constraints.
-                while self.constraints.len() > initial_constraint_count {
-                    self.constraints.pop();
-                }
-                self.len_bounds.truncate(initial_len_bound_count);
-                self.min_len_bounds.truncate(initial_min_len_bound_count);
-                self.var_bounds.truncate(initial_var_bound_count);
+                // Go back to the state before the condition for the else
+                // branch: it runs when the condition is false, and none of
+                // the then branch's assignments happened.
+                restore(self);
+                self.match_negated(*cond, decl, decls);
 
                 if let Some(else_expr) = else_expr {
                     let else_r = self.check_expr(*else_expr, decl, decls);
                     r = enclose(r, else_r);
+                }
+
+                if then_exits && !else_exits {
+                    // Only the else path gets past the `if`: keep its state.
+                } else if let Some((c, lb, llb, mlb, vb)) = then_state {
+                    // Only the then path does.
+                    self.constraints = c;
+                    self.len_bounds = lb;
+                    self.leq_len_bounds = llb;
+                    self.min_len_bounds = mlb;
+                    self.var_bounds = vb;
+                } else {
+                    // A variable either branch assigns holds a value from one
+                    // of them: keep only the join of its intervals.
+                    let else_ivals: Vec<_> =
+                        assigned.iter().map(|n| self.interval_of(*n)).collect();
+                    restore(self);
+                    self.forget_all(&assigned);
+                    for (name, (t, e)) in assigned.iter().zip(then_ivals.into_iter().zip(else_ivals)) {
+                        self.add_interval(*name, enclose(t, e));
+                    }
                 }
 
                 r
@@ -897,19 +1127,30 @@ impl SafetyChecker {
                 let saved_leq_len_bounds = self.leq_len_bounds.clone();
                 let saved_min_len_bounds = self.min_len_bounds.clone();
                 let saved_var_bounds = self.var_bounds.clone();
-                self.match_expr(*cond, decl, decls);
 
-                self.check_expr(*body, decl, decls);
+                // The body runs with whatever values earlier iterations left
+                // in the variables the loop assigns, not just the pre-loop
+                // ones: check it against a loop invariant for them.
+                let mut assigned = Vec::new();
+                self.collect_may_assign(*cond, decl, &mut assigned);
+                self.collect_may_assign(*body, decl, &mut assigned);
+                let cond = *cond;
+                self.check_loop_body(
+                    &assigned,
+                    &|s: &mut Self| s.match_expr(cond, decl, decls),
+                    *body,
+                    decl,
+                    decls,
+                );
                 self.constraints = saved_constraints;
                 self.len_bounds = saved_len_bounds;
                 self.leq_len_bounds = saved_leq_len_bounds;
                 self.min_len_bounds = saved_min_len_bounds;
                 self.var_bounds = saved_var_bounds;
 
-                // Invalidate constraints for variables assigned inside the loop.
                 // The restore gives us pre-loop state, but mutations in the body
                 // mean those constraints may not hold at loop exit.
-                self.invalidate_assigned(*body, &decl.arena);
+                self.forget_all(&assigned);
 
                 IndexInterval::default()
             }
@@ -1024,6 +1265,9 @@ impl SafetyChecker {
                     let rhs_range = self.check_expr(*rhs, decl, decls);
 
                     if let Some(name) = expr_constraint_name(*lhs, &decl.arena) {
+                        // The old value's facts, including relational ones
+                        // like `i < a.len` and its fields', no longer hold.
+                        self.forget_all(&[name]);
                         if rhs_range != IndexInterval::default() {
                             self.replace(name, Some(rhs_range.min), Some(rhs_range.max));
                         } else {
@@ -1059,6 +1303,11 @@ impl SafetyChecker {
                     );
                 }
                 self.check_call_requires(*callee_expr, args, expr, decl, decls);
+                // The callee may have assigned globals, captured variables
+                // (through a lambda) and its reference arguments.
+                let mut clobbered = Vec::new();
+                self.collect_call_assigned_here(expr, decl, &mut clobbered);
+                self.forget_all(&clobbered);
                 IndexInterval::default()
             }
             Expr::Unop(op, expr) => {
@@ -1150,34 +1399,84 @@ impl SafetyChecker {
                 let saved_var_bounds = self.var_bounds.clone();
                 let saved_var_count = self.vars.len();
 
-                self.vars.push(Var {
-                    name: *var,
-                    ty: mk_type(Type::Int32),
-                });
-                self.add(*var, Some(start_r.min), Some(end_r.max.saturating_sub(1)));
-                // for i in 0 .. arr.len — record that i < arr.len
-                if let Expr::Field(arr_expr, field_name) = &decl.arena[*end] {
-                    if field_name.as_str() == "len" {
-                        if let Expr::Id(array_name) = &decl.arena[*arr_expr] {
-                            self.len_bounds.push(LenBound {
-                                index: *var,
-                                array: *array_name,
-                            });
+                // As for `while`: the body sees the values earlier iterations
+                // left in the variables it assigns, so check it against a loop
+                // invariant for them.
+                let mut assigned = Vec::new();
+                self.collect_may_assign(*body, decl, &mut assigned);
+
+                // A variable that holds the loop start on entry and steps by
+                // `+ 1` at most once per iteration stays at or below the loop
+                // variable, so it's below `hi` at the start of every iteration
+                // (e.g. `i` in a Lomuto partition, `var i = lo` then
+                // `for j in lo .. hi { ... i = i + 1 }`). That also means the
+                // increment can't wrap.
+                let mut trailing = Vec::new();
+                if let (Expr::Id(start_name), Expr::Id(end_name)) =
+                    (&decl.arena[*start], &decl.arena[*end])
+                {
+                    let mut call_assigned = Vec::new();
+                    self.collect_call_assigned(*body, decl, &mut call_assigned);
+                    let mut incremented = Vec::new();
+                    Self::collect_assigned_vars(*body, &decl.arena, &mut incremented);
+                    for name in incremented {
+                        if !assigned.contains(end_name)
+                            && !call_assigned.contains(&name)
+                            && !trailing.contains(&name)
+                            && Self::is_monotonic_increment(name, *body, &decl.arena)
+                            && Self::assignments_per_run(name, *body, &decl.arena) == Some(1)
+                            && Self::holds_start_on_entry(name, *start_name, expr, &decl.arena)
+                        {
+                            trailing.push(name);
                         }
                     }
                 }
-                // for i in lo .. hi where hi has a LenBound — transitive bound
-                if let Expr::Id(end_name) = &decl.arena[*end] {
-                    self.var_bounds.push(VarBound {
-                        lo: *var,
-                        hi: *end_name,
+
+                let (var, end) = (*var, *end);
+                let bind_loop_var = |s: &mut Self| {
+                    s.vars.push(Var {
+                        name: var,
+                        ty: mk_type(Type::Int32),
                     });
-                    self.propagate_len_bounds();
-                }
+                    s.add(var, Some(start_r.min), Some(end_r.max.saturating_sub(1)));
+                    // for i in 0 .. arr.len — record that i < arr.len
+                    if let Expr::Field(arr_expr, field_name) = &decl.arena[end] {
+                        if field_name.as_str() == "len" {
+                            if let Expr::Id(array_name) = &decl.arena[*arr_expr] {
+                                // `end` is evaluated once, so the bound is on
+                                // the length the array had then.
+                                if !assigned.contains(array_name) {
+                                    s.len_bounds.push(LenBound {
+                                        index: var,
+                                        array: *array_name,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    // for i in lo .. hi where hi has a LenBound — transitive
+                    // bound (only if the body leaves `hi` alone: the loop
+                    // variable is below the value `hi` had at loop entry).
+                    if let Expr::Id(end_name) = &decl.arena[end] {
+                        if !assigned.contains(end_name) {
+                            s.var_bounds.push(VarBound {
+                                lo: var,
+                                hi: *end_name,
+                            });
+                            for name in &trailing {
+                                s.var_bounds.push(VarBound {
+                                    lo: *name,
+                                    hi: *end_name,
+                                });
+                            }
+                            s.propagate_len_bounds();
+                        }
+                    }
+                };
                 // Restoring the snapshot after the body also undoes mutations
                 // inside the loop (e.g. `i = i + 1`), so they don't clobber the
                 // constraints of outer variables after the loop exits.
-                self.check_expr(*body, decl, decls);
+                self.check_loop_body(&assigned, &bind_loop_var, *body, decl, decls);
                 self.constraints = saved_constraints.clone();
                 self.len_bounds = saved_len_bounds.clone();
                 self.leq_len_bounds = saved_leq_len_bounds;
@@ -1186,7 +1485,7 @@ impl SafetyChecker {
                 self.vars.truncate(saved_var_count);
 
                 // Invalidate constraints for variables assigned inside the loop.
-                self.invalidate_assigned(*body, &decl.arena);
+                self.forget_all(&assigned);
 
                 // Recover bounds for monotonically incrementing variables.
                 // If a variable is only modified by `var = var + 1`, then:
@@ -1203,10 +1502,16 @@ impl SafetyChecker {
                 } else {
                     None
                 };
-                let mut assigned = Vec::new();
-                Self::collect_assigned_vars(*body, &decl.arena, &mut assigned);
-                for name in assigned {
-                    if !Self::is_monotonic_increment(name, *body, &decl.arena) {
+                // A call can change a variable in ways the increment check
+                // can't see.
+                let mut call_assigned = Vec::new();
+                self.collect_call_assigned(*body, decl, &mut call_assigned);
+                let mut incremented = Vec::new();
+                Self::collect_assigned_vars(*body, &decl.arena, &mut incremented);
+                for name in incremented {
+                    if !Self::is_monotonic_increment(name, *body, &decl.arena)
+                        || call_assigned.contains(&name)
+                    {
                         continue;
                     }
                     // Restore the pre-loop min bound (monotonic increase preserves it).
@@ -1228,9 +1533,9 @@ impl SafetyChecker {
                         })
                     });
                     if initialized_from_start {
-                        if let Expr::Id(end_name) = &decl.arena[*end] {
+                        if let Expr::Id(end_name) = &decl.arena[end] {
                             for b in &saved_len_bounds {
-                                if b.index == *end_name {
+                                if b.index == *end_name && !assigned.contains(&b.array) {
                                     self.len_bounds.push(LenBound {
                                         index: name,
                                         array: b.array,
@@ -1269,12 +1574,153 @@ impl SafetyChecker {
                 }
                 IndexInterval::default()
             }
+            Expr::Continue => {
+                // The next iteration starts from here, so the loop invariant
+                // has to cover these values too.
+                if let Some((names, _)) = self.loop_frames.last() {
+                    let state = names.iter().map(|n| self.interval_of(*n)).collect();
+                    self.loop_frames.last_mut().unwrap().1.push(state);
+                }
+                IndexInterval::default()
+            }
             Expr::AsTy(e, _) | Expr::Arena(e) => {
                 self.check_expr(*e, decl, decls);
                 IndexInterval::default()
             }
             _ => IndexInterval::default(),
         }
+    }
+
+    /// What the constraints say about `name`, as an `Expr::Id` lookup sees it.
+    fn interval_of(&self, name: Name) -> IndexInterval {
+        let mut r = IndexInterval::default();
+        for c in self.constraints.iter().filter(|c| c.name == name) {
+            if let Some(m) = c.min {
+                r.min = r.min.max(m);
+            }
+            if let Some(m) = c.max {
+                r.max = r.max.min(m);
+            }
+            r.non_zero |= c.non_zero;
+        }
+        r
+    }
+
+    /// Record that `name` lies in `ival`.
+    fn add_interval(&mut self, name: Name, ival: IndexInterval) {
+        let min = (ival.min != i64::MIN).then_some(ival.min);
+        let max = (ival.max != i64::MAX).then_some(ival.max);
+        if min.is_some() || max.is_some() {
+            self.add(name, min, max);
+        }
+        if ival.non_zero {
+            self.add_non_zero(name);
+        }
+    }
+
+    /// Check the body of a loop that assigns `assigned`. `enter` adds what
+    /// holds at the start of every iteration: the loop condition, or the
+    /// loop variable's range.
+    ///
+    /// The body can see values that earlier iterations left in `assigned`, so
+    /// it's checked against a loop invariant for their intervals, found by
+    /// iterating to a fixpoint from the pre-loop intervals: each pass checks
+    /// the body (with errors discarded), joins the intervals at its end and at
+    /// each `continue` into the invariant, and widens any bound that grew to
+    /// infinity so that it converges. Relational facts (`i < a.len`, `i < n`)
+    /// about `assigned` are dropped; `enter` can bring them back.
+    ///
+    /// The state afterwards is the state before. The caller still has to
+    /// forget `assigned` for the code after the loop: a `break` can leave
+    /// them outside the invariant.
+    fn check_loop_body(
+        &mut self,
+        assigned: &[Name],
+        enter: &dyn Fn(&mut Self),
+        body: ExprID,
+        decl: &FuncDecl,
+        decls: &DeclTable,
+    ) {
+        // A pass looking for an outer loop's invariant only needs the state
+        // after this loop, which is the state before it minus `assigned` —
+        // what the caller leaves. Skipping the body keeps nested loops from
+        // multiplying the passes.
+        if self.dry_run {
+            return;
+        }
+
+        let saved_vars = self.vars.len();
+        let saved_constraints = self.constraints.clone();
+        let saved_len_bounds = self.len_bounds.clone();
+        let saved_leq_len_bounds = self.leq_len_bounds.clone();
+        let saved_min_len_bounds = self.min_len_bounds.clone();
+        let saved_var_bounds = self.var_bounds.clone();
+        let restore = |s: &mut Self| {
+            s.vars.truncate(saved_vars);
+            s.constraints = saved_constraints.clone();
+            s.len_bounds = saved_len_bounds.clone();
+            s.leq_len_bounds = saved_leq_len_bounds.clone();
+            s.min_len_bounds = saved_min_len_bounds.clone();
+            s.var_bounds = saved_var_bounds.clone();
+        };
+        let start = |s: &mut Self, inv: &[IndexInterval]| {
+            s.forget_all(assigned);
+            for (name, ival) in assigned.iter().zip(inv) {
+                s.add_interval(*name, *ival);
+            }
+            enter(s);
+        };
+        let run_body = |s: &mut Self| -> Vec<Vec<IndexInterval>> {
+            s.loop_frames.push((assigned.to_vec(), vec![]));
+            s.check_expr(body, decl, decls);
+            let (_, mut states) = s.loop_frames.pop().unwrap();
+            states.push(assigned.iter().map(|n| s.interval_of(*n)).collect());
+            states
+        };
+
+        // Every pass but the last widens at least one bound to infinity or
+        // drops a non-zero fact, so this many passes always reach the
+        // fixpoint. Cap it anyway: past the cap, nothing is known.
+        const MAX_PASSES: usize = 8;
+        let mut inv: Vec<IndexInterval> = assigned.iter().map(|n| self.interval_of(*n)).collect();
+        let errors = self.errors.len();
+        self.dry_run = true;
+        let mut converged = false;
+        for _ in 0..MAX_PASSES {
+            restore(self);
+            start(self, &inv);
+            let states = run_body(self);
+            let mut next = inv.clone();
+            for state in states {
+                for (n, s) in next.iter_mut().zip(state) {
+                    *n = enclose(*n, s);
+                }
+            }
+            if next == inv {
+                converged = true;
+                break;
+            }
+            // Widen: a bound that moved keeps moving, as far as we know.
+            for (i, n) in inv.iter_mut().zip(next) {
+                if n.min < i.min {
+                    i.min = i64::MIN;
+                }
+                if n.max > i.max {
+                    i.max = i64::MAX;
+                }
+                i.non_zero &= n.non_zero;
+            }
+        }
+        self.dry_run = false;
+        self.errors.truncate(errors);
+        if !converged {
+            inv = vec![IndexInterval::default(); assigned.len()];
+        }
+
+        restore(self);
+        start(self, &inv);
+        run_body(self);
+        restore(self);
     }
 
     /// Check a lambda body. Parameters shadow any captured variable of the
@@ -1384,7 +1830,7 @@ impl SafetyChecker {
         // Assignments in the body take effect whenever the lambda is called,
         // which we can't pin down, so conservatively drop what we knew about
         // the variables it writes to.
-        self.invalidate_assigned(body, &decl.arena);
+        self.invalidate_assigned(body, decl);
     }
 
     /// Check if every assignment to `var_name` in the expression tree is of the
@@ -1415,6 +1861,53 @@ impl SafetyChecker {
             .all(|child| Self::is_monotonic_increment(var_name, *child, arena))
     }
 
+    /// Whether `var_name` holds the value of `start_name` when the `for`
+    /// loop `for_expr` starts: the statement right before the loop in its
+    /// block is `var var_name = start_name`. Nothing runs in between, and
+    /// the declaration runs again before every run of the loop.
+    fn holds_start_on_entry(
+        var_name: Name,
+        start_name: Name,
+        for_expr: ExprID,
+        arena: &ExprArena,
+    ) -> bool {
+        arena.exprs.iter().any(|e| {
+            let Expr::Block(stmts) = e else {
+                return false;
+            };
+            stmts.windows(2).any(|w| {
+                w[1] == for_expr
+                    && matches!(&arena[w[0]], Expr::Var(n, Some(init), _)
+                        if *n == var_name
+                            && matches!(&arena[*init], Expr::Id(s) if *s == start_name))
+            })
+        })
+    }
+
+    /// How many times `var_name` can be assigned in one evaluation of `expr`:
+    /// the number of assignments to it, or `None` if one is inside a loop or
+    /// lambda, which can run it any number of times.
+    fn assignments_per_run(var_name: Name, expr: ExprID, arena: &ExprArena) -> Option<usize> {
+        let repeats = matches!(
+            &arena[expr],
+            Expr::While(..) | Expr::For { .. } | Expr::Lambda { .. }
+        );
+        let mut count = 0;
+        if let Expr::Binop(Binop::Assign, lhs, _) = &arena[expr] {
+            if matches!(&arena[*lhs], Expr::Id(n) if *n == var_name) {
+                count += 1;
+            }
+        }
+        for child in arena[expr].subexprs() {
+            let n = Self::assignments_per_run(var_name, child, arena)?;
+            if repeats && n > 0 {
+                return None;
+            }
+            count += n;
+        }
+        Some(count)
+    }
+
     /// Collect all variable names that are assigned (via `=`) inside an
     /// expression tree.
     ///
@@ -1432,17 +1925,61 @@ impl SafetyChecker {
         }
     }
 
-    /// Invalidate constraints for variables that were assigned inside a loop body.
-    /// After save/restore, the restored constraints reflect pre-loop state, but
-    /// any variable mutated inside the loop could hold a different value at exit.
-    fn invalidate_assigned(&mut self, body: ExprID, arena: &ExprArena) {
-        let mut assigned = Vec::new();
-        Self::collect_assigned_vars(body, arena, &mut assigned);
-        for name in assigned {
-            self.constraints.retain(|c| c.name != name);
-            self.len_bounds.retain(|b| b.index != name);
-            self.var_bounds.retain(|b| b.lo != name);
+    /// Every variable (or struct field, as a compound `h.index` name) whose
+    /// value can change while `expr` is evaluated: the targets of `=`
+    /// anywhere in the tree, plus whatever its calls can assign — see
+    /// `collect_call_assigned`.
+    fn collect_may_assign(&self, expr: ExprID, decl: &FuncDecl, out: &mut Vec<Name>) {
+        if let Expr::Binop(Binop::Assign, lhs, _) = &decl.arena[expr] {
+            if let Some(name) = expr_constraint_name(*lhs, &decl.arena) {
+                out.push(name);
+            }
         }
+        for child in decl.arena[expr].subexprs() {
+            self.collect_may_assign(child, decl, out);
+        }
+        self.collect_call_assigned_here(expr, decl, out);
+    }
+
+    /// The variables the calls in `expr` can assign: the globals not
+    /// shadowed by a local, `lambda_assigned`, and every variable passed to a
+    /// reference parameter.
+    fn collect_call_assigned(&self, expr: ExprID, decl: &FuncDecl, out: &mut Vec<Name>) {
+        for child in decl.arena[expr].subexprs() {
+            self.collect_call_assigned(child, decl, out);
+        }
+        self.collect_call_assigned_here(expr, decl, out);
+    }
+
+    fn collect_call_assigned_here(&self, expr: ExprID, decl: &FuncDecl, out: &mut Vec<Name>) {
+        let Expr::Call(callee, args) = &decl.arena[expr] else {
+            return;
+        };
+        let globals = self
+            .globals
+            .iter()
+            .flatten()
+            .filter(|g| !self.vars.iter().any(|v| v.name == **g));
+        for name in globals.chain(&self.lambda_assigned) {
+            if !out.contains(name) {
+                out.push(*name);
+            }
+        }
+        for arg in ref_args(*callee, args, decl) {
+            if let Some(name) = expr_constraint_name(arg, &decl.arena) {
+                out.push(name);
+            }
+        }
+    }
+
+    /// Forget what we know about every variable `expr` can assign. Before a
+    /// loop body, this leaves only facts that hold on every iteration; after
+    /// a loop or a lambda, it drops facts the body may have falsified.
+    fn invalidate_assigned(&mut self, expr: ExprID, decl: &FuncDecl) -> Vec<Name> {
+        let mut assigned = Vec::new();
+        self.collect_may_assign(expr, decl, &mut assigned);
+        self.forget_all(&assigned);
+        assigned
     }
 
     /// Inject constraints from top-level `assume` declarations.
@@ -1729,8 +2266,25 @@ impl SafetyChecker {
 
             // Lambda bodies are checked against this to decide which captures
             // are still trustworthy, so it has to cover the whole function.
+            // A call can assign a global some function assigns, and anything
+            // a lambda in this function assigns.
+            if self.globals.is_none() {
+                self.globals = Some(assigned_globals(decls));
+            }
+            let mut lambda_assigned = Vec::new();
+            for e in &func_decl.arena.exprs {
+                if let Expr::Lambda { body, .. } = e {
+                    self.collect_may_assign(*body, func_decl, &mut lambda_assigned);
+                }
+            }
+            lambda_assigned.sort();
+            lambda_assigned.dedup();
+            self.lambda_assigned = lambda_assigned;
+
             self.fn_assigned.clear();
-            Self::collect_assigned_vars(body, &func_decl.arena, &mut self.fn_assigned);
+            let mut fn_assigned = Vec::new();
+            self.collect_may_assign(body, func_decl, &mut fn_assigned);
+            self.fn_assigned = fn_assigned;
 
             self.check_expr(body, &func_decl, decls);
 
@@ -1741,6 +2295,7 @@ impl SafetyChecker {
             self.min_len_bounds.clear();
             self.var_bounds.clear();
             self.fn_assigned.clear();
+            self.lambda_assigned.clear();
         }
     }
 
