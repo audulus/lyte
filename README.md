@@ -196,7 +196,7 @@ main {
 
 ### Slices
 
-Slices are dynamically-sized views into arrays, passed by reference:
+Slices are dynamically-sized views into arrays. Passing a slice shares the underlying elements with the caller:
 
 ```rust
 sum(a: [i32]) -> i32 {
