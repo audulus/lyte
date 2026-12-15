@@ -1606,6 +1606,96 @@ mod tests {
         assert!(errors[0].contains("else-if chain is too long"), "{:?}", errors);
     }
 
+    /// Checks `code` on a small thread and returns its errors.
+    fn check_errors(code: String) -> Vec<String> {
+        on_small_thread(move || {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.parse(&code, "macros.lyte");
+            compiler.check();
+            compiler.last_errors.clone()
+        })
+    }
+
+    /// `count` macros, each wrapping a call to the next in `wrap`. The last
+    /// one returns its argument.
+    fn macro_chain(count: usize, wrap: impl Fn(String) -> String) -> String {
+        (0..count)
+            .map(|k| {
+                let inner = if k + 1 < count {
+                    format!("@m{}(z)", k + 1)
+                } else {
+                    "z".into()
+                };
+                format!("macro m{k}(z) {{\n {}\n}}\n", wrap(inner))
+            })
+            .collect()
+    }
+
+    /// Macros that each stay within the parser's limits but invoke each
+    /// other inside nesting or a chain compose past them: one located
+    /// error after expansion, not a stack overflow in a later pass. Without
+    /// the check these crash `check` in a debug build even on the 64 MB
+    /// compiler stack.
+    #[test]
+    fn composed_macros_past_limits_are_an_error() {
+        let blocks = |inner: String| format!("{}{inner}{}", "{ ".repeat(250), " }".repeat(250));
+        let chain = |inner: String| {
+            let branches: String = (1..1000).map(|i| format!(" else if z == {i} {{ {i} }}")).collect();
+            format!("if z == 0 {{ 0 }}{branches} else {{ {inner} }}")
+        };
+        let main = "main {\n var z = 1\n let s = @m0(z)\n}\n";
+        let errors = check_errors(macro_chain(40, blocks) + main);
+        assert_eq!(errors.len(), 1, "{:?}", errors);
+        assert!(errors[0].contains("nesting is too deep after macro expansion"), "{:?}", errors);
+        // Reported in the second macro: main's braces, m0's body and its 250
+        // blocks are 252 levels, so m1's body and its fourth block pass 256.
+        assert!(errors[0].starts_with("macros.lyte:5:"), "{:?}", errors);
+
+        let errors = check_errors(macro_chain(40, chain) + main);
+        assert_eq!(errors.len(), 1, "{:?}", errors);
+        assert!(errors[0].contains("else-if chain is too long after macro expansion"), "{:?}", errors);
+    }
+
+    /// A macro argument is shared by every use of its parameter, so the
+    /// expansion is a DAG with exponentially many paths. The check visits
+    /// each node once: 300 macros that each use their argument twice are
+    /// measured (and rejected) without walking 2^300 paths.
+    #[test]
+    fn composed_macros_with_shared_arguments_are_measured_once() {
+        let defs: String = (0..300)
+            .map(|k| format!("macro d{k}(x) {{\n @d{}({{ x + x }})\n}}\n", k + 1))
+            .collect();
+        let code = defs + "macro d300(x) {\n x\n}\nmain {\n var z = 1\n let s = @d0(z)\n}\n";
+        let errors = check_errors(code);
+        assert_eq!(errors.len(), 1, "{:?}", errors);
+        assert!(errors[0].contains("nesting is too deep after macro expansion"), "{:?}", errors);
+    }
+
+    /// Code at both parser limits still compiles when it also expands a
+    /// macro, so the check only rejects what composition adds. A call at the
+    /// deepest point the parser accepts: main's braces and 254 nested `if`s
+    /// are 255 levels, and the call's parentheses the 256th (the expanded
+    /// body's braces take their place). And a 1,024-`else if` chain whose
+    /// last branch expands one.
+    #[test]
+    fn macros_within_limits_compile() {
+        let n = crate::parser::MAX_NESTING_DEPTH as usize - 2;
+        let code = format!(
+            "macro set(x, v) {{\n x = v\n}}\nmain {{\n var z = 1\n var s = 0\n{}@set(s, 7)\n{}}}\n",
+            "if (z > 0) {\n".repeat(n),
+            "}\n".repeat(n)
+        );
+        on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
+
+        let n = crate::parser::MAX_ELSE_IF_CHAIN as usize;
+        let branches: String = (1..n).map(|i| format!(" else if z == {i} {{ s = {i} }}")).collect();
+        let code = format!(
+            "macro set(x, v) {{\n x = v\n}}\nmain {{\n var z = {n}\n var s = 0\n if z == 0 {{ s = 0 }}{branches} else if z == {n} {{ @set(s, {n}) }}\n assert(s == {n})\n}}\n"
+        );
+        on_small_thread(move || compile_and_run_vm(code)).expect("compiles and runs");
+    }
+
     /// Past the limit is a located parse error, not a crash, however deep:
     /// for brackets, unary operators and lambdas, which all recurse.
     #[test]

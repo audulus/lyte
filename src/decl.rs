@@ -164,7 +164,132 @@ impl FuncDecl {
             }
             i += 1;
         }
+        if expansion_count > 0 {
+            let roots: Vec<ExprID> = self.body.iter().chain(&self.requires).copied().collect();
+            check_expanded_nesting(&self.arena, &roots)?;
+        }
         Ok(())
+    }
+}
+
+/// The parser bounds nesting per parsed body (`parser::MAX_NESTING_DEPTH`,
+/// `parser::MAX_ELSE_IF_CHAIN`), but macros are expanded into their call
+/// sites afterwards, so macros that invoke each other inside brackets or
+/// chains can compose a tree deeper than either limit, which later passes
+/// would overflow the stack recursing through. This measures the expanded
+/// trees under `roots` the way the parser counts and reports where the
+/// first limit is exceeded.
+///
+/// Each edge counts as the parser does: one nesting level into a block's
+/// statements, call or struct-literal arguments, an index, array or tuple
+/// elements, a unary operand or a lambda body; one `else if` into an `If`
+/// that is another `If`'s else branch. Edges the parser doesn't count
+/// (binary operands, callees, field bases, conditions in parentheses,
+/// which leave no node) count zero, so code the parser accepts never
+/// measures past either limit, and only composed macros can.
+///
+/// Iterative, since the trees may be too deep to recurse through, and
+/// memoized per node, since a macro argument is shared by every use of its
+/// parameter: the expansion is a DAG, possibly with exponentially many paths.
+pub fn check_expanded_nesting(arena: &ExprArena, roots: &[ExprID]) -> Result<(), (Loc, String)> {
+    use crate::parser::{MAX_ELSE_IF_CHAIN, MAX_NESTING_DEPTH};
+
+    // For each node: the most nesting levels and `else if`s on any path
+    // below it, computed in post-order.
+    let mut heights: Vec<Option<(u32, u32)>> = vec![None; arena.exprs.len()];
+    for &root in roots {
+        let mut stack = vec![(root, false)];
+        while let Some((id, children_done)) = stack.pop() {
+            if heights[id].is_some() {
+                continue;
+            }
+            let edges = nesting_edges(arena, id);
+            if children_done {
+                let mut h = (0u32, 0u32);
+                for (child, nest, else_if) in edges {
+                    let (cn, ce) = heights[child].expect("child height computed");
+                    h.0 = h.0.max(cn.saturating_add(nest));
+                    h.1 = h.1.max(ce.saturating_add(else_if));
+                }
+                heights[id] = Some(h);
+            } else {
+                stack.push((id, true));
+                for (child, _, _) in edges {
+                    if heights[child].is_none() {
+                        stack.push((child, false));
+                    }
+                }
+            }
+        }
+    }
+
+    // Past a limit, follow a deepest path down from the root to the node
+    // where the count first exceeds it, and report there.
+    let locate = |root: ExprID, pick: fn(u32, u32) -> u32, limit: u32| -> Loc {
+        let height = |id: ExprID| {
+            let (n, e) = heights[id].expect("height computed");
+            pick(n, e)
+        };
+        let (mut id, mut count) = (root, 0u32);
+        loop {
+            let (child, n, e) = nesting_edges(arena, id)
+                .into_iter()
+                .max_by_key(|&(c, n, e)| height(c).saturating_add(pick(n, e)))
+                .expect("a node past the limit has children");
+            count += pick(n, e);
+            if count > limit {
+                return arena.locs[child];
+            }
+            id = child;
+        }
+    };
+    for &root in roots {
+        let (nest, else_if) = heights[root].expect("height computed");
+        if nest > MAX_NESTING_DEPTH {
+            return Err((
+                locate(root, |n, _| n, MAX_NESTING_DEPTH),
+                format!(
+                    "nesting is too deep after macro expansion (more than {} levels)",
+                    MAX_NESTING_DEPTH
+                ),
+            ));
+        }
+        if else_if > MAX_ELSE_IF_CHAIN {
+            return Err((
+                locate(root, |_, e| e, MAX_ELSE_IF_CHAIN),
+                format!(
+                    "else-if chain is too long after macro expansion (more than {} `else if`s, counting enclosing chains)",
+                    MAX_ELSE_IF_CHAIN
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// An expression's children, each with the nesting levels and `else if`s
+/// the parser counts for it (see `check_expanded_nesting`).
+fn nesting_edges(arena: &ExprArena, id: ExprID) -> Vec<(ExprID, u32, u32)> {
+    let expr = &arena.exprs[id];
+    let level = |ids: &[ExprID]| ids.iter().map(|&c| (c, 1, 0)).collect::<Vec<_>>();
+    match expr {
+        Expr::Block(es) | Expr::Tuple(es) | Expr::ArrayLiteral(es) | Expr::Macro(_, es) => {
+            level(es)
+        }
+        Expr::Call(f, args) => {
+            let mut v = vec![(*f, 0, 0)];
+            v.extend(level(args));
+            v
+        }
+        Expr::StructLit(_, fields) => fields.iter().map(|(_, e)| (*e, 1, 0)).collect(),
+        Expr::ArrayIndex(a, i) => vec![(*a, 0, 0), (*i, 1, 0)],
+        Expr::Array(t, s) => level(&[*t, *s]),
+        Expr::Unop(_, e) | Expr::Lambda { body: e, .. } => vec![(*e, 1, 0)],
+        Expr::If(c, t, Some(el)) => {
+            let else_if = matches!(arena.exprs[*el], Expr::If(..)) as u32;
+            vec![(*c, 0, 0), (*t, 0, 0), (*el, 0, else_if)]
+        }
+        _ => expr.subexprs().into_iter().map(|c| (c, 0, 0)).collect(),
     }
 }
 
