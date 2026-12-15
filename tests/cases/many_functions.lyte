@@ -1,0 +1,532 @@
+// expected stdout:
+// compilation successful
+// 33670
+
+// More functions than the register VM's 8-bit CALL index holds: calls to
+// functions past index 255 use the wide CALL encoding.
+
+add_0(x: i32) → i32 { return x + 0 }
+add_1(x: i32) → i32 { return x + 1 }
+add_2(x: i32) → i32 { return x + 2 }
+add_3(x: i32) → i32 { return x + 3 }
+add_4(x: i32) → i32 { return x + 4 }
+add_5(x: i32) → i32 { return x + 5 }
+add_6(x: i32) → i32 { return x + 6 }
+add_7(x: i32) → i32 { return x + 7 }
+add_8(x: i32) → i32 { return x + 8 }
+add_9(x: i32) → i32 { return x + 9 }
+add_10(x: i32) → i32 { return x + 10 }
+add_11(x: i32) → i32 { return x + 11 }
+add_12(x: i32) → i32 { return x + 12 }
+add_13(x: i32) → i32 { return x + 13 }
+add_14(x: i32) → i32 { return x + 14 }
+add_15(x: i32) → i32 { return x + 15 }
+add_16(x: i32) → i32 { return x + 16 }
+add_17(x: i32) → i32 { return x + 17 }
+add_18(x: i32) → i32 { return x + 18 }
+add_19(x: i32) → i32 { return x + 19 }
+add_20(x: i32) → i32 { return x + 20 }
+add_21(x: i32) → i32 { return x + 21 }
+add_22(x: i32) → i32 { return x + 22 }
+add_23(x: i32) → i32 { return x + 23 }
+add_24(x: i32) → i32 { return x + 24 }
+add_25(x: i32) → i32 { return x + 25 }
+add_26(x: i32) → i32 { return x + 26 }
+add_27(x: i32) → i32 { return x + 27 }
+add_28(x: i32) → i32 { return x + 28 }
+add_29(x: i32) → i32 { return x + 29 }
+add_30(x: i32) → i32 { return x + 30 }
+add_31(x: i32) → i32 { return x + 31 }
+add_32(x: i32) → i32 { return x + 32 }
+add_33(x: i32) → i32 { return x + 33 }
+add_34(x: i32) → i32 { return x + 34 }
+add_35(x: i32) → i32 { return x + 35 }
+add_36(x: i32) → i32 { return x + 36 }
+add_37(x: i32) → i32 { return x + 37 }
+add_38(x: i32) → i32 { return x + 38 }
+add_39(x: i32) → i32 { return x + 39 }
+add_40(x: i32) → i32 { return x + 40 }
+add_41(x: i32) → i32 { return x + 41 }
+add_42(x: i32) → i32 { return x + 42 }
+add_43(x: i32) → i32 { return x + 43 }
+add_44(x: i32) → i32 { return x + 44 }
+add_45(x: i32) → i32 { return x + 45 }
+add_46(x: i32) → i32 { return x + 46 }
+add_47(x: i32) → i32 { return x + 47 }
+add_48(x: i32) → i32 { return x + 48 }
+add_49(x: i32) → i32 { return x + 49 }
+add_50(x: i32) → i32 { return x + 50 }
+add_51(x: i32) → i32 { return x + 51 }
+add_52(x: i32) → i32 { return x + 52 }
+add_53(x: i32) → i32 { return x + 53 }
+add_54(x: i32) → i32 { return x + 54 }
+add_55(x: i32) → i32 { return x + 55 }
+add_56(x: i32) → i32 { return x + 56 }
+add_57(x: i32) → i32 { return x + 57 }
+add_58(x: i32) → i32 { return x + 58 }
+add_59(x: i32) → i32 { return x + 59 }
+add_60(x: i32) → i32 { return x + 60 }
+add_61(x: i32) → i32 { return x + 61 }
+add_62(x: i32) → i32 { return x + 62 }
+add_63(x: i32) → i32 { return x + 63 }
+add_64(x: i32) → i32 { return x + 64 }
+add_65(x: i32) → i32 { return x + 65 }
+add_66(x: i32) → i32 { return x + 66 }
+add_67(x: i32) → i32 { return x + 67 }
+add_68(x: i32) → i32 { return x + 68 }
+add_69(x: i32) → i32 { return x + 69 }
+add_70(x: i32) → i32 { return x + 70 }
+add_71(x: i32) → i32 { return x + 71 }
+add_72(x: i32) → i32 { return x + 72 }
+add_73(x: i32) → i32 { return x + 73 }
+add_74(x: i32) → i32 { return x + 74 }
+add_75(x: i32) → i32 { return x + 75 }
+add_76(x: i32) → i32 { return x + 76 }
+add_77(x: i32) → i32 { return x + 77 }
+add_78(x: i32) → i32 { return x + 78 }
+add_79(x: i32) → i32 { return x + 79 }
+add_80(x: i32) → i32 { return x + 80 }
+add_81(x: i32) → i32 { return x + 81 }
+add_82(x: i32) → i32 { return x + 82 }
+add_83(x: i32) → i32 { return x + 83 }
+add_84(x: i32) → i32 { return x + 84 }
+add_85(x: i32) → i32 { return x + 85 }
+add_86(x: i32) → i32 { return x + 86 }
+add_87(x: i32) → i32 { return x + 87 }
+add_88(x: i32) → i32 { return x + 88 }
+add_89(x: i32) → i32 { return x + 89 }
+add_90(x: i32) → i32 { return x + 90 }
+add_91(x: i32) → i32 { return x + 91 }
+add_92(x: i32) → i32 { return x + 92 }
+add_93(x: i32) → i32 { return x + 93 }
+add_94(x: i32) → i32 { return x + 94 }
+add_95(x: i32) → i32 { return x + 95 }
+add_96(x: i32) → i32 { return x + 96 }
+add_97(x: i32) → i32 { return x + 97 }
+add_98(x: i32) → i32 { return x + 98 }
+add_99(x: i32) → i32 { return x + 99 }
+add_100(x: i32) → i32 { return x + 100 }
+add_101(x: i32) → i32 { return x + 101 }
+add_102(x: i32) → i32 { return x + 102 }
+add_103(x: i32) → i32 { return x + 103 }
+add_104(x: i32) → i32 { return x + 104 }
+add_105(x: i32) → i32 { return x + 105 }
+add_106(x: i32) → i32 { return x + 106 }
+add_107(x: i32) → i32 { return x + 107 }
+add_108(x: i32) → i32 { return x + 108 }
+add_109(x: i32) → i32 { return x + 109 }
+add_110(x: i32) → i32 { return x + 110 }
+add_111(x: i32) → i32 { return x + 111 }
+add_112(x: i32) → i32 { return x + 112 }
+add_113(x: i32) → i32 { return x + 113 }
+add_114(x: i32) → i32 { return x + 114 }
+add_115(x: i32) → i32 { return x + 115 }
+add_116(x: i32) → i32 { return x + 116 }
+add_117(x: i32) → i32 { return x + 117 }
+add_118(x: i32) → i32 { return x + 118 }
+add_119(x: i32) → i32 { return x + 119 }
+add_120(x: i32) → i32 { return x + 120 }
+add_121(x: i32) → i32 { return x + 121 }
+add_122(x: i32) → i32 { return x + 122 }
+add_123(x: i32) → i32 { return x + 123 }
+add_124(x: i32) → i32 { return x + 124 }
+add_125(x: i32) → i32 { return x + 125 }
+add_126(x: i32) → i32 { return x + 126 }
+add_127(x: i32) → i32 { return x + 127 }
+add_128(x: i32) → i32 { return x + 128 }
+add_129(x: i32) → i32 { return x + 129 }
+add_130(x: i32) → i32 { return x + 130 }
+add_131(x: i32) → i32 { return x + 131 }
+add_132(x: i32) → i32 { return x + 132 }
+add_133(x: i32) → i32 { return x + 133 }
+add_134(x: i32) → i32 { return x + 134 }
+add_135(x: i32) → i32 { return x + 135 }
+add_136(x: i32) → i32 { return x + 136 }
+add_137(x: i32) → i32 { return x + 137 }
+add_138(x: i32) → i32 { return x + 138 }
+add_139(x: i32) → i32 { return x + 139 }
+add_140(x: i32) → i32 { return x + 140 }
+add_141(x: i32) → i32 { return x + 141 }
+add_142(x: i32) → i32 { return x + 142 }
+add_143(x: i32) → i32 { return x + 143 }
+add_144(x: i32) → i32 { return x + 144 }
+add_145(x: i32) → i32 { return x + 145 }
+add_146(x: i32) → i32 { return x + 146 }
+add_147(x: i32) → i32 { return x + 147 }
+add_148(x: i32) → i32 { return x + 148 }
+add_149(x: i32) → i32 { return x + 149 }
+add_150(x: i32) → i32 { return x + 150 }
+add_151(x: i32) → i32 { return x + 151 }
+add_152(x: i32) → i32 { return x + 152 }
+add_153(x: i32) → i32 { return x + 153 }
+add_154(x: i32) → i32 { return x + 154 }
+add_155(x: i32) → i32 { return x + 155 }
+add_156(x: i32) → i32 { return x + 156 }
+add_157(x: i32) → i32 { return x + 157 }
+add_158(x: i32) → i32 { return x + 158 }
+add_159(x: i32) → i32 { return x + 159 }
+add_160(x: i32) → i32 { return x + 160 }
+add_161(x: i32) → i32 { return x + 161 }
+add_162(x: i32) → i32 { return x + 162 }
+add_163(x: i32) → i32 { return x + 163 }
+add_164(x: i32) → i32 { return x + 164 }
+add_165(x: i32) → i32 { return x + 165 }
+add_166(x: i32) → i32 { return x + 166 }
+add_167(x: i32) → i32 { return x + 167 }
+add_168(x: i32) → i32 { return x + 168 }
+add_169(x: i32) → i32 { return x + 169 }
+add_170(x: i32) → i32 { return x + 170 }
+add_171(x: i32) → i32 { return x + 171 }
+add_172(x: i32) → i32 { return x + 172 }
+add_173(x: i32) → i32 { return x + 173 }
+add_174(x: i32) → i32 { return x + 174 }
+add_175(x: i32) → i32 { return x + 175 }
+add_176(x: i32) → i32 { return x + 176 }
+add_177(x: i32) → i32 { return x + 177 }
+add_178(x: i32) → i32 { return x + 178 }
+add_179(x: i32) → i32 { return x + 179 }
+add_180(x: i32) → i32 { return x + 180 }
+add_181(x: i32) → i32 { return x + 181 }
+add_182(x: i32) → i32 { return x + 182 }
+add_183(x: i32) → i32 { return x + 183 }
+add_184(x: i32) → i32 { return x + 184 }
+add_185(x: i32) → i32 { return x + 185 }
+add_186(x: i32) → i32 { return x + 186 }
+add_187(x: i32) → i32 { return x + 187 }
+add_188(x: i32) → i32 { return x + 188 }
+add_189(x: i32) → i32 { return x + 189 }
+add_190(x: i32) → i32 { return x + 190 }
+add_191(x: i32) → i32 { return x + 191 }
+add_192(x: i32) → i32 { return x + 192 }
+add_193(x: i32) → i32 { return x + 193 }
+add_194(x: i32) → i32 { return x + 194 }
+add_195(x: i32) → i32 { return x + 195 }
+add_196(x: i32) → i32 { return x + 196 }
+add_197(x: i32) → i32 { return x + 197 }
+add_198(x: i32) → i32 { return x + 198 }
+add_199(x: i32) → i32 { return x + 199 }
+add_200(x: i32) → i32 { return x + 200 }
+add_201(x: i32) → i32 { return x + 201 }
+add_202(x: i32) → i32 { return x + 202 }
+add_203(x: i32) → i32 { return x + 203 }
+add_204(x: i32) → i32 { return x + 204 }
+add_205(x: i32) → i32 { return x + 205 }
+add_206(x: i32) → i32 { return x + 206 }
+add_207(x: i32) → i32 { return x + 207 }
+add_208(x: i32) → i32 { return x + 208 }
+add_209(x: i32) → i32 { return x + 209 }
+add_210(x: i32) → i32 { return x + 210 }
+add_211(x: i32) → i32 { return x + 211 }
+add_212(x: i32) → i32 { return x + 212 }
+add_213(x: i32) → i32 { return x + 213 }
+add_214(x: i32) → i32 { return x + 214 }
+add_215(x: i32) → i32 { return x + 215 }
+add_216(x: i32) → i32 { return x + 216 }
+add_217(x: i32) → i32 { return x + 217 }
+add_218(x: i32) → i32 { return x + 218 }
+add_219(x: i32) → i32 { return x + 219 }
+add_220(x: i32) → i32 { return x + 220 }
+add_221(x: i32) → i32 { return x + 221 }
+add_222(x: i32) → i32 { return x + 222 }
+add_223(x: i32) → i32 { return x + 223 }
+add_224(x: i32) → i32 { return x + 224 }
+add_225(x: i32) → i32 { return x + 225 }
+add_226(x: i32) → i32 { return x + 226 }
+add_227(x: i32) → i32 { return x + 227 }
+add_228(x: i32) → i32 { return x + 228 }
+add_229(x: i32) → i32 { return x + 229 }
+add_230(x: i32) → i32 { return x + 230 }
+add_231(x: i32) → i32 { return x + 231 }
+add_232(x: i32) → i32 { return x + 232 }
+add_233(x: i32) → i32 { return x + 233 }
+add_234(x: i32) → i32 { return x + 234 }
+add_235(x: i32) → i32 { return x + 235 }
+add_236(x: i32) → i32 { return x + 236 }
+add_237(x: i32) → i32 { return x + 237 }
+add_238(x: i32) → i32 { return x + 238 }
+add_239(x: i32) → i32 { return x + 239 }
+add_240(x: i32) → i32 { return x + 240 }
+add_241(x: i32) → i32 { return x + 241 }
+add_242(x: i32) → i32 { return x + 242 }
+add_243(x: i32) → i32 { return x + 243 }
+add_244(x: i32) → i32 { return x + 244 }
+add_245(x: i32) → i32 { return x + 245 }
+add_246(x: i32) → i32 { return x + 246 }
+add_247(x: i32) → i32 { return x + 247 }
+add_248(x: i32) → i32 { return x + 248 }
+add_249(x: i32) → i32 { return x + 249 }
+add_250(x: i32) → i32 { return x + 250 }
+add_251(x: i32) → i32 { return x + 251 }
+add_252(x: i32) → i32 { return x + 252 }
+add_253(x: i32) → i32 { return x + 253 }
+add_254(x: i32) → i32 { return x + 254 }
+add_255(x: i32) → i32 { return x + 255 }
+add_256(x: i32) → i32 { return x + 256 }
+add_257(x: i32) → i32 { return x + 257 }
+add_258(x: i32) → i32 { return x + 258 }
+add_259(x: i32) → i32 { return x + 259 }
+
+main {
+ var s = 0
+ s = add_0(s)
+ s = add_1(s)
+ s = add_2(s)
+ s = add_3(s)
+ s = add_4(s)
+ s = add_5(s)
+ s = add_6(s)
+ s = add_7(s)
+ s = add_8(s)
+ s = add_9(s)
+ s = add_10(s)
+ s = add_11(s)
+ s = add_12(s)
+ s = add_13(s)
+ s = add_14(s)
+ s = add_15(s)
+ s = add_16(s)
+ s = add_17(s)
+ s = add_18(s)
+ s = add_19(s)
+ s = add_20(s)
+ s = add_21(s)
+ s = add_22(s)
+ s = add_23(s)
+ s = add_24(s)
+ s = add_25(s)
+ s = add_26(s)
+ s = add_27(s)
+ s = add_28(s)
+ s = add_29(s)
+ s = add_30(s)
+ s = add_31(s)
+ s = add_32(s)
+ s = add_33(s)
+ s = add_34(s)
+ s = add_35(s)
+ s = add_36(s)
+ s = add_37(s)
+ s = add_38(s)
+ s = add_39(s)
+ s = add_40(s)
+ s = add_41(s)
+ s = add_42(s)
+ s = add_43(s)
+ s = add_44(s)
+ s = add_45(s)
+ s = add_46(s)
+ s = add_47(s)
+ s = add_48(s)
+ s = add_49(s)
+ s = add_50(s)
+ s = add_51(s)
+ s = add_52(s)
+ s = add_53(s)
+ s = add_54(s)
+ s = add_55(s)
+ s = add_56(s)
+ s = add_57(s)
+ s = add_58(s)
+ s = add_59(s)
+ s = add_60(s)
+ s = add_61(s)
+ s = add_62(s)
+ s = add_63(s)
+ s = add_64(s)
+ s = add_65(s)
+ s = add_66(s)
+ s = add_67(s)
+ s = add_68(s)
+ s = add_69(s)
+ s = add_70(s)
+ s = add_71(s)
+ s = add_72(s)
+ s = add_73(s)
+ s = add_74(s)
+ s = add_75(s)
+ s = add_76(s)
+ s = add_77(s)
+ s = add_78(s)
+ s = add_79(s)
+ s = add_80(s)
+ s = add_81(s)
+ s = add_82(s)
+ s = add_83(s)
+ s = add_84(s)
+ s = add_85(s)
+ s = add_86(s)
+ s = add_87(s)
+ s = add_88(s)
+ s = add_89(s)
+ s = add_90(s)
+ s = add_91(s)
+ s = add_92(s)
+ s = add_93(s)
+ s = add_94(s)
+ s = add_95(s)
+ s = add_96(s)
+ s = add_97(s)
+ s = add_98(s)
+ s = add_99(s)
+ s = add_100(s)
+ s = add_101(s)
+ s = add_102(s)
+ s = add_103(s)
+ s = add_104(s)
+ s = add_105(s)
+ s = add_106(s)
+ s = add_107(s)
+ s = add_108(s)
+ s = add_109(s)
+ s = add_110(s)
+ s = add_111(s)
+ s = add_112(s)
+ s = add_113(s)
+ s = add_114(s)
+ s = add_115(s)
+ s = add_116(s)
+ s = add_117(s)
+ s = add_118(s)
+ s = add_119(s)
+ s = add_120(s)
+ s = add_121(s)
+ s = add_122(s)
+ s = add_123(s)
+ s = add_124(s)
+ s = add_125(s)
+ s = add_126(s)
+ s = add_127(s)
+ s = add_128(s)
+ s = add_129(s)
+ s = add_130(s)
+ s = add_131(s)
+ s = add_132(s)
+ s = add_133(s)
+ s = add_134(s)
+ s = add_135(s)
+ s = add_136(s)
+ s = add_137(s)
+ s = add_138(s)
+ s = add_139(s)
+ s = add_140(s)
+ s = add_141(s)
+ s = add_142(s)
+ s = add_143(s)
+ s = add_144(s)
+ s = add_145(s)
+ s = add_146(s)
+ s = add_147(s)
+ s = add_148(s)
+ s = add_149(s)
+ s = add_150(s)
+ s = add_151(s)
+ s = add_152(s)
+ s = add_153(s)
+ s = add_154(s)
+ s = add_155(s)
+ s = add_156(s)
+ s = add_157(s)
+ s = add_158(s)
+ s = add_159(s)
+ s = add_160(s)
+ s = add_161(s)
+ s = add_162(s)
+ s = add_163(s)
+ s = add_164(s)
+ s = add_165(s)
+ s = add_166(s)
+ s = add_167(s)
+ s = add_168(s)
+ s = add_169(s)
+ s = add_170(s)
+ s = add_171(s)
+ s = add_172(s)
+ s = add_173(s)
+ s = add_174(s)
+ s = add_175(s)
+ s = add_176(s)
+ s = add_177(s)
+ s = add_178(s)
+ s = add_179(s)
+ s = add_180(s)
+ s = add_181(s)
+ s = add_182(s)
+ s = add_183(s)
+ s = add_184(s)
+ s = add_185(s)
+ s = add_186(s)
+ s = add_187(s)
+ s = add_188(s)
+ s = add_189(s)
+ s = add_190(s)
+ s = add_191(s)
+ s = add_192(s)
+ s = add_193(s)
+ s = add_194(s)
+ s = add_195(s)
+ s = add_196(s)
+ s = add_197(s)
+ s = add_198(s)
+ s = add_199(s)
+ s = add_200(s)
+ s = add_201(s)
+ s = add_202(s)
+ s = add_203(s)
+ s = add_204(s)
+ s = add_205(s)
+ s = add_206(s)
+ s = add_207(s)
+ s = add_208(s)
+ s = add_209(s)
+ s = add_210(s)
+ s = add_211(s)
+ s = add_212(s)
+ s = add_213(s)
+ s = add_214(s)
+ s = add_215(s)
+ s = add_216(s)
+ s = add_217(s)
+ s = add_218(s)
+ s = add_219(s)
+ s = add_220(s)
+ s = add_221(s)
+ s = add_222(s)
+ s = add_223(s)
+ s = add_224(s)
+ s = add_225(s)
+ s = add_226(s)
+ s = add_227(s)
+ s = add_228(s)
+ s = add_229(s)
+ s = add_230(s)
+ s = add_231(s)
+ s = add_232(s)
+ s = add_233(s)
+ s = add_234(s)
+ s = add_235(s)
+ s = add_236(s)
+ s = add_237(s)
+ s = add_238(s)
+ s = add_239(s)
+ s = add_240(s)
+ s = add_241(s)
+ s = add_242(s)
+ s = add_243(s)
+ s = add_244(s)
+ s = add_245(s)
+ s = add_246(s)
+ s = add_247(s)
+ s = add_248(s)
+ s = add_249(s)
+ s = add_250(s)
+ s = add_251(s)
+ s = add_252(s)
+ s = add_253(s)
+ s = add_254(s)
+ s = add_255(s)
+ s = add_256(s)
+ s = add_257(s)
+ s = add_258(s)
+ s = add_259(s)
+ print(s)
+}
