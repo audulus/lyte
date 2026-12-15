@@ -1,0 +1,11 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/struct_numeric_field.lyte:10:12: no such field: 0
+//         print(s.0)
+//                ^
+struct S { x: i32 }
+
+main {
+    var s: S
+    print(s.0)
+}

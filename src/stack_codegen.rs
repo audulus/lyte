@@ -1816,7 +1816,13 @@ impl<'a> FunctionTranslator<'a> {
 
         // For Func type field assignment, only copy func_idx (8 bytes).
         if matches!(&*lhs_ty, Type::Func(_, _)) {
-            if matches!(&self.decl.arena.exprs[lhs_id], Expr::Field(_, _)) {
+            // Tuple elements hold the full fat pointer, so only struct fields
+            // take this path.
+            let struct_field = match &self.decl.arena.exprs[lhs_id] {
+                Expr::Field(base, _) => matches!(&*self.expr_type(*base), Type::Name(_, _)),
+                _ => false,
+            };
+            if struct_field {
                 // rhs is a fat pointer address; load func_idx and store.
                 func.emit(StackOp::Load64); // load func_idx from value (which is fat ptr addr)
                 func.emit(StackOp::Store64);
@@ -1951,6 +1957,10 @@ impl<'a> FunctionTranslator<'a> {
                         let offset = s.field_offset(&name, self.decls, &inst);
                         func.emit(StackOp::PtrAddImm(offset));
                     }
+                } else if let Type::Tuple(elem_types) = &*lhs_ty {
+                    let (_, offset) =
+                        crate::types::tuple_field_offset(elem_types, &name, self.decls);
+                    func.emit(StackOp::IAddImm(offset));
                 }
             }
 
@@ -2853,11 +2863,7 @@ impl<'a> FunctionTranslator<'a> {
             }
         } else if let Type::Tuple(elem_types) = &*lhs_ty {
             // Tuple field access: x.0, x.1, etc.
-            let index: usize = name.parse().expect("tuple field should be numeric");
-            let mut offset = 0i32;
-            for i in 0..index {
-                offset += elem_types[i].size(self.decls) as i32;
-            }
+            let (index, offset) = crate::types::tuple_field_offset(elem_types, &name, self.decls);
             let elem_ty = &elem_types[index];
             if self.is_ptr_type(elem_ty) {
                 func.emit(StackOp::PtrAddImm(offset));

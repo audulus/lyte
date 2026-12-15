@@ -1,0 +1,51 @@
+// Integer `/` and `%` on signed and unsigned operands. Signed division
+// truncates toward zero and `%` takes the sign of the dividend. `MIN / -1`
+// wraps to `MIN` and `MIN % -1` is 0. Unsigned division of values with the
+// top bit set must not be treated as signed. (Issue #113.)
+// expected stdout:
+// compilation successful
+// -3
+// -1
+// -3
+// 1
+// 3
+// -1
+// -2147483648
+// 0
+// 7
+// 0
+// 1333333333
+// 3
+// 2147483647
+// 1
+
+d(a: i32, b: i32) -> i32 { if b != 0 { a / b } else { 0 } }
+m(a: i32, b: i32) -> i32 { if b != 0 { a % b } else { 0 } }
+
+du(a: u32, b: u32) -> u32 { if b != 0u32 { a / b } else { 0u32 } }
+mu(a: u32, b: u32) -> u32 { if b != 0u32 { a % b } else { 0u32 } }
+
+main {
+    // Negative operands.
+    print(d(0-7, 2))
+    print(m(0-7, 2))
+    print(d(7, 0-2))
+    print(m(7, 0-2))
+    print(d(0-7, 0-2))
+    print(m(0-7, 0-2))
+
+    // i32::MIN / -1 wraps to i32::MIN, and i32::MIN % -1 is 0.
+    let min = 0 - 2147483647 - 1
+    print(d(min, 0-1))
+    print(m(min, 0-1))
+
+    // Division by -1 of other values.
+    print(d(0-7, 0-1))
+    print(m(7, 0-1))
+
+    // u32 values with the top bit set.
+    print(du(4000000000u32, 3u32) as i32)
+    print(mu(4000000000u32, 7u32) as i32)
+    print(du(4294967295u32, 2u32) as i32)
+    print(mu(4294967295u32, 2u32) as i32)
+}

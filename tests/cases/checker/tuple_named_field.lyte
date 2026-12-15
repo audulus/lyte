@@ -1,0 +1,9 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/tuple_named_field.lyte:8:12: no such field foo on tuple (i32, i32)
+//         print(t.foo)
+//                ^
+main {
+    var t = (1, 2)
+    print(t.foo)
+}
