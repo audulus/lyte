@@ -37,13 +37,13 @@
 //     29: SinF32 { dst: 6, src: 8 }
 //     30: FMulAdd { dst: 7, a: 5, b: 6, c: 4 }
 //     31: LoadImm { dst: 4, value: 4 }
-//     32: IMul { dst: 5, a: 3, b: 4 }
-//     33: IAdd { dst: 4, a: 12, b: 5 }
+//     32: PtrMul { dst: 5, a: 3, b: 4 }
+//     33: PtrAdd { dst: 4, a: 12, b: 5 }
 //     34: Store32 { addr: 4, src: 7 }
 //     35: LoadF32 { dst: 4, value: 0.0 }
 //     36: LoadImm { dst: 5, value: 4 }
-//     37: IMul { dst: 6, a: 3, b: 5 }
-//     38: IAdd { dst: 5, a: 13, b: 6 }
+//     37: PtrMul { dst: 6, a: 3, b: 5 }
+//     38: PtrAdd { dst: 5, a: 13, b: 6 }
 //     39: Store32 { addr: 5, src: 4 }
 //     40: IAddImm { dst: 3, src: 3, imm: 1 }
 //     41: Jump { offset: -29 }
@@ -63,8 +63,8 @@
 //     55: LocalAddr { dst: 12, slot: 0 }
 //     56: LoadImm { dst: 1, value: 0 }
 //     57: LoadImm { dst: 2, value: 4 }
-//     58: IMul { dst: 3, a: 1, b: 2 }
-//     59: IAdd { dst: 1, a: 12, b: 3 }
+//     58: PtrMul { dst: 3, a: 1, b: 2 }
+//     59: PtrAdd { dst: 1, a: 12, b: 3 }
 //     60: Load32 { dst: 2, addr: 1 }
 //     61: FAdd { dst: 14, a: 14, b: 2 }
 //     62: IAddImm { dst: 15, src: 15, imm: 1 }

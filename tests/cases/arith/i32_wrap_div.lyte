@@ -1,0 +1,37 @@
+// Signed division and remainder of wrapped i32 values (#114), and
+// i32::MIN / -1, which wraps to i32::MIN (and i32::MIN % -1 == 0)
+// instead of trapping, on every backend.
+
+add(a: i32, b: i32) -> i32 { a + b }
+
+check(c: bool) {
+    if c { print(1) } else { print(0) }
+}
+
+main {
+    let max = 2147483647
+    let min = -2147483647 - 1
+
+    let j = add(1, max)
+    print(j)
+    print(j / 268435456)
+    check(add(max, 2) / 2 < 0)
+    print(add(max, 3) % 10)
+
+    // Keep MIN in a variable so it reaches the backend at run time.
+    var m = add(min, 0)
+    var minus_one = -1
+    print(m / minus_one)
+    check(m / minus_one < 0)
+    print(m % minus_one)
+}
+
+// expected stdout:
+// compilation successful
+// -2147483648
+// -8
+// 1
+// -6
+// -2147483648
+// 1
+// 0

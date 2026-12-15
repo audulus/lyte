@@ -96,7 +96,7 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_instruction(&mut self, nr: u16) -> Opcode {
-        match self.next() % 32 {
+        match self.next() % 35 {
             // --- Standard instructions (ABC format) ---
             0  => Opcode::IAdd { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
             1  => Opcode::ISub { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
@@ -201,6 +201,14 @@ impl<'a> Gen<'a> {
             29 => Opcode::Shl { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
             30 => Opcode::Not { dst: self.reg(nr), src: self.reg(nr) },
             31 => Opcode::Or { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
+            // --- 64-bit address arithmetic ---
+            32 => Opcode::PtrAdd { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
+            33 => Opcode::PtrMul { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
+            34 => Opcode::PtrAddImm {
+                dst: self.reg(nr),
+                src: self.reg(nr),
+                imm: self.next() as i32 - 128,
+            },
             _ => unreachable!(),
         }
     }

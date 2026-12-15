@@ -82,6 +82,9 @@ extern "C" {
     fn op_ipow();
     fn op_ineg();
     fn op_iadd_imm();
+    fn op_ptr_add();
+    fn op_ptr_mul();
+    fn op_ptr_add_imm();
     fn op_dadd();
     fn op_dsub();
     fn op_dmul();
@@ -414,6 +417,9 @@ fn handler_for(op: &StackOp) -> *const () {
         StackOp::IPow => op_ipow as *const (),
         StackOp::INeg => op_ineg as *const (),
         StackOp::IAddImm(_) => op_iadd_imm as *const (),
+        StackOp::PtrAdd => op_ptr_add as *const (),
+        StackOp::PtrMul => op_ptr_mul as *const (),
+        StackOp::PtrAddImm(_) => op_ptr_add_imm as *const (),
         StackOp::DAdd => op_dadd as *const (),
         StackOp::DSub => op_dsub as *const (),
         StackOp::DMul => op_dmul as *const (),
@@ -758,7 +764,7 @@ fn encode_imm(op: &StackOp, func_idx: u32) -> [u64; 3] {
         | StackOp::LocalTee(n)
         | StackOp::LocalAddr(n) => [*n as u64, 0, 0],
         StackOp::GlobalAddr(off) => [*off as u64, 0, 0],
-        StackOp::IAddImm(v) => [*v as i64 as u64, 0, 0],
+        StackOp::IAddImm(v) | StackOp::PtrAddImm(v) => [*v as i64 as u64, 0, 0],
         StackOp::Load32Off(off) | StackOp::Load64Off(off) => [*off as u64, 0, 0],
         StackOp::Store8Off(off) | StackOp::Store32Off(off) | StackOp::Store64Off(off) => {
             [*off as u64, 0, 0]
@@ -1152,6 +1158,13 @@ impl StackBackend {
 mod tests {
     use super::*;
     use crate::stack_ir::{StackFunction, StackOp};
+
+    #[test]
+    fn test_i32_ops_wrap() {
+        for (program, expected) in crate::stack_ir::int_wrap_cases(true) {
+            assert_eq!(run(&program), expected, "{:?}", program.functions[0].ops);
+        }
+    }
 
     #[test]
     fn test_infinite_loop_cancels() {

@@ -1,4 +1,4 @@
-// Element and field offsets past 128 bytes. The register VM packs IAddImm's
+// Element and field offsets past 128 bytes. The register VM packs PtrAddImm's
 // immediate into a signed byte, so an aggregate large enough to push a
 // composite member past offset 127 has to materialize the offset instead.
 

@@ -64,28 +64,35 @@ pub enum Opcode {
     },
 
     // ============ Integer Arithmetic ============
-    /// Integer add: dst = a + b
+    //
+    // Registers hold i32 values sign-extended and u32 values zero-extended
+    // to 64 bits. IAdd, ISub, IMul, IDiv, IPow, INeg and IAddImm are 32-bit
+    // ops: they wrap to 32 bits and sign-extend the result, like the JIT.
+    // Codegen follows them with I64ToU32 for u32 operands. Address
+    // arithmetic uses the 64-bit PtrAdd, PtrMul and PtrAddImm instead.
+
+    /// i32 add: dst = sext32(a + b)
     IAdd {
         dst: Reg,
         a: Reg,
         b: Reg,
     },
 
-    /// Integer subtract: dst = a - b
+    /// i32 subtract: dst = sext32(a - b)
     ISub {
         dst: Reg,
         a: Reg,
         b: Reg,
     },
 
-    /// Integer multiply: dst = a * b
+    /// i32 multiply: dst = sext32(a * b)
     IMul {
         dst: Reg,
         a: Reg,
         b: Reg,
     },
 
-    /// Signed integer divide: dst = a / b
+    /// i32 signed divide: dst = sext32(a / b), with i32::MIN / -1 == i32::MIN
     IDiv {
         dst: Reg,
         a: Reg,
@@ -99,28 +106,51 @@ pub enum Opcode {
         b: Reg,
     },
 
-    /// Integer remainder: dst = a % b
+    /// Integer remainder on the 64-bit register values: dst = a % b.
+    /// Exact for sign-extended i32 and zero-extended u32 operands, and
+    /// i32::MIN % -1 == 0.
     IRem {
         dst: Reg,
         a: Reg,
         b: Reg,
     },
 
-    /// Integer power: dst = a ^ b
+    /// i32 power: dst = sext32(a ^ b)
     IPow {
         dst: Reg,
         a: Reg,
         b: Reg,
     },
 
-    /// Integer negate: dst = -src
+    /// i32 negate: dst = sext32(-src)
     INeg {
         dst: Reg,
         src: Reg,
     },
 
-    /// Integer add immediate: dst = src + imm
+    /// i32 add immediate: dst = sext32(src + imm)
     IAddImm {
+        dst: Reg,
+        src: Reg,
+        imm: i32,
+    },
+
+    /// 64-bit address add: dst = a + b
+    PtrAdd {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+
+    /// 64-bit address multiply (index * element size): dst = a * b
+    PtrMul {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+
+    /// 64-bit address add immediate: dst = src + imm
+    PtrAddImm {
         dst: Reg,
         src: Reg,
         imm: i32,
@@ -1022,6 +1052,9 @@ impl Opcode {
             | Opcode::IPow { dst, .. }
             | Opcode::INeg { dst, .. }
             | Opcode::IAddImm { dst, .. }
+            | Opcode::PtrAdd { dst, .. }
+            | Opcode::PtrMul { dst, .. }
+            | Opcode::PtrAddImm { dst, .. }
             | Opcode::FAdd { dst, .. }
             | Opcode::FSub { dst, .. }
             | Opcode::FMul { dst, .. }
@@ -1196,6 +1229,9 @@ impl Opcode {
             | Opcode::IPow { dst, .. }
             | Opcode::INeg { dst, .. }
             | Opcode::IAddImm { dst, .. }
+            | Opcode::PtrAdd { dst, .. }
+            | Opcode::PtrMul { dst, .. }
+            | Opcode::PtrAddImm { dst, .. }
             | Opcode::FAdd { dst, .. }
             | Opcode::FSub { dst, .. }
             | Opcode::FMul { dst, .. }
@@ -1340,10 +1376,12 @@ impl Opcode {
             | Opcode::IDiv { a, b, .. }
             | Opcode::UDiv { a, b, .. }
             | Opcode::IRem { a, b, .. }
-            | Opcode::IPow { a, b, .. } => *a == reg || *b == reg,
+            | Opcode::IPow { a, b, .. }
+            | Opcode::PtrAdd { a, b, .. }
+            | Opcode::PtrMul { a, b, .. } => *a == reg || *b == reg,
 
             Opcode::INeg { src, .. } => *src == reg,
-            Opcode::IAddImm { src, .. } => *src == reg,
+            Opcode::IAddImm { src, .. } | Opcode::PtrAddImm { src, .. } => *src == reg,
 
             Opcode::FAdd { a, b, .. }
             | Opcode::FSub { a, b, .. }
@@ -1540,7 +1578,9 @@ impl Opcode {
             | Opcode::IDiv { a, b, .. }
             | Opcode::UDiv { a, b, .. }
             | Opcode::IRem { a, b, .. }
-            | Opcode::IPow { a, b, .. } => {
+            | Opcode::IPow { a, b, .. }
+            | Opcode::PtrAdd { a, b, .. }
+            | Opcode::PtrMul { a, b, .. } => {
                 if *a == old {
                     *a = new;
                 }
@@ -1548,7 +1588,9 @@ impl Opcode {
                     *b = new;
                 }
             }
-            Opcode::INeg { src, .. } | Opcode::IAddImm { src, .. } => {
+            Opcode::INeg { src, .. }
+            | Opcode::IAddImm { src, .. }
+            | Opcode::PtrAddImm { src, .. } => {
                 if *src == old {
                     *src = new;
                 }
@@ -1937,11 +1979,15 @@ impl Opcode {
             | Opcode::IDiv { a, b, .. }
             | Opcode::UDiv { a, b, .. }
             | Opcode::IRem { a, b, .. }
-            | Opcode::IPow { a, b, .. } => {
+            | Opcode::IPow { a, b, .. }
+            | Opcode::PtrAdd { a, b, .. }
+            | Opcode::PtrMul { a, b, .. } => {
                 f(*a);
                 f(*b);
             }
-            Opcode::INeg { src, .. } | Opcode::IAddImm { src, .. } => f(*src),
+            Opcode::INeg { src, .. }
+            | Opcode::IAddImm { src, .. }
+            | Opcode::PtrAddImm { src, .. } => f(*src),
             Opcode::FAdd { a, b, .. }
             | Opcode::FSub { a, b, .. }
             | Opcode::FMul { a, b, .. }
@@ -2194,7 +2240,9 @@ impl Opcode {
             | Opcode::IDiv { dst, a, b }
             | Opcode::UDiv { dst, a, b }
             | Opcode::IRem { dst, a, b }
-            | Opcode::IPow { dst, a, b } => {
+            | Opcode::IPow { dst, a, b }
+            | Opcode::PtrAdd { dst, a, b }
+            | Opcode::PtrMul { dst, a, b } => {
                 *dst = map[*dst as usize];
                 *a = map[*a as usize];
                 *b = map[*b as usize];
@@ -2203,7 +2251,7 @@ impl Opcode {
                 *dst = map[*dst as usize];
                 *src = map[*src as usize];
             }
-            Opcode::IAddImm { dst, src, .. } => {
+            Opcode::IAddImm { dst, src, .. } | Opcode::PtrAddImm { dst, src, .. } => {
                 *dst = map[*dst as usize];
                 *src = map[*src as usize];
             }
