@@ -210,12 +210,183 @@ pub struct SafetyError {
     pub message: String,
 }
 
-#[derive(Clone, Debug)]
-struct IndexConstraint {
-    pub name: Name,
-    pub min: Option<i64>,
-    pub max: Option<i64>,
-    pub non_zero: bool,
+/// What the constraints recorded for one name say together: the greatest
+/// lower bound, the least upper bound, and whether any of them says the
+/// value is non-zero.
+#[derive(Clone, Copy, Debug)]
+struct NameFacts {
+    min: Option<i64>,
+    max: Option<i64>,
+    non_zero: bool,
+    /// The upper bound of the first constraint recorded for the name, before
+    /// any later ones narrowed it. `i < n` reads only this one (see
+    /// `Constraints::first_max`).
+    first_max: Option<i64>,
+}
+
+impl NameFacts {
+    fn contradictory(&self) -> bool {
+        self.min.unwrap_or(i64::MIN) > self.max.unwrap_or(i64::MAX)
+    }
+}
+
+/// The constraints on variable values, indexed by name so that looking up or
+/// dropping one variable's facts doesn't scan every other variable's.
+///
+/// Every reader combines all the constraints recorded for a name (except
+/// `first_max`), so one combined entry per name is all that needs keeping.
+/// Nothing iterates over `by_name`, so its order can't show in the output.
+#[derive(Clone, Debug, Default)]
+struct Constraints {
+    by_name: std::collections::HashMap<Name, NameFacts>,
+    /// For each name with fields in `by_name`, the compound names of those
+    /// fields, at any depth: `h.index` and `h.index.x` for `h`, and
+    /// `h.index.x` for `h.index`. Shared, since the whole set is cloned at
+    /// every branch and only a few of these change in between.
+    fields: std::collections::HashMap<Name, std::sync::Arc<Vec<Name>>>,
+    /// How many entries of `by_name` are contradictory.
+    contradictory: usize,
+}
+
+impl Constraints {
+    /// Replace the entry for `name` with `f` of it, keeping `contradictory`
+    /// up to date.
+    fn update(&mut self, name: Name, f: impl FnOnce(Option<NameFacts>) -> Option<NameFacts>) {
+        let old = self.by_name.get(&name).copied();
+        let new = f(old);
+        self.contradictory -= old.map_or(0, |c| c.contradictory() as usize);
+        self.contradictory += new.map_or(0, |c| c.contradictory() as usize);
+        match new {
+            Some(c) => {
+                if self.by_name.insert(name, c).is_none() {
+                    for base in Self::bases(name) {
+                        std::sync::Arc::make_mut(self.fields.entry(base).or_default()).push(name);
+                    }
+                }
+            }
+            None => {
+                if self.by_name.remove(&name).is_some() {
+                    for base in Self::bases(name) {
+                        let fields = self.fields.get_mut(&base).unwrap();
+                        if fields.len() == 1 {
+                            self.fields.remove(&base);
+                        } else {
+                            std::sync::Arc::make_mut(fields).retain(|f| *f != name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Record that `name` lies within `min ..= max`.
+    fn add(&mut self, name: Name, min: Option<i64>, max: Option<i64>) {
+        self.update(name, |old| {
+            Some(match old {
+                None => NameFacts {
+                    min,
+                    max,
+                    non_zero: false,
+                    first_max: max,
+                },
+                Some(c) => NameFacts {
+                    min: match (c.min, min) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    },
+                    max: match (c.max, max) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    },
+                    ..c
+                },
+            })
+        });
+    }
+
+    /// Record that `name` is non-zero.
+    fn add_non_zero(&mut self, name: Name) {
+        self.update(name, |old| {
+            Some(match old {
+                None => NameFacts {
+                    min: None,
+                    max: None,
+                    non_zero: true,
+                    first_max: None,
+                },
+                Some(c) => NameFacts { non_zero: true, ..c },
+            })
+        });
+    }
+
+    /// Drop the facts about `name`.
+    fn remove(&mut self, name: Name) {
+        if self.by_name.contains_key(&name) {
+            self.update(name, |_| None);
+        }
+    }
+
+    /// The names that `name` is a field of: `h` and `h.index` for
+    /// `h.index.x`.
+    fn bases(name: Name) -> impl Iterator<Item = Name> {
+        name.match_indices('.')
+            .map(move |(i, _)| Name::str(&name[..i]))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// Drop the facts about `name` and about its fields, at any depth
+    /// (`h.index` for `h`).
+    fn remove_with_fields(&mut self, name: Name) {
+        self.remove(name);
+        if let Some(fields) = self.fields.get(&name).cloned() {
+            for k in fields.iter() {
+                self.remove(*k);
+            }
+        }
+    }
+
+    fn get(&self, name: Name) -> Option<&NameFacts> {
+        self.by_name.get(&name)
+    }
+
+    /// What the constraints say about `name`.
+    fn interval_of(&self, name: Name) -> IndexInterval {
+        let mut r = IndexInterval::default();
+        if let Some(c) = self.get(name) {
+            r.min = c.min.unwrap_or(i64::MIN);
+            r.max = c.max.unwrap_or(i64::MAX);
+            r.non_zero = c.non_zero;
+        }
+        r
+    }
+
+    /// The upper bound of the first constraint recorded for `name`, if it
+    /// had one.
+    fn first_max(&self, name: Name) -> Option<i64> {
+        self.get(name).and_then(|c| c.first_max)
+    }
+
+    /// Whether the facts about some name contradict each other.
+    fn any_contradictory(&self) -> bool {
+        self.contradictory > 0
+    }
+
+    fn clear(&mut self) {
+        self.by_name.clear();
+        self.fields.clear();
+        self.contradictory = 0;
+    }
+}
+
+/// Whether `k` is one of `sorted` (sorted in `Name` order, which is string
+/// order) or a field of one at any depth: `h.index` for `h`.
+fn covered_by(sorted: &[Name], k: Name) -> bool {
+    let s = k.as_str();
+    s.match_indices('.')
+        .map(|(i, _)| i)
+        .chain(std::iter::once(s.len()))
+        .any(|i| sorted.binary_search_by(|n| n.as_str().cmp(&s[..i])).is_ok())
 }
 
 /// Records that variable `index` has been proven < `array.len`.
@@ -296,7 +467,7 @@ pub struct SafetyChecker {
     vars: Vec<Var>,
 
     /// Constraints we know about each var.
-    constraints: Vec<IndexConstraint>,
+    constraints: Constraints,
 
     /// Symbolic length bounds: records that `index < array.len`.
     len_bounds: Vec<LenBound>,
@@ -346,7 +517,7 @@ impl SafetyChecker {
     pub fn new() -> Self {
         Self {
             vars: vec![],
-            constraints: vec![],
+            constraints: Constraints::default(),
             len_bounds: vec![],
             leq_len_bounds: vec![],
             min_len_bounds: vec![],
@@ -378,38 +549,22 @@ impl SafetyChecker {
     }
 
     fn add(&mut self, name: Name, min: Option<i64>, max: Option<i64>) {
-        self.constraints.push(IndexConstraint {
-            name,
-            min,
-            max,
-            non_zero: false,
-        })
+        self.constraints.add(name, min, max)
     }
 
     fn replace(&mut self, name: Name, min: Option<i64>, max: Option<i64>) {
-        self.constraints.retain(|c| c.name != name);
+        self.constraints.remove(name);
         self.add(name, min, max);
     }
 
     fn add_non_zero(&mut self, name: Name) {
-        // If there's already a constraint, mark it non_zero.
-        // Otherwise, add an unconstrained entry with non_zero set.
-        if let Some(c) = self.constraints.iter_mut().find(|c| c.name == name) {
-            c.non_zero = true;
-        } else {
-            self.constraints.push(IndexConstraint {
-                name,
-                min: None,
-                max: None,
-                non_zero: true,
-            });
-        }
+        self.constraints.add_non_zero(name);
     }
 
     /// Drop everything we know about `name`. Used when a lambda parameter
     /// shadows a captured variable of the same name.
     fn forget(&mut self, name: Name) {
-        self.constraints.retain(|c| c.name != name);
+        self.constraints.remove(name);
         self.len_bounds
             .retain(|b| b.index != name && b.array != name);
         self.leq_len_bounds
@@ -421,27 +576,22 @@ impl SafetyChecker {
     /// Drop everything we know about each of `names` and about their
     /// fields (`h.index` for `h`), whose facts are keyed by compound names.
     fn forget_all(&mut self, names: &[Name]) {
-        let mut hit: Vec<Name> = Vec::new();
-        let mut known: Vec<Name> = self.constraints.iter().map(|c| c.name).collect();
-        known.extend(self.len_bounds.iter().flat_map(|b| [b.index, b.array]));
-        known.extend(self.leq_len_bounds.iter().flat_map(|b| [b.index, b.array]));
-        known.extend(self.min_len_bounds.iter().map(|b| b.array));
-        known.extend(self.var_bounds.iter().flat_map(|b| [b.lo, b.hi]));
-        for k in known {
-            let is_hit = names.iter().any(|n| {
-                k == *n || (k.len() > n.len() && k.starts_with(n.as_str()) && k.as_bytes()[n.len()] == b'.')
-            });
-            if is_hit && !hit.contains(&k) {
-                hit.push(k);
-            }
+        if names.is_empty() {
+            return;
         }
-        for name in hit {
-            self.forget(name);
+        let mut sorted = names.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        for name in &sorted {
+            self.constraints.remove_with_fields(*name);
         }
-    }
-
-    fn find(&self, name: Name) -> Option<IndexConstraint> {
-        self.constraints.iter().find(|c| c.name == name).cloned()
+        let covered = |k: Name| covered_by(&sorted, k);
+        self.len_bounds
+            .retain(|b| !covered(b.index) && !covered(b.array));
+        self.leq_len_bounds
+            .retain(|b| !covered(b.index) && !covered(b.array));
+        self.min_len_bounds.retain(|b| !covered(b.array));
+        self.var_bounds.retain(|b| !covered(b.lo) && !covered(b.hi));
     }
 
     /// Given expr evaluates to true, add constraints accordingly.
@@ -537,10 +687,8 @@ impl SafetyChecker {
         if let Expr::Binop(Binop::Less, lhs, rhs) = &decl.arena[expr] {
             if let Expr::Id(name) = &decl.arena[*lhs] {
                 if let Expr::Id(max_name) = &decl.arena[*rhs] {
-                    if let Some(c) = self.find(*max_name) {
-                        if let Some(max) = c.max {
-                            self.add(*name, None, Some(max));
-                        }
+                    if let Some(max) = self.constraints.first_max(*max_name) {
+                        self.add(*name, None, Some(max));
                     }
                     // Record the variable-to-variable relationship for
                     // later transitive propagation.
@@ -934,25 +1082,7 @@ impl SafetyChecker {
 
                 IndexInterval::default()
             }
-            Expr::Id(name) => {
-                let mut min = i64::min_value();
-                let mut max = i64::max_value();
-                let mut non_zero = false;
-                for c in &self.constraints {
-                    if c.name == *name {
-                        if let Some(m) = c.min {
-                            min = min.max(m)
-                        }
-                        if let Some(m) = c.max {
-                            max = max.min(m)
-                        }
-                        if c.non_zero {
-                            non_zero = true;
-                        }
-                    }
-                }
-                IndexInterval { min, max, non_zero }
-            }
+            Expr::Id(name) => self.interval_of(*name),
             Expr::If(cond, then_expr, else_expr) => {
                 // An assignment inside the condition happens on both paths;
                 // just forget what it assigns.
@@ -1404,23 +1534,7 @@ impl SafetyChecker {
 
                 // Look up constraints using the compound name (e.g., "h.index").
                 let r = if let Some(name) = expr_constraint_name(expr, &decl.arena) {
-                    let mut min = i64::min_value();
-                    let mut max = i64::max_value();
-                    let mut non_zero = false;
-                    for c in &self.constraints {
-                        if c.name == name {
-                            if let Some(m) = c.min {
-                                min = min.max(m)
-                            }
-                            if let Some(m) = c.max {
-                                max = max.min(m)
-                            }
-                            if c.non_zero {
-                                non_zero = true;
-                            }
-                        }
-                    }
-                    IndexInterval { min, max, non_zero }
+                    self.interval_of(name)
                 } else {
                     IndexInterval::default()
                 };
@@ -1595,15 +1709,9 @@ impl SafetyChecker {
                         .is_some_and(|sn| Self::holds_start_on_entry(name, sn, expr, &decl.arena));
                     // Restore the pre-loop min bound (monotonic increase
                     // preserves it unless it wraps).
-                    let (mut pre_min, mut pre_max) = (None::<i64>, None::<i64>);
-                    for c in saved_constraints.iter().filter(|c| c.name == name) {
-                        if let Some(m) = c.min {
-                            pre_min = Some(pre_min.map_or(m, |p| p.max(m)));
-                        }
-                        if let Some(m) = c.max {
-                            pre_max = Some(pre_max.map_or(m, |p| p.min(m)));
-                        }
-                    }
+                    let (pre_min, pre_max) = saved_constraints
+                        .get(name)
+                        .map_or((None, None), |c| (c.min, c.max));
                     let type_max = Self::assigned_type(name, *body, decl)
                         .and_then(|ty| int_type_bounds(&ty))
                         .map(|(_, hi)| hi);
@@ -1698,33 +1806,13 @@ impl SafetyChecker {
 
     /// What the constraints say about `name`, as an `Expr::Id` lookup sees it.
     fn interval_of(&self, name: Name) -> IndexInterval {
-        let mut r = IndexInterval::default();
-        for c in self.constraints.iter().filter(|c| c.name == name) {
-            if let Some(m) = c.min {
-                r.min = r.min.max(m);
-            }
-            if let Some(m) = c.max {
-                r.max = r.max.min(m);
-            }
-            r.non_zero |= c.non_zero;
-        }
-        r
+        self.constraints.interval_of(name)
     }
 
     /// Whether the facts contradict each other for some variable, so the
     /// code being checked can't run.
     fn contradictory(&self) -> bool {
-        let mut ranges: std::collections::HashMap<Name, (i64, i64)> = Default::default();
-        for c in &self.constraints {
-            let r = ranges.entry(c.name).or_insert((i64::MIN, i64::MAX));
-            if let Some(m) = c.min {
-                r.0 = r.0.max(m);
-            }
-            if let Some(m) = c.max {
-                r.1 = r.1.min(m);
-            }
-        }
-        ranges.values().any(|(min, max)| min > max)
+        self.constraints.any_contradictory()
     }
 
     /// Record that `name` lies in `ival`.
@@ -4268,5 +4356,78 @@ mod tests {
         }
         ";
         assert_eq!(check(s).len(), 1);
+    }
+
+    #[test]
+    pub fn test_constraints_by_name() {
+        let n = |s: &str| Name::str(s);
+        let mut c = Constraints::default();
+        c.add(n("x"), None, None);
+        c.add(n("x"), Some(0), Some(9));
+        c.add(n("x"), Some(2), Some(20));
+        // Readers combine every constraint; `i < x` reads the first one.
+        let r = c.interval_of(n("x"));
+        assert_eq!((r.min, r.max, r.non_zero), (2, 9, false));
+        assert_eq!(c.first_max(n("x")), None);
+        c.add_non_zero(n("x"));
+        assert!(c.interval_of(n("x")).non_zero);
+
+        c.add(n("y"), Some(5), None);
+        assert!(!c.any_contradictory());
+        c.add(n("y"), None, Some(4));
+        assert!(c.any_contradictory());
+        c.remove(n("y"));
+        assert!(!c.any_contradictory());
+
+        // Dropping `h` drops its fields at any depth, but not other names
+        // that start with "h".
+        for k in ["h", "h.a", "h.a.b", "h1", "h1.a", "h_x.a", "hh"] {
+            c.add(n(k), Some(1), Some(1));
+        }
+        c.remove_with_fields(n("h.a"));
+        assert!(c.get(n("h.a")).is_none() && c.get(n("h.a.b")).is_none());
+        assert!(c.get(n("h")).is_some());
+        c.add(n("h.a.b"), Some(1), Some(1));
+        c.remove_with_fields(n("h"));
+        for k in ["h", "h.a", "h.a.b"] {
+            assert!(c.get(n(k)).is_none(), "{} kept", k);
+        }
+        for k in ["x", "h1", "h1.a", "h_x.a", "hh"] {
+            assert!(c.get(n(k)).is_some(), "{} dropped", k);
+        }
+        assert!(covered_by(&[n("h"), n("y")], n("h.a.b")));
+        assert!(!covered_by(&[n("h"), n("y")], n("h1.a")));
+    }
+
+    #[test]
+    pub fn test_many_variables_check_quickly() {
+        // Each statement used to scan every variable's constraints, so this
+        // took seconds in a debug build (issue #129).
+        let count = 6000;
+        let mut s = String::from("f() {\n let x0 = 1\n");
+        for i in 1..count {
+            s += &format!(" let x{} = x{} + 1\n", i, i - 1);
+        }
+        s += &format!(" var a: [i32; 4]\n a[x{} - {}] = 0\n}}\n", count - 1, count - 3);
+        let mut errors = vec![];
+        let decls = parse_program_str(&s, &mut errors);
+        assert!(errors.is_empty());
+        let mut table = DeclTable::new(decls);
+        let mut type_checker = Checker::new();
+        type_checker.check_decl(&table.decls[0], &table);
+        assert!(type_checker.errors.is_empty());
+        let types = type_checker.solved_types();
+        if let Decl::Func(ref mut fdecl) = &mut table.decls[0] {
+            fdecl.types = types;
+        }
+
+        let start = std::time::Instant::now();
+        let mut checker = SafetyChecker::new();
+        checker.check(&table);
+        let elapsed = start.elapsed();
+        // x5999 is 6000, so the index is 2.
+        assert!(checker.errors.is_empty());
+        // About 30ms now, and 1.8s before the fix.
+        assert!(elapsed.as_secs_f64() < 0.5, "took {:?}", elapsed);
     }
 }
