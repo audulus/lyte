@@ -35,7 +35,12 @@ jobs:
       run: |
         wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm.gpg
         echo "deb http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-19 main" | sudo tee /etc/apt/sources.list.d/llvm.list
-        sudo apt-get update
+        # The runner image ships extra apt sources (Microsoft's) that we don't
+        # use; when one of them is down, a strict update fails the job (a 403
+        # from packages.microsoft.com did). Drop it, and only warn if another
+        # source fails: the install below still fails loudly if ours did.
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+        sudo apt-get update || echo "::warning::apt-get update failed for some sources; continuing"
         sudo apt-get install -y clang-19
     - name: Build
       run: cargo build --workspace --verbose
@@ -151,7 +156,12 @@ jobs:
       run: |
         wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm.gpg
         echo "deb http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-19 main" | sudo tee /etc/apt/sources.list.d/llvm.list
-        sudo apt-get update
+        # The runner image ships extra apt sources (Microsoft's) that we don't
+        # use; when one of them is down, a strict update fails the job (a 403
+        # from packages.microsoft.com did). Drop it, and only warn if another
+        # source fails: the install below still fails loudly if ours did.
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+        sudo apt-get update || echo "::warning::apt-get update failed for some sources; continuing"
         sudo apt-get install -y llvm-19-dev libpolly-19-dev libzstd-dev
     - name: Build with LLVM
       run: cargo build -p lyte -p lyte-cli --features llvm --verbose
