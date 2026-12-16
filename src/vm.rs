@@ -2113,7 +2113,7 @@ impl VM {
                     }
 
                     tags::FLT_JUMP => {
-                        if r_f32!(op.a()) >= r_f32!(op.b()) {
+                        if !(r_f32!(op.a()) < r_f32!(op.b())) {
                             let off = op.c_i8();
                             ip = (ip as i32 + off as i32) as usize;
                             if off < 0 {
@@ -2155,7 +2155,7 @@ impl VM {
                     tags::FLT_JUMP_WIDE => {
                         let off = (*ops.add(ip)).0 as i32;
                         ip += 1;
-                        if r_f32!(op.a()) >= r_f32!(op.b()) {
+                        if !(r_f32!(op.a()) < r_f32!(op.b())) {
                             ip = (ip as i32 + off) as usize;
                             if off < 0 {
                                 cancel_counter -= 1;

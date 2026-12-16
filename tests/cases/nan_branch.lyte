@@ -1,0 +1,21 @@
+// A float comparison used as a branch condition is false for NaN on
+// every backend (the VM's fused compare-and-branch used to treat
+// a < b as !(a >= b)).
+
+main {
+    var z = 0.0
+    var q = z / z
+    if q < 1.0 { print(1) } else { print(0) }
+    if 1.0 < q { print(1) } else { print(0) }
+    var i = 0
+    while q < 1.0 && i < 3 {
+        i = i + 1
+    }
+    print(i)
+}
+
+// expected stdout:
+// compilation successful
+// 0
+// 0
+// 0

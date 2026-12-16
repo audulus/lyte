@@ -1,0 +1,48 @@
+// sort and cmp on i32 values far enough apart that lhs - rhs would
+// wrap (#126).
+
+main {
+    var min = -2147483647 - 1
+    var max = 2147483647
+
+    print(cmp(min, 1))
+    print(cmp(max, -1))
+    print(cmp(min, max))
+    print(cmp(max, min))
+    print(cmp(min, min))
+    print(cmp(-2000000000, 2000000000))
+
+    var a = [2000000000, max, -5, 0, min, -2000000000, 7, min, max]
+    sort(a)
+    for i in 0 .. 9 {
+        print(a[i])
+    }
+
+    // Already sorted input stays sorted.
+    var b: [i32; 2]
+    b[0] = -2000000000
+    b[1] = 2000000000
+    sort(b)
+    print(b[0])
+    print(b[1])
+}
+
+// expected stdout:
+// compilation successful
+// -1
+// 1
+// -1
+// 1
+// 0
+// -1
+// -2147483648
+// -2147483648
+// -2000000000
+// -5
+// 0
+// 7
+// 2000000000
+// 2147483647
+// 2147483647
+// -2000000000
+// 2000000000
