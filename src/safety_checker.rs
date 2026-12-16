@@ -561,6 +561,16 @@ impl SafetyChecker {
         self.constraints.add_non_zero(name);
     }
 
+    /// Record that `array` has at least `min_len` elements. A bound of zero
+    /// or less says nothing, so it is dropped; this also drops the bound an
+    /// unconstrained value gives, whose minimum is `i64::MIN` or the minimum
+    /// of a signed type.
+    fn add_min_len(&mut self, array: Name, min_len: i64) {
+        if min_len > 0 {
+            self.min_len_bounds.push(MinLenBound { array, min_len });
+        }
+    }
+
     /// Drop everything we know about `name`. Used when a lambda parameter
     /// shadows a captured variable of the same name.
     fn forget(&mut self, name: Name) {
@@ -601,8 +611,8 @@ impl SafetyChecker {
         if let Expr::Binop(Binop::Less, lhs, rhs) = &decl.arena[expr] {
             if let Some(name) = expr_constraint_name(*lhs, &decl.arena) {
                 let ival = self.check_expr(*rhs, decl, decls);
-                if ival.max != i64::max_value() {
-                    self.add(name, None, Some(ival.max - 1));
+                if ival.max != i64::MAX {
+                    self.add(name, None, Some(ival.max.saturating_sub(1)));
                 }
             }
         }
@@ -610,7 +620,7 @@ impl SafetyChecker {
         if let Expr::Binop(Binop::Leq, lhs, rhs) = &decl.arena[expr] {
             if let Some(name) = expr_constraint_name(*lhs, &decl.arena) {
                 let ival = self.check_expr(*rhs, decl, decls);
-                if ival.max != i64::max_value() {
+                if ival.max != i64::MAX {
                     self.add(name, None, Some(ival.max));
                 }
             }
@@ -631,12 +641,7 @@ impl SafetyChecker {
                 if field_name.as_str() == "len" {
                     if let Expr::Id(array_name) = &decl.arena[*arr_expr] {
                         let ival = self.check_expr(*rhs, decl, decls);
-                        if ival.min != i64::MAX {
-                            self.min_len_bounds.push(MinLenBound {
-                                array: *array_name,
-                                min_len: ival.min,
-                            });
-                        }
+                        self.add_min_len(*array_name, ival.min);
                     }
                 }
             }
@@ -655,12 +660,7 @@ impl SafetyChecker {
                             });
                         }
                         let ival = self.check_expr(*lhs, decl, decls);
-                        if ival.min != i64::MAX {
-                            self.min_len_bounds.push(MinLenBound {
-                                array: *array_name,
-                                min_len: ival.min,
-                            });
-                        }
+                        self.add_min_len(*array_name, ival.min);
                     }
                 }
             }
@@ -688,7 +688,7 @@ impl SafetyChecker {
             if let Expr::Id(name) = &decl.arena[*lhs] {
                 if let Expr::Id(max_name) = &decl.arena[*rhs] {
                     if let Some(max) = self.constraints.first_max(*max_name) {
-                        self.add(*name, None, Some(max));
+                        self.add(*name, None, Some(max.saturating_sub(1)));
                     }
                     // Record the variable-to-variable relationship for
                     // later transitive propagation.
@@ -729,15 +729,15 @@ impl SafetyChecker {
         if let Expr::Binop(Binop::Greater, lhs, rhs) = &decl.arena[expr] {
             if let Some(name) = expr_constraint_name(*lhs, &decl.arena) {
                 let ival = self.check_expr(*rhs, decl, decls);
-                if ival.min != i64::MAX {
-                    self.add(name, Some(ival.min + 1), None);
+                if ival.min != i64::MIN {
+                    self.add(name, Some(ival.min.saturating_add(1)), None);
                 }
             }
             // reversed: `n > i` means i < n
             if let Some(name) = expr_constraint_name(*rhs, &decl.arena) {
                 let ival = self.check_expr(*lhs, decl, decls);
                 if ival.max != i64::MAX {
-                    self.add(name, None, Some(ival.max - 1));
+                    self.add(name, None, Some(ival.max.saturating_sub(1)));
                 }
             }
             // match `array.len > N` — record min length bound
@@ -745,12 +745,7 @@ impl SafetyChecker {
                 if field_name.as_str() == "len" {
                     if let Expr::Id(array_name) = &decl.arena[*arr_expr] {
                         let ival = self.check_expr(*rhs, decl, decls);
-                        if ival.min != i64::MAX {
-                            self.min_len_bounds.push(MinLenBound {
-                                array: *array_name,
-                                min_len: ival.min + 1,
-                            });
-                        }
+                        self.add_min_len(*array_name, ival.min.saturating_add(1));
                     }
                 }
             }
@@ -762,12 +757,7 @@ impl SafetyChecker {
                 if field_name.as_str() == "len" {
                     if let Expr::Id(array_name) = &decl.arena[*arr_expr] {
                         let ival = self.check_expr(*lhs, decl, decls);
-                        if ival.min != i64::MAX {
-                            self.min_len_bounds.push(MinLenBound {
-                                array: *array_name,
-                                min_len: ival.min + 1,
-                            });
-                        }
+                        self.add_min_len(*array_name, ival.min.saturating_add(1));
                     }
                 }
             }
@@ -778,7 +768,7 @@ impl SafetyChecker {
             if let Some(name) = expr_constraint_name(*rhs, &decl.arena) {
                 let ival = self.check_expr(*lhs, decl, decls);
                 if ival.min != i64::MIN {
-                    self.add(name, Some(ival.min + 1), None);
+                    self.add(name, Some(ival.min.saturating_add(1)), None);
                 }
             }
         }
@@ -808,24 +798,19 @@ impl SafetyChecker {
             // Constrain lhs from rhs value
             if let Some(name) = expr_constraint_name(*lhs, &decl.arena) {
                 let ival = self.check_expr(*rhs, decl, decls);
-                self.add(name, Some(ival.min), Some(ival.max));
+                self.add_interval(name, ival);
             }
             // Constrain rhs from lhs value
             if let Some(name) = expr_constraint_name(*rhs, &decl.arena) {
                 let ival = self.check_expr(*lhs, decl, decls);
-                self.add(name, Some(ival.min), Some(ival.max));
+                self.add_interval(name, ival);
             }
             // array.len == N → min_len_bound
             if let Expr::Field(arr_expr, field_name) = &decl.arena[*lhs] {
                 if field_name.as_str() == "len" {
                     if let Expr::Id(array_name) = &decl.arena[*arr_expr] {
                         let ival = self.check_expr(*rhs, decl, decls);
-                        if ival.min != i64::MAX {
-                            self.min_len_bounds.push(MinLenBound {
-                                array: *array_name,
-                                min_len: ival.min,
-                            });
-                        }
+                        self.add_min_len(*array_name, ival.min);
                         // Also record leq bound: n <= array.len
                         if let Expr::Id(name) = &decl.arena[*rhs] {
                             self.leq_len_bounds.push(LenBound {
@@ -841,12 +826,7 @@ impl SafetyChecker {
                 if field_name.as_str() == "len" {
                     if let Expr::Id(array_name) = &decl.arena[*arr_expr] {
                         let ival = self.check_expr(*lhs, decl, decls);
-                        if ival.min != i64::MAX {
-                            self.min_len_bounds.push(MinLenBound {
-                                array: *array_name,
-                                min_len: ival.min,
-                            });
-                        }
+                        self.add_min_len(*array_name, ival.min);
                         // Also record leq bound: n <= array.len
                         if let Expr::Id(name) = &decl.arena[*lhs] {
                             self.leq_len_bounds.push(LenBound {

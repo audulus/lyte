@@ -1,0 +1,31 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/slice_len_gt_unknown.lyte:11:9: couldn't prove index is less than slice length
+//             a[0]
+//             ^
+
+// `a.len > n` says nothing about a.len when n may be negative, so a[0]
+// isn't proven safe. With a known n it is.
+unknown(a: [i32], n: i32) {
+    if a.len > n {
+        a[0]
+    }
+}
+
+known(a: [i32]) {
+    if a.len > 2 {
+        a[2]
+    }
+    if 1 < a.len {
+        a[1]
+    }
+    if a.len >= 1 {
+        a[0]
+    }
+}
+
+main {
+    var a: [i32; 4]
+    unknown(a, 1)
+    known(a)
+}
