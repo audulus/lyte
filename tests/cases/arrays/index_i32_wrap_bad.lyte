@@ -1,0 +1,19 @@
+// The bounds check has to allow for i32 wraparound (issue #112). Here
+// `i - 2147483647 - 10` wraps to a large positive value, so `k` is -7 at
+// runtime, not the 8 that unbounded interval arithmetic computes.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/index_i32_wrap_bad.lyte:17:9: couldn't prove index is >= 0
+//             a[k] = 12345
+//             ^
+
+var a: [i32; 10]
+main {
+    for i in 0 .. 10 {
+        let j = i - 2147483647 - 10
+        let k = 0 - j / 268435456
+        print(k)
+        a[k] = 12345
+    }
+}

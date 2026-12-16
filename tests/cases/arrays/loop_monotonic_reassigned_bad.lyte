@@ -1,0 +1,25 @@
+// `var i = lo` only says that i holds the loop start if nothing changes i
+// before the loop. Here i is reassigned close to i32::MAX, so the
+// increments can wrap it negative and past a.len.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/arrays/loop_monotonic_reassigned_bad.lyte:21:9: couldn't prove index is >= 0
+//             a[i] = 42
+//             ^
+// ❌ ../tests/cases/arrays/loop_monotonic_reassigned_bad.lyte:21:9: couldn't prove index is less than slice length
+//             a[i] = 42
+//             ^
+
+f(a: [i32], lo: i32, hi: i32) {
+    if hi >= 0 && hi < a.len && lo >= 0 && lo < hi {
+        var i = lo
+        i = 2147483640
+        for j in lo .. hi {
+            i = i + 1
+        }
+        a[i] = 42
+    }
+}
+
+main { }

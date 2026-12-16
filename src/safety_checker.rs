@@ -32,6 +32,30 @@ fn collect_size_subst(param_ty: TypeID, arg_ty: TypeID, out: &mut Vec<(Name, i64
     }
 }
 
+/// The values an integer type can hold, or `None` for any other type.
+fn int_type_bounds(ty: &Type) -> Option<(i64, i64)> {
+    match ty {
+        Type::Int8 => Some((i8::MIN.into(), i8::MAX.into())),
+        Type::UInt8 => Some((u8::MIN.into(), u8::MAX.into())),
+        Type::Int32 => Some((i32::MIN.into(), i32::MAX.into())),
+        Type::UInt32 => Some((u32::MIN.into(), u32::MAX.into())),
+        _ => None,
+    }
+}
+
+/// The range of the integer type of arithmetic expression `expr` with
+/// operand `operand` (whose type the backends use to pick the instruction).
+/// `None` unless both have the same integer type: floats, generics and
+/// overloaded operators get no interval.
+fn arith_bounds(expr: ExprID, operand: ExprID, decl: &FuncDecl) -> Option<(i64, i64)> {
+    let result_ty = decl.types.get(expr)?;
+    let operand_ty = decl.types.get(operand)?;
+    if **result_ty != **operand_ty {
+        return None;
+    }
+    int_type_bounds(result_ty)
+}
+
 /// Extract a trackable name from an expression for constraint tracking.
 /// Returns the variable name for `Expr::Id(name)`, or a synthetic compound
 /// name for `Expr::Field(base, field)` (e.g., `h.index` becomes a single
@@ -161,11 +185,13 @@ struct Var {
 /// - **Conditionals**: `if i < 100` adds `i.max = 99`; `if b != 0` marks `b` as non-zero
 /// - **Type information**: `u32` variables are known to be `>= 0`
 /// - **Assignments**: `i = 5` updates the interval to `[5, 5]`
-/// - **Arithmetic**: intervals are propagated through `+`, `-`, and `*` operations
+/// - **Arithmetic**: intervals are propagated through `+`, `-`, `*`, `/`, `%`
+///   and negation. Integer arithmetic wraps to the type's width, so a result
+///   that can leave the type's range widens to the whole range. `/` and `%`
+///   truncate toward zero.
 ///
 /// # Limitations
 ///
-/// - Only tracks `+`, `-`, and `*` for arithmetic
 /// - Constraints from while loop conditions don't persist after mutation
 /// - Complex expressions may result in unconstrained intervals
 /// - A lambda body is checked with its parameters unconstrained, the same way
@@ -914,22 +940,19 @@ impl SafetyChecker {
                 IndexInterval::default()
             }
             Expr::Binop(op, lhs, rhs) => {
-                if *op == Binop::Plus {
+                if matches!(op, Binop::Plus | Binop::Minus | Binop::Mult) {
                     let lhs_range = self.check_expr(*lhs, decl, decls);
                     let rhs_range = self.check_expr(*rhs, decl, decls);
-                    return lhs_range + rhs_range;
-                }
-
-                if *op == Binop::Minus {
-                    let lhs_range = self.check_expr(*lhs, decl, decls);
-                    let rhs_range = self.check_expr(*rhs, decl, decls);
-                    return lhs_range - rhs_range;
-                }
-
-                if *op == Binop::Mult {
-                    let lhs_range = self.check_expr(*lhs, decl, decls);
-                    let rhs_range = self.check_expr(*rhs, decl, decls);
-                    return lhs_range * rhs_range;
+                    let Some((lo, hi)) = arith_bounds(expr, *lhs, decl) else {
+                        return IndexInterval::default();
+                    };
+                    let (l, r) = (lhs_range.clamp_to(lo, hi), rhs_range.clamp_to(lo, hi));
+                    let exact = match op {
+                        Binop::Plus => l + r,
+                        Binop::Minus => l - r,
+                        _ => l * r,
+                    };
+                    return exact.wrap_to(lo, hi);
                 }
 
                 if *op == Binop::Div || *op == Binop::Mod {
@@ -949,17 +972,22 @@ impl SafetyChecker {
                         }
                     }
 
-                    if *op == Binop::Mod {
-                        return mod_interval(lhs_range, rhs_range);
+                    let Some((lo, hi)) = arith_bounds(expr, *lhs, decl) else {
+                        return IndexInterval::default();
+                    };
+                    let (l, r) = (lhs_range.clamp_to(lo, hi), rhs_range.clamp_to(lo, hi));
+                    if !r.excludes_zero() {
+                        // The divisor may be zero (already an error above):
+                        // nothing is known about the result.
+                        return IndexInterval::new(lo, hi);
                     }
-
-                    // Compute division interval if the divisor can't be zero.
-                    if rhs_range.excludes_zero() {
-                        let is_i32 =
-                            *lhs < decl.types.len() && matches!(*decl.types[*lhs], Type::Int32);
-                        return div_interval(lhs_range, rhs_range, is_i32);
-                    }
-                    return lhs_range; // divisor may be zero — can't narrow
+                    // `MIN / -1` overflows the type; `wrap_to` widens it.
+                    let exact = if *op == Binop::Div {
+                        l.div(r)
+                    } else {
+                        l.rem(r)
+                    };
+                    return exact.wrap_to(lo, hi);
                 }
 
                 if *op == Binop::BitAnd {
@@ -1043,18 +1071,22 @@ impl SafetyChecker {
                 self.check_call_requires(*callee_expr, args, expr, decl, decls);
                 IndexInterval::default()
             }
-            Expr::Unop(op, expr) => {
-                let r = self.check_expr(*expr, decl, decls);
+            Expr::Unop(op, operand) => {
+                let r = self.check_expr(*operand, decl, decls);
                 match op {
                     Unop::Neg => {
-                        // -[a, b] = [-b, -a]
-                        let new_min = r.max.checked_neg().unwrap_or(i64::MIN);
-                        let new_max = r.min.checked_neg().unwrap_or(i64::MAX);
+                        let Some((lo, hi)) = arith_bounds(expr, *operand, decl) else {
+                            return IndexInterval::default();
+                        };
+                        // -[a, b] = [-b, -a]. Negating `i32::MIN` wraps back
+                        // to `i32::MIN`; `wrap_to` widens that case.
+                        let r = r.clamp_to(lo, hi);
                         IndexInterval {
-                            min: new_min,
-                            max: new_max,
+                            min: -r.max,
+                            max: -r.min,
                             non_zero: r.non_zero,
                         }
+                        .wrap_to(lo, hi)
                     }
                     _ => IndexInterval::default(),
                 }
@@ -1171,47 +1203,77 @@ impl SafetyChecker {
                 self.invalidate_assigned(*body, &decl.arena);
 
                 // Recover bounds for monotonically incrementing variables.
-                // If a variable is only modified by `var = var + 1`, then:
-                //   - Its min bound is preserved (incrementing preserves >= 0)
+                // If a variable is only modified by `var = var + 1`, at most
+                // once per iteration, then:
                 //   - Its max after the loop is: initial + (end - start).
                 //     If initial <= start, this simplifies to end.
                 //     If end has a LenBound on an array, so does the variable.
+                //   - Its min bound is preserved, as long as the increments
+                //     can't wrap past the type's max (which a max of `end`,
+                //     or a small enough initial value, rules out).
                 //
-                // To verify initial <= start, find the var's Var declaration
-                // in the AST and check if its initializer is the same identifier
-                // as the loop start (e.g., `var i = lo` with `for j in lo .. hi`).
+                // To verify initial == start, check that the loop directly
+                // follows the var's declaration from the loop start
+                // (e.g., `var i = lo` then `for j in lo .. hi`).
                 let start_name = if let Expr::Id(n) = &decl.arena[*start] {
                     Some(*n)
                 } else {
                     None
                 };
+                // At most this many iterations run. The bounds are i32s, so
+                // an unknown end is at most i32::MAX.
+                let (i32_lo, i32_hi) = (i32::MIN as i64, i32::MAX as i64);
+                let max_iterations = (end_r.clamp_to(i32_lo, i32_hi).max as i128
+                    - start_r.clamp_to(i32_lo, i32_hi).min as i128)
+                    .max(0);
                 let mut assigned = Vec::new();
                 Self::collect_assigned_vars(*body, &decl.arena, &mut assigned);
                 for name in assigned {
                     if !Self::is_monotonic_increment(name, *body, &decl.arena) {
                         continue;
                     }
-                    // Restore the pre-loop min bound (monotonic increase preserves it).
-                    if let Some(c) = saved_constraints.iter().find(|c| c.name == name) {
-                        if let Some(min) = c.min {
+                    // A second increment site, or one in a nested loop or
+                    // lambda, can add more than 1 per iteration.
+                    if Self::assignments_per_run(name, *body, &decl.arena) != Some(1) {
+                        continue;
+                    }
+                    // Check if the variable holds the loop start on entry.
+                    let initialized_from_start = start_name
+                        .is_some_and(|sn| Self::holds_start_on_entry(name, sn, expr, &decl.arena));
+                    // Restore the pre-loop min bound (monotonic increase
+                    // preserves it unless it wraps).
+                    let (mut pre_min, mut pre_max) = (None::<i64>, None::<i64>);
+                    for c in saved_constraints.iter().filter(|c| c.name == name) {
+                        if let Some(m) = c.min {
+                            pre_min = Some(pre_min.map_or(m, |p| p.max(m)));
+                        }
+                        if let Some(m) = c.max {
+                            pre_max = Some(pre_max.map_or(m, |p| p.min(m)));
+                        }
+                    }
+                    let type_max = Self::assigned_type(name, *body, decl)
+                        .and_then(|ty| int_type_bounds(&ty))
+                        .map(|(_, hi)| hi);
+                    let no_wrap = initialized_from_start
+                        || match (pre_max, type_max) {
+                            (Some(m), Some(hi)) => m as i128 + max_iterations <= hi as i128,
+                            _ => false,
+                        };
+                    if no_wrap {
+                        if let Some(min) = pre_min {
                             self.add(name, Some(min), None);
                         }
                     }
-                    // Check if the variable was initialized from the loop start.
-                    // Scan the AST for `Var(name, Some(init), _)` where init
-                    // is `Expr::Id(start_name)`.
-                    let initialized_from_start = start_name.is_some_and(|sn| {
-                        decl.arena.exprs.iter().any(|e| {
-                            if let Expr::Var(vn, Some(init), _) = e {
-                                *vn == name && matches!(&decl.arena[*init], Expr::Id(n) if *n == sn)
-                            } else {
-                                false
-                            }
-                        })
-                    });
+                    // The variable ends at `end` only if the loop runs at
+                    // all; otherwise it is still `start`, so `start < end`
+                    // has to be known too.
                     if initialized_from_start {
                         if let Expr::Id(end_name) = &decl.arena[*end] {
-                            for b in &saved_len_bounds {
+                            let start_below_end = self
+                                .var_bounds
+                                .iter()
+                                .any(|b| Some(b.lo) == start_name && b.hi == *end_name);
+                            for b in saved_len_bounds.iter().filter(|_| start_below_end) {
                                 if b.index == *end_name {
                                     self.len_bounds.push(LenBound {
                                         index: name,
@@ -1395,6 +1457,66 @@ impl SafetyChecker {
             .subexprs()
             .iter()
             .all(|child| Self::is_monotonic_increment(var_name, *child, arena))
+    }
+
+    /// Whether `var_name` holds the value of `start_name` when the `for`
+    /// loop `for_expr` starts: the statement right before the loop in its
+    /// block is `var var_name = start_name`. Nothing runs in between, and
+    /// the declaration runs again before every run of the loop.
+    fn holds_start_on_entry(
+        var_name: Name,
+        start_name: Name,
+        for_expr: ExprID,
+        arena: &ExprArena,
+    ) -> bool {
+        arena.exprs.iter().any(|e| {
+            let Expr::Block(stmts) = e else {
+                return false;
+            };
+            stmts.windows(2).any(|w| {
+                w[1] == for_expr
+                    && matches!(&arena[w[0]], Expr::Var(n, Some(init), _)
+                        if *n == var_name
+                            && matches!(&arena[*init], Expr::Id(s) if *s == start_name))
+            })
+        })
+    }
+
+    /// The type of `var_name` at an assignment to it inside `expr`.
+    fn assigned_type(var_name: Name, expr: ExprID, decl: &FuncDecl) -> Option<TypeID> {
+        if let Expr::Binop(Binop::Assign, lhs, _) = &decl.arena[expr] {
+            if matches!(&decl.arena[*lhs], Expr::Id(n) if *n == var_name) {
+                return decl.types.get(*lhs).copied();
+            }
+        }
+        decl.arena[expr]
+            .subexprs()
+            .into_iter()
+            .find_map(|child| Self::assigned_type(var_name, child, decl))
+    }
+
+    /// How many times `var_name` can be assigned in one evaluation of `expr`:
+    /// the number of assignments to it, or `None` if one is inside a loop or
+    /// lambda, which can run it any number of times.
+    fn assignments_per_run(var_name: Name, expr: ExprID, arena: &ExprArena) -> Option<usize> {
+        let repeats = matches!(
+            &arena[expr],
+            Expr::While(..) | Expr::For { .. } | Expr::Lambda { .. }
+        );
+        let mut count = 0;
+        if let Expr::Binop(Binop::Assign, lhs, _) = &arena[expr] {
+            if matches!(&arena[*lhs], Expr::Id(n) if *n == var_name) {
+                count += 1;
+            }
+        }
+        for child in arena[expr].subexprs() {
+            let n = Self::assignments_per_run(var_name, child, arena)?;
+            if repeats && n > 0 {
+                return None;
+            }
+            count += n;
+        }
+        Some(count)
     }
 
     /// Collect all variable names that are assigned (via `=`) inside an
@@ -2089,61 +2211,6 @@ impl SafetyChecker {
     }
 }
 
-/// Range of `lhs / rhs` for integer division truncating toward zero, given
-/// that `rhs` is never zero. `wraps_i32` says the operands are i32, where
-/// `i32::MIN / -1` wraps to `i32::MIN` instead of giving `2^31`.
-fn div_interval(lhs: IndexInterval, rhs: IndexInterval, wraps_i32: bool) -> IndexInterval {
-    // Truncating division is monotonic in each operand while the divisor
-    // keeps one sign, so the extremes are at the corners of each same-sign
-    // piece of the divisor's range. A divisor known to be non-zero whose
-    // range spans zero splits into [min, -1] and [1, max].
-    let mut pieces = vec![];
-    if rhs.min < 0 {
-        pieces.push((rhs.min, rhs.max.min(-1)));
-    }
-    if rhs.max > 0 {
-        pieces.push((rhs.min.max(1), rhs.max));
-    }
-    let mut min = i64::MAX;
-    let mut max = i64::MIN;
-    for (lo, hi) in pieces {
-        for a in [lhs.min, lhs.max] {
-            for b in [lo, hi] {
-                // Only i64::MIN / -1 overflows; its true value is 2^63.
-                let q = a.checked_div(b).unwrap_or(i64::MAX);
-                min = min.min(q);
-                max = max.max(q);
-            }
-        }
-    }
-    let min_i32 = i32::MIN as i64;
-    if wraps_i32 && lhs.min <= min_i32 && rhs.min <= -1 && rhs.max >= -1 {
-        min = min.min(min_i32);
-    }
-    IndexInterval {
-        min,
-        max,
-        non_zero: min > 0 || max < 0,
-    }
-}
-
-/// Range of `lhs % rhs` for integer remainder, whose sign follows `lhs` and
-/// whose magnitude is below `|rhs|` and at most `|lhs|`.
-fn mod_interval(lhs: IndexInterval, rhs: IndexInterval) -> IndexInterval {
-    let bound = rhs
-        .min
-        .saturating_abs()
-        .max(rhs.max.saturating_abs())
-        .saturating_sub(1);
-    let min = if lhs.min < 0 { lhs.min.max(-bound) } else { 0 };
-    let max = if lhs.max > 0 { lhs.max.min(bound) } else { 0 };
-    IndexInterval {
-        min,
-        max,
-        non_zero: false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2733,11 +2800,46 @@ mod tests {
 
     #[test]
     pub fn test_nonzero_through_multiplication() {
-        // x > 0 and y > 0 means x * y > 0
+        // x in [1, 99] and y in [1, 99] means x * y is in [1, 9801]
+        let s = "
+        f(a: i32, x: i32, y: i32) → i32 {
+            if x > 0 && x < 100 && y > 0 && y < 100 {
+                a / (x * y)
+            } else {
+                0
+            }
+        }
+        ";
+        let errors = check(s);
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    pub fn test_nonzero_through_multiplication_wraps() {
+        // x > 0 and y > 0 doesn't make x * y non-zero: the product wraps to
+        // 32 bits, and 65536 * 65536 wraps to 0.
         let s = "
         f(a: i32, x: i32, y: i32) → i32 {
             if x > 0 && y > 0 {
                 a / (x * y)
+            } else {
+                0
+            }
+        }
+        ";
+        let errors = check(s);
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    pub fn test_nonzero_through_addition_wraps() {
+        // x + 1 with x >= 0 can wrap from i32::MAX to i32::MIN, but never
+        // to 0, so it is still a valid divisor.
+        let s = "
+        f(a: i32, x: i32) → i32 {
+            if x >= 0 {
+                let d = x + 1
+                a / d
             } else {
                 0
             }
