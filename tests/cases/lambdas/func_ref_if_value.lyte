@@ -1,0 +1,21 @@
+// An `if` expression whose value is a function.
+// expected stdout:
+// compilation successful
+// -5
+// 6
+// -7
+
+neg(x: i32) → i32 { return 0 - x }
+inc(x: i32) → i32 { return x + 1 }
+
+pick(c: bool) → i32 → i32 {
+    if c { neg } else { inc }
+}
+
+main {
+    let f = if 1 < 2 { neg } else { inc }
+    print(f(5))
+    var g = if 2 < 1 { neg } else { inc }
+    print(g(5))
+    print(pick(true)(7))
+}

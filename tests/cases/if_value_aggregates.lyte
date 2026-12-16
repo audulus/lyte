@@ -1,0 +1,36 @@
+// `if` expressions whose value is a tuple, array or enum.
+// expected stdout:
+// compilation successful
+// 3
+// 4
+// 20
+// 10
+// 1
+// 2
+// assert(true)
+
+enum Dir { Up, Down }
+
+main {
+    var i = 0
+    var t = (1, 2)
+    var u = (3, 4)
+    var v = if i < 1 { u } else { t }
+    print(v.0)
+    v.0 = 50
+    print(u.1)
+
+    var a = [10, 20]
+    var b = [30, 40]
+    var c = if i > 0 { b } else { a }
+    print(c[1])
+    c[0] = 0
+    print(a[0])
+
+    var w = if i < 1 { t } else { u }
+    print(w.0)
+    print(w.1)
+
+    let d = if i < 1 { Dir.Down } else { Dir.Up }
+    assert(d == .Down)
+}

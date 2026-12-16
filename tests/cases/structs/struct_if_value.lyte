@@ -1,0 +1,49 @@
+// An `if` expression whose value is a struct is a copy: writing to the
+// result must not change either arm's source.
+// expected stdout:
+// compilation successful
+// 1
+// 99
+// 1
+// 2
+// 2
+// 99
+// 1
+// 2
+// 1
+// 2
+// 3
+// 4
+
+struct P { x: i32, y: i32 }
+
+choose(c: bool, a: P, b: P) → P {
+    if c { a } else { b }
+}
+
+main {
+    var a: P
+    var b: P
+    a.x = 1
+    b.x = 2
+    var i = 0
+    while i < 2 {
+        var p = if i < 1 { a } else { b }
+        print(p.x)
+        p.x = 99
+        print(p.x)
+        print(a.x)
+        print(b.x)
+        i = i + 1
+    }
+    let q = if a.x < b.x { a } else { b }
+    print(q.x)
+    var r = a
+    r = (if a.x > b.x { a } else { b })
+    r.x = 7
+    print(b.x)
+    let s = choose(true, P(x: 3, y: 0), P(x: 4, y: 0))
+    print(s.x)
+    let t = choose(false, P(x: 3, y: 0), P(x: 4, y: 0))
+    print(t.x)
+}
