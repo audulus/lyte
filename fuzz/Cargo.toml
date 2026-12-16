@@ -14,12 +14,12 @@ cargo-fuzz = true
 llvm = ["lyte/llvm"]
 
 [dependencies]
-libfuzzer-sys = "0.4.12"
+libfuzzer-sys = "0.4.13"
 lyte = { path = "../" }
-libc = "0.2.186"
+libc = "0.2.191"
 
 [build-dependencies]
-cc = "1.2.62"
+cc = "1.14.0"
 
 [[bin]]
 name = "lexer"

@@ -1,6 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use lyte::vm::{Opcode, VMFunction, VMProgram, VM};
+use lyte::opcode::Reg;
 
 /// Byte-driven generator for valid VM instruction sequences with
 /// packing edge cases: wide immediates, f32 constants, 2-word
@@ -55,8 +56,8 @@ impl<'a> Gen<'a> {
         f32::from_bits(self.next_i32() as u32)
     }
 
-    fn reg(&mut self, max_reg: u16) -> u16 {
-        self.next() as u16 % max_reg
+    fn reg(&mut self, max_reg: Reg) -> Reg {
+        self.next() as Reg % max_reg
     }
 
     fn slot(&mut self) -> u16 {
@@ -74,7 +75,7 @@ impl<'a> Gen<'a> {
 
     fn gen_program(&mut self) -> Vec<Opcode> {
         let mut code = Vec::new();
-        let num_regs: u16 = (self.next() % 12 + 4) as u16;
+        let num_regs: Reg = (self.next() % 12 + 4) as Reg;
 
         code.push(Opcode::AllocLocals { size: LOCALS_SIZE });
 
@@ -95,7 +96,7 @@ impl<'a> Gen<'a> {
         code
     }
 
-    fn gen_instruction(&mut self, nr: u16) -> Opcode {
+    fn gen_instruction(&mut self, nr: Reg) -> Opcode {
         match self.next() % 35 {
             // --- Standard instructions (ABC format) ---
             0  => Opcode::IAdd { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
