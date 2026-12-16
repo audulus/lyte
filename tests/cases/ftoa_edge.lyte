@@ -1,0 +1,44 @@
+// ftoa rounding carry and out-of-range values (#127). The fraction
+// rounds to six digits and carries into the integer part. Magnitudes
+// of 2^31 and up print as inf / -inf, and NaN prints as nan.
+
+main {
+    var t: [i8; 24]
+    ftoa(t, 0.9999999)
+    println(t)
+    ftoa(t, -0.9999999)
+    println(t)
+    ftoa(t, 9.9999999)
+    println(t)
+    ftoa(t, 2147483520.0)
+    println(t)
+    ftoa(t, -2147483520.0)
+    println(t)
+    ftoa(t, 2147483648.0)
+    println(t)
+    ftoa(t, 3000000000.0)
+    println(t)
+    ftoa(t, -3000000000.0)
+    println(t)
+    var z = 0.0
+    ftoa(t, 1.0 / z)
+    println(t)
+    ftoa(t, -1.0 / z)
+    println(t)
+    ftoa(t, z / z)
+    println(t)
+}
+
+// expected stdout:
+// compilation successful
+// 1.000000
+// -1.000000
+// 10.000000
+// 2147483520.000000
+// -2147483520.000000
+// inf
+// inf
+// -inf
+// inf
+// -inf
+// nan

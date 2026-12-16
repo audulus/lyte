@@ -1,0 +1,39 @@
+// itoa for every sign and magnitude, including i32::MIN, which has no
+// positive counterpart (#127).
+
+main {
+    var s: [i8; 16]
+    itoa(s, -2147483647 - 1)
+    println(s)
+    itoa(s, 2147483647)
+    println(s)
+    itoa(s, -2147483647)
+    println(s)
+    itoa(s, 0)
+    println(s)
+    itoa(s, -1)
+    println(s)
+    itoa(s, 1)
+    println(s)
+    itoa(s, 9)
+    println(s)
+    itoa(s, -10)
+    println(s)
+    itoa(s, 1000000000)
+    println(s)
+    itoa(s, -987654321)
+    println(s)
+}
+
+// expected stdout:
+// compilation successful
+// -2147483648
+// 2147483647
+// -2147483647
+// 0
+// -1
+// 1
+// 9
+// -10
+// 1000000000
+// -987654321

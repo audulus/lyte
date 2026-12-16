@@ -84,15 +84,18 @@ strlen(s: [i8]) -> i32 {
     return n
 }
 
+// Works on the non-positive value so i32::MIN, which has no positive
+// counterpart, converts correctly. Remainders of a negative value are
+// in -9 ..= 0, so each digit is negated.
 itoa(dst: [i8], n: i32) {
-    var num = n
-    if n < 0 {
-        num = 0 - n
+    var neg = n
+    if n > 0 {
+        neg = 0 - n
     }
 
     var div = 1
-    var temp = num / 10
-    while temp > 0 {
+    var temp = neg / 10
+    while temp < 0 {
         div = div * 10
         temp = temp / 10
     }
@@ -106,7 +109,7 @@ itoa(dst: [i8], n: i32) {
         if i == 0 && n < 0 {
             dst[i] = 45 as i8
         } else if i >= pos && div > 0 {
-            dst[i] = ((num / div) % 10 + 48) as i8
+            dst[i] = (48 - (neg / div) % 10) as i8
             div = div / 10
         } else {
             dst[i] = 0 as i8
@@ -114,14 +117,55 @@ itoa(dst: [i8], n: i32) {
     }
 }
 
+// Writes n with six fractional digits, rounded to nearest. The integer
+// part must fit in an i32: magnitudes of 2^31 and up (including
+// infinities) are written as "inf" or "-inf", and NaN as "nan".
 ftoa(dst: [i8], n: f32) {
     var num = n
     if n < 0.0 {
         num = 0.0 - n
     }
 
+    if num < 2147483648.0 {
+        __ftoa_finite(dst, n < 0.0, num)
+    } else {
+        // too large (or infinite), or NaN, which fails both comparisons.
+        __ftoa_text(dst, n < 0.0, !(num >= 2147483648.0))
+    }
+}
+
+// Writes "inf" (with a leading "-" if neg) or, if nan, "nan".
+__ftoa_text(dst: [i8], neg: bool, nan: bool) {
+    var start = 0
+    if neg && !nan {
+        start = 1
+    }
+    for i in 0 .. dst.len {
+        var k = i - start
+        if i == 0 && start == 1 {
+            dst[i] = 45 as i8
+        } else if k == 0 {
+            if nan { dst[i] = 110 as i8 } else { dst[i] = 105 as i8 }
+        } else if k == 1 {
+            if nan { dst[i] = 97 as i8 } else { dst[i] = 110 as i8 }
+        } else if k == 2 {
+            if nan { dst[i] = 110 as i8 } else { dst[i] = 102 as i8 }
+        } else {
+            dst[i] = 0 as i8
+        }
+    }
+}
+
+// num is the magnitude, in 0 .. 2^31.
+__ftoa_finite(dst: [i8], neg: bool, num: f32) {
     var int_part = num as i32
     var frac_part = ((num - (int_part as f32)) * 1000000.0 + 0.5) as i32
+    // Rounding can carry into the integer part (0.9999999 -> 1.000000).
+    // int_part + 1 can't overflow: f32 values near 2^31 are whole numbers.
+    if frac_part >= 1000000 {
+        frac_part = frac_part - 1000000
+        int_part = int_part + 1
+    }
 
     // count digits in integer part
     var div = 1
@@ -133,7 +177,7 @@ ftoa(dst: [i8], n: f32) {
 
     // phase 0: sign, phase 1: integer digits, phase 2: dot, phase 3: frac digits, phase 4: null
     var phase = 1
-    if n < 0.0 {
+    if neg {
         phase = 0
     }
     var frac_div = 100000
@@ -173,7 +217,11 @@ interface Compare<A> {
     cmp(lhs: A, rhs: A) -> i32
 }
 
-cmp(lhs: i32, rhs: i32) -> i32 { lhs - rhs }
+// Compare rather than subtract: lhs - rhs wraps for far-apart values.
+// A single expression (no early returns) so it still inlines.
+cmp(lhs: i32, rhs: i32) -> i32 {
+    if lhs < rhs { 0 - 1 } else if lhs > rhs { 1 } else { 0 }
+}
 cmp(lhs: f32, rhs: f32) -> i32 {
     if lhs < rhs { return 0 - 1 }
     if lhs > rhs { return 1 }

@@ -54,6 +54,22 @@ static inline uint64_t from_f32(float f)  { uint32_t b; memcpy(&b, &f, 4); retur
 static inline double   as_f64(uint64_t v) { double d; memcpy(&d, &v, 8); return d; }
 static inline uint64_t from_f64(double d) { uint64_t v; memcpy(&v, &d, 8); return v; }
 
+// Saturating float -> i32 conversions. A plain C cast is undefined
+// behavior for NaN and out-of-range values (and x86-64's cvttss2si
+// returns INT32_MIN for them), so clamp first to match the other
+// backends: NaN -> 0, too large -> INT32_MAX, too small -> INT32_MIN.
+// The in-range test comes first so the common case is one compare pair
+// and the cast. The bounds are exact: -2^31 and 2^31 are representable
+// in both types, and in f64 anything above -2^31 - 1 truncates in range.
+static inline int32_t sat_f32_to_i32(float x) {
+    if (__builtin_expect(x >= -2147483648.0f && x < 2147483648.0f, 1)) return (int32_t)x;
+    return x != x ? 0 : x < 0.0f ? INT32_MIN : INT32_MAX;
+}
+static inline int32_t sat_f64_to_i32(double x) {
+    if (__builtin_expect(x > -2147483649.0 && x < 2147483648.0, 1)) return (int32_t)x;
+    return x != x ? 0 : x < 0.0 ? INT32_MIN : INT32_MAX;
+}
+
 #define STACK_EXTERN_RET_VOID 0u
 #define STACK_EXTERN_RET_BOOL 1u
 #define STACK_EXTERN_RET_I32  2u
@@ -494,13 +510,13 @@ HANDLER(op_i32_to_f32) {
     t0 = from_f32((float)(int32_t)t0); NEXT();
 }
 HANDLER(op_f32_to_i32) {
-    t0 = (uint64_t)(int64_t)(int32_t)as_f32(t0); NEXT();
+    t0 = (uint64_t)(int64_t)sat_f32_to_i32(as_f32(t0)); NEXT();
 }
 HANDLER(op_i32_to_f64) {
     t0 = from_f64((double)(int32_t)t0); NEXT();
 }
 HANDLER(op_f64_to_i32) {
-    t0 = (uint64_t)(int64_t)(int32_t)as_f64(t0); NEXT();
+    t0 = (uint64_t)(int64_t)sat_f64_to_i32(as_f64(t0)); NEXT();
 }
 HANDLER(op_f32_to_f64) {
     // Pop f0 (f32 from float window), push f64 bits to int window.
@@ -1720,7 +1736,7 @@ FW_CMP(op_fge_f, >=)
 
 HANDLER(op_f32_to_i32_f) {
     // Pop f0, push int t0 = (int32)f0
-    int64_t v = (int64_t)(int32_t)f0;
+    int64_t v = (int64_t)sat_f32_to_i32(f0);
     PUSH((uint64_t)v);
     FDROP1();
     NEXT();
@@ -1928,7 +1944,7 @@ DW_CMP(op_dge_d, >=)
 
 HANDLER(op_f64_to_i32_d) {
     // Pop d0, push int t0 = (int32)d0
-    int64_t v = (int64_t)(int32_t)d0;
+    int64_t v = (int64_t)sat_f64_to_i32(d0);
     PUSH((uint64_t)v);
     DDROP1();
     NEXT();

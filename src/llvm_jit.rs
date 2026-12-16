@@ -3238,16 +3238,12 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 .build_unsigned_int_to_float(val.into_int_value(), self.state.f32_ty(), "u2f32")
                 .unwrap()
                 .into(),
-            (crate::Type::Float32, crate::Type::Int32) => self
-                .builder()
-                .build_float_to_signed_int(val.into_float_value(), self.i32_ty(), "f2i32")
-                .unwrap()
-                .into(),
-            (crate::Type::Float32, crate::Type::UInt32) => self
-                .builder()
-                .build_float_to_unsigned_int(val.into_float_value(), self.i32_ty(), "f2u32")
-                .unwrap()
-                .into(),
+            (crate::Type::Float32, crate::Type::Int32) => {
+                self.emit_float_to_int_sat("llvm.fptosi.sat.i32.f32", val)
+            }
+            (crate::Type::Float32, crate::Type::UInt32) => {
+                self.emit_float_to_int_sat("llvm.fptoui.sat.i32.f32", val)
+            }
             (crate::Type::Int32, crate::Type::Float64) => self
                 .builder()
                 .build_signed_int_to_float(val.into_int_value(), self.state.f64_ty(), "i2f64")
@@ -3258,16 +3254,12 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 .build_unsigned_int_to_float(val.into_int_value(), self.state.f64_ty(), "u2f64")
                 .unwrap()
                 .into(),
-            (crate::Type::Float64, crate::Type::Int32) => self
-                .builder()
-                .build_float_to_signed_int(val.into_float_value(), self.i32_ty(), "f642i")
-                .unwrap()
-                .into(),
-            (crate::Type::Float64, crate::Type::UInt32) => self
-                .builder()
-                .build_float_to_unsigned_int(val.into_float_value(), self.i32_ty(), "f642u")
-                .unwrap()
-                .into(),
+            (crate::Type::Float64, crate::Type::Int32) => {
+                self.emit_float_to_int_sat("llvm.fptosi.sat.i32.f64", val)
+            }
+            (crate::Type::Float64, crate::Type::UInt32) => {
+                self.emit_float_to_int_sat("llvm.fptoui.sat.i32.f64", val)
+            }
             (crate::Type::Float32, crate::Type::Float64) => self
                 .builder()
                 .build_float_cast(val.into_float_value(), self.state.f64_ty(), "fpromote")
@@ -3718,6 +3710,29 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             "f64"
         };
         Some((format!("{}.{}", intrinsic, suffix), ty))
+    }
+
+    /// Emit a saturating float-to-i32 conversion (`llvm.fptosi.sat.*` or
+    /// `llvm.fptoui.sat.*`). Plain `fptosi`/`fptoui` yield poison for NaN and
+    /// out-of-range inputs; the saturating forms map NaN to 0 and clamp to the
+    /// integer range, matching the other backends.
+    fn emit_float_to_int_sat(
+        &mut self,
+        intrinsic_name: &str,
+        val: BasicValueEnum<'ctx>,
+    ) -> BasicValueEnum<'ctx> {
+        let i32_ty = self.i32_ty();
+        let func = if let Some(f) = self.state.module.get_function(intrinsic_name) {
+            f
+        } else {
+            let fn_ty = i32_ty.fn_type(&[val.get_type().into()], false);
+            self.state.module.add_function(intrinsic_name, fn_ty, None)
+        };
+        self.builder()
+            .build_call(func, &[val.into()], "f2i_sat")
+            .unwrap()
+            .try_as_basic_value()
+            .unwrap_basic()
     }
 
     /// Emit an LLVM intrinsic call.
