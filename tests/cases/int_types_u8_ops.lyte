@@ -1,0 +1,68 @@
+// expected stdout:
+// compilation successful
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+// assert(true)
+
+main {
+    let lo = 5 as u8
+    let mid = 127 as u8
+    let hi = 128 as u8
+    let top = 255 as u8
+
+    // Unsigned ordering on u8, including across the 127/128 boundary.
+    assert(lo < hi)
+    assert(mid < hi)
+    assert(top > mid)
+    assert(hi <= top)
+    assert(hi <= hi)
+    assert(!(top <= mid))
+    assert(top >= hi)
+    assert(hi >= mid)
+    assert(!(mid >= hi))
+
+    // u8 loaded from memory orders like a cast one.
+    var bytes: [u8; 2]
+    bytes[0] = 200 as u8
+    bytes[1] = 100 as u8
+    assert(bytes[0] > bytes[1])
+    assert(bytes[1] <= bytes[0])
+    assert(bytes[0] >= 200 as u8)
+
+    // Bitwise and/or/xor stay in 0..255.
+    assert((top & (15 as u8)) as i32 == 15)
+    assert((hi | (1 as u8)) as i32 == 129)
+    assert((top ~ hi) as i32 == 127)
+    assert((bytes[0] & bytes[1]) as i32 == 64)
+
+    // Bitwise not flips only the low 8 bits.
+    assert((~lo) as i32 == 250)
+    assert((~hi) as i32 == 127)
+    assert(~top == 0 as u8)
+    assert(~(~bytes[0]) == bytes[0])
+    assert(~mid > mid)
+
+    // A masked byte indexes a 16-element array.
+    var table: [i32; 16]
+    table[(top & (15 as u8)) as i32] = 7
+    assert(table[15] == 7)
+}

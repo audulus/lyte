@@ -1615,19 +1615,29 @@ impl<'a> FunctionTranslator<'a> {
                     _ => func.emit(StackOp::IGt),
                 }
             }
+            // A u32 is zero-extended, so signed 64-bit compares order it
+            // correctly. A u8 is kept sign-extended (see translate_cast),
+            // so it needs an unsigned compare: a <= b ≡ !(a > b).
             Binop::Leq => match &*ty {
                 Type::Float32 => func.emit(StackOp::FLeF),
                 Type::Float64 => func.emit(StackOp::DLeD),
+                Type::UInt8 => {
+                    func.emit(StackOp::UGt);
+                    func.emit(StackOp::I64Const(1));
+                    func.emit(StackOp::Xor);
+                }
                 _ => func.emit(StackOp::ILe),
             },
-            Binop::Geq => {
-                match &*ty {
-                    Type::Float32 => func.emit(StackOp::FGeF),
-                    Type::Float64 => func.emit(StackOp::DGeD),
-                    Type::UInt32 | Type::UInt8 => func.emit(StackOp::IGe), // unsigned uses signed
-                    _ => func.emit(StackOp::IGe),
+            Binop::Geq => match &*ty {
+                Type::Float32 => func.emit(StackOp::FGeF),
+                Type::Float64 => func.emit(StackOp::DGeD),
+                Type::UInt8 => {
+                    func.emit(StackOp::ULt);
+                    func.emit(StackOp::I64Const(1));
+                    func.emit(StackOp::Xor);
                 }
-            }
+                _ => func.emit(StackOp::IGe),
+            },
             Binop::And => func.emit(StackOp::And),
             Binop::Or => func.emit(StackOp::Or),
             Binop::Assign => unreachable!(),

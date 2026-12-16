@@ -189,8 +189,10 @@ impl Checker {
             neg_overloads.push(func(t, t));
         }
 
-        // i8: relational comparisons only (no arithmetic; widen to i32 for that)
+        // i8 and u8: relational comparisons, but no arithmetic (widen to
+        // i32 for that). u8 also gets bitwise ops, added below.
         rel_overloads.push(func(tuple(vec![int8, int8]), b));
+        rel_overloads.push(func(tuple(vec![uint8, uint8]), b));
 
         // Bitwise operators: integers only.
         let mut bit_overloads = vec![];
@@ -203,6 +205,9 @@ impl Checker {
                 shift_overloads.push(func(tuple(vec![t, amount]), t));
             }
         }
+        // u8: and/or/xor/not, which can't overflow. No shifts.
+        bit_overloads.push(func(tuple(vec![uint8, uint8]), uint8));
+        bitnot_overloads.push(func(uint8, uint8));
 
         // f32x4: arithmetic and negation, but not relational comparisons
         let f32x4 = mk_type(Type::Float32x4);

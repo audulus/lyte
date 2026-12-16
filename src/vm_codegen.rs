@@ -2477,6 +2477,18 @@ impl<'a> FunctionTranslator<'a> {
                 if matches!(&*ty, Type::UInt32) {
                     // Keep the u32 zero-extended in its register.
                     func.emit(Opcode::I64ToU32 { dst, src: dst });
+                } else if matches!(&*ty, Type::UInt8) {
+                    // Keep the u8 zero-extended in its register.
+                    let mask = self.alloc_reg();
+                    func.emit(Opcode::LoadImm {
+                        dst: mask,
+                        value: 0xFF,
+                    });
+                    func.emit(Opcode::And {
+                        dst,
+                        a: dst,
+                        b: mask,
+                    });
                 }
             }
         }

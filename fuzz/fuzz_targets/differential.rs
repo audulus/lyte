@@ -168,6 +168,33 @@ impl<'a> Gen<'a> {
             }
         }
 
+        // Optionally exercise u8 comparisons and bitwise ops. The VMs keep a
+        // u8 in different register forms (sign- vs zero-extended), so mixing
+        // bytes >= 128 with bytes < 128 catches lowering that only works for
+        // one form. Values come from casts and array loads.
+        if self.next() % 2 == 0 {
+            main_lines.push("    var bytes: [u8; 3]".to_string());
+            for j in 0..3 {
+                let val = self.next();
+                main_lines.push(format!("    bytes[{}] = {} as u8", j, val));
+            }
+            let n_bstmts = (self.next() % 3 + 1) as usize; // 1-3
+            for i in 0..n_bstmts {
+                let name = format!("br{}", i);
+                let expr = if self.next() % 2 == 0 {
+                    format!("({}) as i32", self.gen_u8_expr(2))
+                } else {
+                    let ops = ["<", ">", "<=", ">=", "==", "!="];
+                    let op = ops[self.next() as usize % ops.len()];
+                    let a = self.gen_u8_expr(1);
+                    let b = self.gen_u8_expr(1);
+                    format!("if ({}) {} ({}) {{ 1 }} else {{ 0 }}", a, op, b)
+                };
+                main_lines.push(format!("    let {} = {}", name, expr));
+                main_lines.push(format!("    print({})", name));
+            }
+        }
+
         main_lines.push("}".to_string());
 
         let mut parts = decls;
@@ -335,6 +362,23 @@ impl<'a> Gen<'a> {
         } else {
             let idx = self.next() as usize % int_vars.len();
             int_vars[idx].to_string()
+        }
+    }
+
+    /// A u8-typed expression over `bytes`, u8 casts, `& | ~` and unary `~`.
+    fn gen_u8_expr(&mut self, depth: u8) -> String {
+        let choice = if depth == 0 { self.next() % 2 } else { self.next() % 4 };
+        match choice {
+            0 => format!("bytes[{}]", self.next() % 3),
+            1 => format!("({} as u8)", self.next()),
+            2 => format!("~({})", self.gen_u8_expr(depth - 1)),
+            _ => {
+                let ops = ["&", "|", "~"];
+                let op = ops[self.next() as usize % ops.len()];
+                let a = self.gen_u8_expr(depth - 1);
+                let b = self.gen_u8_expr(depth - 1);
+                format!("({}) {} ({})", a, op, b)
+            }
         }
     }
 

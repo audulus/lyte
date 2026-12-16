@@ -1675,7 +1675,20 @@ impl SafetyChecker {
                 }
                 IndexInterval::default()
             }
-            Expr::AsTy(e, _) | Expr::Arena(e) => {
+            Expr::AsTy(e, _) => {
+                let range = self.check_expr(*e, decl, decls);
+                // An integer-to-integer cast keeps the value modulo the
+                // target's width: unchanged if it fits, otherwise wrapped.
+                let src = decl.types.get(*e).and_then(|t| int_type_bounds(t));
+                let dst = decl.types.get(expr).and_then(|t| int_type_bounds(t));
+                match (src, dst) {
+                    (Some((slo, shi)), Some((dlo, dhi))) => {
+                        range.clamp_to(slo, shi).wrap_to(dlo, dhi)
+                    }
+                    _ => IndexInterval::default(),
+                }
+            }
+            Expr::Arena(e) => {
                 self.check_expr(*e, decl, decls);
                 IndexInterval::default()
             }
