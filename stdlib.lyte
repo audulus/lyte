@@ -127,15 +127,15 @@ ftoa(dst: [i8], n: f32) {
     }
 
     if num < 2147483648.0 {
-        ftoa_finite(dst, n < 0.0, num)
+        __ftoa_finite(dst, n < 0.0, num)
     } else {
         // too large (or infinite), or NaN, which fails both comparisons.
-        ftoa_text(dst, n < 0.0, !(num >= 2147483648.0))
+        __ftoa_text(dst, n < 0.0, !(num >= 2147483648.0))
     }
 }
 
 // Writes "inf" (with a leading "-" if neg) or, if nan, "nan".
-ftoa_text(dst: [i8], neg: bool, nan: bool) {
+__ftoa_text(dst: [i8], neg: bool, nan: bool) {
     var start = 0
     if neg && !nan {
         start = 1
@@ -157,7 +157,7 @@ ftoa_text(dst: [i8], neg: bool, nan: bool) {
 }
 
 // num is the magnitude, in 0 .. 2^31.
-ftoa_finite(dst: [i8], neg: bool, num: f32) {
+__ftoa_finite(dst: [i8], neg: bool, num: f32) {
     var int_part = num as i32
     var frac_part = ((num - (int_part as f32)) * 1000000.0 + 0.5) as i32
     // Rounding can carry into the integer part (0.9999999 -> 1.000000).

@@ -1040,7 +1040,7 @@ Lop_ilt_jump:
     tbnz    x0, #63, Lcheck_cancel
     next
 
-// FLT_JUMP: jump if f32(regs[A]) >= f32(regs[B])
+// FLT_JUMP: jump unless f32(regs[A]) < f32(regs[B]) (ordered), so NaN jumps
 Lop_flt_jump:
     extract_a w0
     extract_b w1
@@ -1069,7 +1069,7 @@ Lop_ilt_jump_wide:
     tbnz    x2, #63, Lcheck_cancel
     next
 
-// FLT_JUMP_WIDE: AB+data, jump if f32(regs[A]) >= f32(regs[B]), offset from data word
+// FLT_JUMP_WIDE: AB+data, jump unless f32(regs[A]) < f32(regs[B]) (ordered), so NaN jumps; offset from data word
 Lop_flt_jump_wide:
     extract_a w0
     extract_b w1
