@@ -1,0 +1,29 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:20:5: couldn't prove index is less than array length
+//         table[(300 as u8) as i32] = 1
+//         ^
+// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:23:5: couldn't prove index is >= 0
+//         table[((0 - 1) as u32) as i32] = 1
+//         ^
+// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:23:5: couldn't prove index is less than array length
+//         table[((0 - 1) as u32) as i32] = 1
+//         ^
+// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:26:11: couldn't prove divisor is non-zero
+//         x = x / ((256 as u8) as i32)
+//               ^
+
+main {
+    var table: [i32; 16]
+    var big: [i32; 256]
+    // 300 as u8 is 44: the range must wrap to 0..255, not stay at 300.
+    table[(300 as u8) as i32] = 1
+    big[(300 as u8) as i32] = 1
+    // -1 as u32 is 4294967295, which is -1 again as i32.
+    table[((0 - 1) as u32) as i32] = 1
+    // 256 as u8 is 0, so it can't be proven to be a non-zero divisor.
+    var x = 10
+    x = x / ((256 as u8) as i32)
+    // 257 as u8 is 1, which no multiple of 256 can reach: still non-zero.
+    x = x / ((257 as u8) as i32)
+}

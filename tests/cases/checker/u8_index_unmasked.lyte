@@ -1,0 +1,15 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/u8_index_unmasked.lyte:11:5: couldn't prove index is less than array length
+//         table[bytes[0] as i32] = 1
+//         ^
+
+main {
+    var bytes: [u8; 1]
+    var table: [i32; 16]
+    // A u8 can reach 255, past the end of a 16-element array.
+    table[bytes[0] as i32] = 1
+    // A u8 is never negative, and fits a 256-element array.
+    var big: [i32; 256]
+    big[bytes[0] as i32] = 1
+}

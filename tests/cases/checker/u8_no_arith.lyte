@@ -1,0 +1,27 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/u8_no_arith.lyte:25:15: no matching operator '+' for argument types (u8, u8) -> ?8
+//         let c = a + b
+//                   ^
+// ❌ ../tests/cases/checker/u8_no_arith.lyte:26:15: no matching operator '<<' for argument types (u8, i32) -> ?12
+//         let d = a << 1
+//                   ^
+// ❌ ../tests/cases/checker/u8_no_arith.lyte:25:15: ambiguous constraint: (u8, u8) → ?8 == (u8, u8) → ?8
+//         let c = a + b
+//                   ^
+// ❌ ../tests/cases/checker/u8_no_arith.lyte:25:5: ambiguous constraint: ?8 == ?8
+//         let c = a + b
+//         ^
+// ❌ ../tests/cases/checker/u8_no_arith.lyte:26:15: ambiguous constraint: (u8, i32) → ?12 == (u8, i32) → ?12
+//         let d = a << 1
+//                   ^
+// ❌ ../tests/cases/checker/u8_no_arith.lyte:26:5: ambiguous constraint: ?12 == ?12
+//         let d = a << 1
+//         ^
+
+main {
+    let a = 1 as u8
+    let b = 2 as u8
+    let c = a + b
+    let d = a << 1
+}
