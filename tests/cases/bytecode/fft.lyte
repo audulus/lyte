@@ -86,7 +86,7 @@
 //      9: Load32Off { dst: 2, base: 19, offset: 8 }
 //     10: Load32Off { dst: 3, base: 20, offset: 8 }
 // =>  11: ILe { dst: 4, a: 1, b: 21 }
-//     12: JumpIfZero { cond: 4, offset: 53 }
+//     12: JumpIfZero { cond: 4, offset: 58 }
 //     13: LoadImm { dst: 4, value: 2 }
 //     14: IDiv { dst: 5, a: 1, b: 4 }
 //     15: LoadF32 { dst: 4, value: 0.0 }
@@ -98,52 +98,57 @@
 //     21: LoadImm { dst: 4, value: 0 }
 //     22: Move { dst: 7, src: 2 }
 //     23: Move { dst: 8, src: 3 }
-// =>  24: ILtJump { a: 4, b: 21, offset: 38 }
+// =>  24: ILtJump { a: 4, b: 21, offset: 43 }
 //     25: Move { dst: 9, src: 7 }
 //     26: Move { dst: 10, src: 8 }
 //     27: LoadImm { dst: 11, value: 0 }
-// =>  28: ILtJump { a: 11, b: 5, offset: 32 }
+// =>  28: ILtJump { a: 11, b: 5, offset: 37 }
 //     29: I32ToF32 { dst: 12, src: 11 }
 //     30: FMul { dst: 13, a: 6, b: 12 }
 //     31: CosF32 { dst: 12, src: 13 }
 //     32: SinF32 { dst: 14, src: 13 }
 //     33: IAdd { dst: 13, a: 4, b: 11 }
 //     34: IAdd { dst: 15, a: 13, b: 5 }
-//     35: ILt { dst: 16, a: 15, b: 9 }
-//     36: ILt { dst: 17, a: 15, b: 10 }
-//     37: And { dst: 18, a: 16, b: 17 }
-//     38: JumpIfZero { cond: 18, offset: 20 }
-//     39: SliceLoad32 { dst: 16, slice: 19, index: 15 }
-//     40: SliceLoad32 { dst: 17, slice: 20, index: 15 }
-//     41: FMul { dst: 18, a: 14, b: 17 }
-//     42: FMulSub { dst: 17, a: 12, b: 16, c: 18 }
-//     43: SliceLoad32 { dst: 16, slice: 20, index: 15 }
-//     44: FMul { dst: 18, a: 12, b: 16 }
-//     45: SliceLoad32 { dst: 12, slice: 19, index: 15 }
-//     46: FMulAdd { dst: 16, a: 14, b: 12, c: 18 }
-//     47: SliceLoad32 { dst: 12, slice: 19, index: 13 }
-//     48: FSub { dst: 14, a: 12, b: 17 }
-//     49: SliceStore32 { slice: 19, index: 15, src: 14 }
-//     50: SliceLoad32 { dst: 12, slice: 20, index: 13 }
-//     51: FSub { dst: 14, a: 12, b: 16 }
-//     52: SliceStore32 { slice: 20, index: 15, src: 14 }
-//     53: SliceLoad32 { dst: 12, slice: 19, index: 13 }
-//     54: FAdd { dst: 14, a: 12, b: 17 }
-//     55: SliceStore32 { slice: 19, index: 13, src: 14 }
-//     56: SliceLoad32 { dst: 12, slice: 20, index: 13 }
-//     57: FAdd { dst: 14, a: 12, b: 16 }
-//     58: SliceStore32 { slice: 20, index: 13, src: 14 }
-// =>  59: IAddImm { dst: 11, src: 11, imm: 1 }
-//     60: Jump { offset: -33 }
-// =>  61: IAdd { dst: 4, a: 4, b: 1 }
-//     62: Jump { offset: -39 }
-// =>  63: LoadImm { dst: 4, value: 2 }
-//     64: IMul { dst: 1, a: 1, b: 4 }
-//     65: Jump { offset: -55 }
-// =>  66: LoadImm { dst: 1, value: 0 }
-//     67: Move { dst: 0, src: 1 }
-//     68: RestoreRegs { start_reg: 1, count: 22, slot: 8 }
-//     69: Return
+//     35: LoadImm { dst: 16, value: 0 }
+//     36: ILe { dst: 17, a: 16, b: 13 }
+//     37: ILt { dst: 16, a: 13, b: 15 }
+//     38: And { dst: 18, a: 17, b: 16 }
+//     39: ILt { dst: 16, a: 15, b: 9 }
+//     40: And { dst: 17, a: 18, b: 16 }
+//     41: ILt { dst: 16, a: 15, b: 10 }
+//     42: And { dst: 18, a: 17, b: 16 }
+//     43: JumpIfZero { cond: 18, offset: 20 }
+//     44: SliceLoad32 { dst: 16, slice: 19, index: 15 }
+//     45: SliceLoad32 { dst: 17, slice: 20, index: 15 }
+//     46: FMul { dst: 18, a: 14, b: 17 }
+//     47: FMulSub { dst: 17, a: 12, b: 16, c: 18 }
+//     48: SliceLoad32 { dst: 16, slice: 20, index: 15 }
+//     49: FMul { dst: 18, a: 12, b: 16 }
+//     50: SliceLoad32 { dst: 12, slice: 19, index: 15 }
+//     51: FMulAdd { dst: 16, a: 14, b: 12, c: 18 }
+//     52: SliceLoad32 { dst: 12, slice: 19, index: 13 }
+//     53: FSub { dst: 14, a: 12, b: 17 }
+//     54: SliceStore32 { slice: 19, index: 15, src: 14 }
+//     55: SliceLoad32 { dst: 12, slice: 20, index: 13 }
+//     56: FSub { dst: 14, a: 12, b: 16 }
+//     57: SliceStore32 { slice: 20, index: 15, src: 14 }
+//     58: SliceLoad32 { dst: 12, slice: 19, index: 13 }
+//     59: FAdd { dst: 14, a: 12, b: 17 }
+//     60: SliceStore32 { slice: 19, index: 13, src: 14 }
+//     61: SliceLoad32 { dst: 12, slice: 20, index: 13 }
+//     62: FAdd { dst: 14, a: 12, b: 16 }
+//     63: SliceStore32 { slice: 20, index: 13, src: 14 }
+// =>  64: IAddImm { dst: 11, src: 11, imm: 1 }
+//     65: Jump { offset: -38 }
+// =>  66: IAdd { dst: 4, a: 4, b: 1 }
+//     67: Jump { offset: -44 }
+// =>  68: LoadImm { dst: 4, value: 2 }
+//     69: IMul { dst: 1, a: 1, b: 4 }
+//     70: Jump { offset: -60 }
+// =>  71: LoadImm { dst: 1, value: 0 }
+//     72: Move { dst: 0, src: 1 }
+//     73: RestoreRegs { start_reg: 1, count: 22, slot: 8 }
+//     74: Return
 // fn bit_reverse_permute (params: 2, locals: 88 bytes):
 //      0: SaveRegs { start_reg: 0, count: 11, slot: 0 }
 //      1: Move { dst: 5, src: 0 }
@@ -248,7 +253,9 @@ fft(re: [f32], im: [f32]) {
                 var i = group + k
                 var j = i + half
 
-                if j < re.len && j < im.len {
+                // i >= 0 and i < j: the checker can't relate i to re.len through
+                // j alone, and `group + k` could wrap for all it knows.
+                if i >= 0 && i < j && j < re.len && j < im.len {
                     var tr = wr * re[j] - wi * im[j]
                     var ti = wr * im[j] + wi * re[j]
 

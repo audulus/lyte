@@ -1,0 +1,20 @@
+// In a `for` loop, a variable other than the loop index that the body
+// assigns changes between iterations too: `j` reaches 19.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/loops/for_bounds_other_var_bad.lyte:17:9: couldn't prove index is >= 0
+//             a[j] = 1
+//             ^
+// ❌ ../tests/cases/loops/for_bounds_other_var_bad.lyte:17:9: couldn't prove index is less than array length
+//             a[j] = 1
+//             ^
+
+var a: [i32; 10]
+main {
+    var j = 0
+    for i in 0 .. 20 {
+        a[j] = 1
+        j = j + 1
+    }
+}

@@ -1,0 +1,24 @@
+// `i` is only assigned inside a nested `if`, but that still changes it
+// from one iteration to the next.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/loops/while_bounds_nested_if_bad.lyte:18:9: couldn't prove index is >= 0
+//             a[i] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_nested_if_bad.lyte:18:9: couldn't prove index is less than array length
+//             a[i] = 1
+//             ^
+
+var a: [i32; 10]
+main {
+    var i = 0
+    var k = 0
+    while k < 20 {
+        a[i] = 1
+        if k > 2 {
+            i = i + 1
+        }
+        k = k + 1
+    }
+}

@@ -44,7 +44,8 @@ fft(re: [f32], im: [f32]) {
 
     // Butterfly stages: size = 2, 4, 8, ..., n
     var size = 2
-    while size <= n {
+    // The tables hold 512 twiddles, enough for n <= 1024.
+    while size <= n && size <= 1024 {
         var half = size / 2
         var angle = 0.0 - 2.0 * pi / (size as f32)
 
@@ -66,7 +67,7 @@ fft(re: [f32], im: [f32]) {
                 var i = group + k
                 var j = i + half
 
-                if j < re.len && j < im.len {
+                if i >= 0 && i < j && j < re.len && j < im.len {
                     var tr = wr * re[j] - wi * im[j]
                     var ti = wr * im[j] + wi * re[j]
 

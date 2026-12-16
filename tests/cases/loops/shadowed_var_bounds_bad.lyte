@@ -1,0 +1,51 @@
+// What's known about a variable mustn't carry over to another variable of
+// the same name: one declared in an inner block, in an `if` branch, or
+// again inside a loop body.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:27:13: couldn't prove index is less than slice length
+//                 s[i] = 1
+//                 ^
+// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:39:5: couldn't prove index is >= 0
+//         a[x] = 1
+//         ^
+// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:39:5: couldn't prove index is less than array length
+//         a[x] = 1
+//         ^
+// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:50:5: couldn't prove index is less than array length
+//         a[t] = 2
+//         ^
+
+var a: [i32; 10]
+
+f(s: [i32], lo: i32, hi: i32) {
+    if hi <= s.len {
+        var i = lo
+        for j in lo .. hi {
+            var i = 100000
+            s[i] = 1
+            i = i + 1
+        }
+    }
+}
+
+main {
+    var x = 100
+    {
+        var x = 0
+        print(x)
+    }
+    a[x] = 1
+
+    var c = 1
+    if c > 0 {
+        var t = 5
+        t = t + 1
+    } else {
+        var t = 5
+        t = t + 1
+    }
+    var t = 100
+    a[t] = 2
+}

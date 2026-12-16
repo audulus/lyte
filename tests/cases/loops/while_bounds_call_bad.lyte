@@ -1,0 +1,79 @@
+// A loop can change a variable without assigning it in its body: through
+// a reference parameter, a global written by a callee, a lambda that
+// assigns a capture, a struct field, or a call in the loop condition.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:50:9: couldn't prove index is >= 0
+//             a[i] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:50:9: couldn't prove index is less than array length
+//             a[i] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:56:9: couldn't prove index is >= 0
+//             a[g] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:56:9: couldn't prove index is less than array length
+//             a[g] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:64:9: couldn't prove index is >= 0
+//             a[k] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:64:9: couldn't prove index is less than array length
+//             a[k] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:71:9: couldn't prove index is less than array length
+//             a[c.index] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:77:9: couldn't prove index is >= 0
+//             a[n] = 1
+//             ^
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:77:9: couldn't prove index is less than array length
+//             a[n] = 1
+//             ^
+
+struct Cursor { index: i32 }
+
+var a: [i32; 10]
+var g: i32
+
+bump(x: &i32) { x = x + 1 }
+bump_global() { g = g + 1 }
+next(x: &i32) -> bool {
+    x = x + 1
+    x < 20
+}
+
+main {
+    var i = 0
+    while i < 20 {
+        a[i] = 1
+        bump(i)
+    }
+
+    g = 0
+    while g < 20 {
+        a[g] = 1
+        bump_global()
+    }
+
+    var k = 0
+    let step = |x| { k = k + x }
+    k = 0
+    while k < 20 {
+        a[k] = 1
+        step(1)
+    }
+
+    var c: Cursor
+    c.index = 0
+    while c.index < 20 {
+        a[c.index] = 1
+        c.index = c.index + 1
+    }
+
+    var n = 0
+    while next(n) {
+        a[n] = 1
+    }
+}

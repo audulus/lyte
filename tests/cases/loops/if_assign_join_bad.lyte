@@ -1,0 +1,21 @@
+// After an `if`, a variable one branch assigns can hold the value from
+// either branch: here `i` is still 100 when the else branch runs.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/loops/if_assign_join_bad.lyte:19:5: couldn't prove index is less than array length
+//         a[i] = 1
+//         ^
+
+var a: [i32; 10]
+main {
+    var i = 100
+    var c = 1
+    if c < 2 {
+        c = 5
+    } else {
+        i = 0
+    }
+    a[i] = 1
+    print(i)
+}
