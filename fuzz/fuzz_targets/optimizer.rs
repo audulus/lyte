@@ -1,6 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use lyte::vm::{Opcode, VMFunction, VMProgram, VM};
+use lyte::opcode::Reg;
 use lyte::vm_optimize::{compact, optimize};
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
@@ -40,8 +41,8 @@ impl<'a> Gen<'a> {
     }
 
     /// Pick a register in 0..max_reg (exclusive).
-    fn reg(&mut self, max_reg: u16) -> u16 {
-        self.next() as u16 % max_reg
+    fn reg(&mut self, max_reg: Reg) -> Reg {
+        self.next() as Reg % max_reg
     }
 
     /// Pick a local slot in 0..NUM_SLOTS.
@@ -64,7 +65,7 @@ impl<'a> Gen<'a> {
     /// before the epilogue (used to clamp jumps).
     fn gen_program(&mut self) -> (Vec<Opcode>, usize) {
         let mut code = Vec::new();
-        let num_regs: u16 = (self.next() % 12 + 4) as u16; // 4-15 virtual regs
+        let num_regs: Reg = (self.next() % 12 + 4) as Reg; // 4-15 virtual regs
 
         // Allocate locals so memory ops are safe.
         code.push(Opcode::AllocLocals { size: LOCALS_SIZE });
@@ -94,7 +95,7 @@ impl<'a> Gen<'a> {
         (code, body_len)
     }
 
-    fn gen_instruction(&mut self, nr: u16) -> Opcode {
+    fn gen_instruction(&mut self, nr: Reg) -> Opcode {
         match self.next() % 28 {
             // Integer arithmetic
             0  => Opcode::IAdd { dst: self.reg(nr), a: self.reg(nr), b: self.reg(nr) },
@@ -254,7 +255,7 @@ fn make_memory_safe(code: &mut Vec<Opcode>) {
     }
 }
 
-fn get_dst(op: &Opcode) -> Option<u16> {
+fn get_dst(op: &Opcode) -> Option<Reg> {
     op.get_dst()
 }
 
@@ -307,13 +308,19 @@ fuzz_target!(|data: &[u8]| {
 
     // Optimize a copy of the code.
     let mut opt_code = code.clone();
-    if let Some((_count, _mapping)) = optimize(&mut opt_code, 0) {
+    let mut opt_local_slots = FAR_SLOT + 1;
+    let mut opt_locals_size = LOCALS_SIZE;
+    if let Some(alloc) = optimize(&mut opt_code, 0, opt_local_slots) {
         compact(&mut opt_code);
+        // Size the frame as vm_codegen does: spilled registers get slots
+        // after the variable slots, then the register save area follows.
+        opt_local_slots += alloc.spill_slots;
+        opt_locals_size = (opt_local_slots + alloc.reg_count as u32) * 8;
     }
 
     let mut func_opt = VMFunction::new("fuzz");
-    func_opt.locals_size = LOCALS_SIZE;
-    func_opt.local_slots = FAR_SLOT + 1;
+    func_opt.locals_size = opt_locals_size;
+    func_opt.local_slots = opt_local_slots;
     func_opt.code = opt_code;
     let mut prog_opt = VMProgram::new();
     prog_opt.entry = prog_opt.add_function(func_opt);

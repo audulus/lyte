@@ -412,7 +412,7 @@ impl JIT {
                     trans
                         .builder
                         .ins()
-                        .load(I64, MemFlags::new(), closure_ptr_val, (i * 8) as i32);
+                        .load(I64, MemFlagsData::new(), closure_ptr_val, (i * 8) as i32);
                 let var = trans.declare_variable(&cv.name.to_string(), I64);
                 trans.builder.def_var(var, var_ptr);
                 trans.variable_types.insert(cv.name.to_string(), cv.ty);
@@ -468,7 +468,8 @@ impl JIT {
         }
 
         // Indicate we're finished with the function.
-        trans.builder.finalize();
+        let frontend_config = trans.module.target_config();
+        trans.builder.finalize(frontend_config);
 
         let called = trans.called_functions;
         let pending_lambdas = trans.pending_lambdas;
@@ -690,18 +691,18 @@ impl<'a> FunctionTranslator<'a> {
         let depth = self
             .builder
             .ins()
-            .load(I32, MemFlags::trusted(), base, CALL_DEPTH_OFFSET);
+            .load(I32, MemFlagsData::trusted(), base, CALL_DEPTH_OFFSET);
         let cost = self.builder.ins().iconst(I32, self.call_depth_cost as i64);
         let new_depth = self.builder.ins().isub(depth, cost);
         self.builder
             .ins()
-            .store(MemFlags::trusted(), new_depth, base, CALL_DEPTH_OFFSET);
+            .store(MemFlagsData::trusted(), new_depth, base, CALL_DEPTH_OFFSET);
 
         // If new_depth < 0 → trap
         let is_neg = self
             .builder
             .ins()
-            .icmp_imm(IntCC::SignedLessThan, new_depth, 0);
+            .icmp_imm_s(IntCC::SignedLessThan, new_depth, 0);
         self.builder
             .ins()
             .brif(is_neg, trap_block, &[], continue_block, &[]);
@@ -732,12 +733,12 @@ impl<'a> FunctionTranslator<'a> {
         let depth = self
             .builder
             .ins()
-            .load(I32, MemFlags::trusted(), base, CALL_DEPTH_OFFSET);
+            .load(I32, MemFlagsData::trusted(), base, CALL_DEPTH_OFFSET);
         let cost = self.builder.ins().iconst(I32, self.call_depth_cost as i64);
         let new_depth = self.builder.ins().iadd(depth, cost);
         self.builder
             .ins()
-            .store(MemFlags::trusted(), new_depth, base, CALL_DEPTH_OFFSET);
+            .store(MemFlagsData::trusted(), new_depth, base, CALL_DEPTH_OFFSET);
     }
 
     /// Emit a cancellation check at the current position.
@@ -756,11 +757,11 @@ impl<'a> FunctionTranslator<'a> {
         let counter =
             self.builder
                 .ins()
-                .load(I32, MemFlags::trusted(), base, CANCEL_COUNTER_OFFSET);
+                .load(I32, MemFlagsData::trusted(), base, CANCEL_COUNTER_OFFSET);
         let one = self.builder.ins().iconst(I32, 1);
         let new_counter = self.builder.ins().isub(counter, one);
         self.builder.ins().store(
-            MemFlags::trusted(),
+            MemFlagsData::trusted(),
             new_counter,
             base,
             CANCEL_COUNTER_OFFSET,
@@ -770,7 +771,7 @@ impl<'a> FunctionTranslator<'a> {
         let is_zero = self
             .builder
             .ins()
-            .icmp_imm(IntCC::SignedLessThanOrEqual, new_counter, 0);
+            .icmp_imm_s(IntCC::SignedLessThanOrEqual, new_counter, 0);
         self.builder
             .ins()
             .brif(is_zero, check_block, &[], continue_block, &[]);
@@ -829,7 +830,7 @@ impl<'a> FunctionTranslator<'a> {
                 } else if let Some(&offset) = self.globals.get(name) {
                     // Global variable - compute address from base + offset.
                     let base = self.globals_base.expect("globals_base not set");
-                    self.builder.ins().iadd_imm(base, offset as i64)
+                    self.builder.ins().iadd_imm_s(base, offset as i64)
                 } else {
                     panic!(
                         "JIT: unknown lvalue variable {:?} (not local or global)",
@@ -879,14 +880,14 @@ impl<'a> FunctionTranslator<'a> {
                     ),
                 };
                 let data_ptr = if is_sl {
-                    self.builder.ins().load(I64, MemFlags::new(), lhs_val, 0)
+                    self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
                 } else {
                     lhs_val
                 };
                 let off = self
                     .builder
                     .ins()
-                    .imul_imm(rhs_val, elem_ty.size(decls) as i64);
+                    .imul_imm_s(rhs_val, elem_ty.size(decls) as i64);
                 let off = self.builder.ins().uextend(I64, off);
                 self.builder.ins().iadd(data_ptr, off)
             }
@@ -926,12 +927,12 @@ impl<'a> FunctionTranslator<'a> {
                     } else {
                         self.builder
                             .ins()
-                            .load(ty.cranelift_type(), MemFlags::new(), val, 0)
+                            .load(ty.cranelift_type(), MemFlagsData::new(), val, 0)
                     }
                 } else if let Some(&offset) = self.globals.get(name) {
                     // Global variable - compute address from base + offset.
                     let base = self.globals_base.expect("globals_base not set");
-                    let addr = self.builder.ins().iadd_imm(base, offset as i64);
+                    let addr = self.builder.ins().iadd_imm_s(base, offset as i64);
                     // Composite types (arrays, structs) are pointer-represented:
                     // return the address, don't load. f32x4 is a value type — load it.
                     if is_indirect(*ty) {
@@ -939,7 +940,7 @@ impl<'a> FunctionTranslator<'a> {
                     } else {
                         self.builder
                             .ins()
-                            .load(ty.cranelift_type(), MemFlags::new(), addr, 0)
+                            .load(ty.cranelift_type(), MemFlagsData::new(), addr, 0)
                     }
                 } else {
                     self.translate_func(name, &*ty)
@@ -1075,11 +1076,11 @@ impl<'a> FunctionTranslator<'a> {
                         let fn_ptr =
                             self.builder
                                 .ins()
-                                .load(I64, MemFlags::new(), base, globals_offset);
+                                .load(I64, MemFlagsData::new(), base, globals_offset);
                         let context =
                             self.builder
                                 .ins()
-                                .load(I64, MemFlags::new(), base, globals_offset + 8);
+                                .load(I64, MemFlagsData::new(), base, globals_offset + 8);
 
                         // Build signature with slices expanded to (ptr, i32).
                         use cranelift_codegen::ir::types::{I32, I64};
@@ -1134,13 +1135,13 @@ impl<'a> FunctionTranslator<'a> {
                                         // Already a fat pointer: load data_ptr and len.
                                         let data_ptr = self.builder.ins().load(
                                             I64,
-                                            MemFlags::new(),
+                                            MemFlagsData::new(),
                                             arg_val,
                                             0,
                                         );
                                         let len = self.builder.ins().load(
                                             I32,
-                                            MemFlags::new(),
+                                            MemFlagsData::new(),
                                             arg_val,
                                             8,
                                         );
@@ -1170,7 +1171,7 @@ impl<'a> FunctionTranslator<'a> {
                         let call = self.builder.ins().call_indirect(sref, fn_ptr, &args);
                         if let (Some(addr), crate::Type::Float32x4) = (extern_out, &*to) {
                             extern_vec_result =
-                                Some(self.builder.ins().load(F32X4, MemFlags::new(), addr, 0));
+                                Some(self.builder.ins().load(F32X4, MemFlagsData::new(), addr, 0));
                         }
                         call
                     } else if is_builtin {
@@ -1205,8 +1206,8 @@ impl<'a> FunctionTranslator<'a> {
                     } else {
                         // User function: evaluate callee as a fat pointer {fn_ptr, closure_ptr}.
                         let fat_ptr = self.translate_expr(*fn_id, decl, decls);
-                        let fn_ptr = self.builder.ins().load(I64, MemFlags::new(), fat_ptr, 0);
-                        let closure_ptr = self.builder.ins().load(I64, MemFlags::new(), fat_ptr, 8);
+                        let fn_ptr = self.builder.ins().load(I64, MemFlagsData::new(), fat_ptr, 0);
+                        let closure_ptr = self.builder.ins().load(I64, MemFlagsData::new(), fat_ptr, 8);
 
                         let mut args = vec![
                             self.globals_base.expect("globals_base not set"),
@@ -1380,13 +1381,13 @@ impl<'a> FunctionTranslator<'a> {
                             let val = self.translate_expr(*fval, decl, decls);
                             let off = s.field_offset(fname, decls, &inst);
                             let field_ty = &decl.types[*fval];
-                            let field_addr = self.builder.ins().iadd_imm(addr, off as i64);
+                            let field_addr = self.builder.ins().iadd_imm_s(addr, off as i64);
                             if is_indirect(*field_ty) {
                                 self.gen_copy(*field_ty, field_addr, val, decls);
                             } else {
                                 self.builder
                                     .ins()
-                                    .store(MemFlags::new(), val, field_addr, 0);
+                                    .store(MemFlagsData::new(), val, field_addr, 0);
                             }
                         }
                     }
@@ -1400,7 +1401,7 @@ impl<'a> FunctionTranslator<'a> {
                     match &*lhs_ty {
                         crate::Type::Slice(_) => {
                             let lhs_val = self.translate_expr(*lhs, decl, decls);
-                            return self.builder.ins().load(I32, MemFlags::new(), lhs_val, 8);
+                            return self.builder.ins().load(I32, MemFlagsData::new(), lhs_val, 8);
                         }
                         crate::Type::Array(_, sz) => {
                             return self.builder.ins().iconst(I32, sz.known() as i64);
@@ -1441,7 +1442,7 @@ impl<'a> FunctionTranslator<'a> {
                             let load_ty = field_ty.cranelift_type();
                             self.builder
                                 .ins()
-                                .load(load_ty, MemFlags::new(), lhs_val, off)
+                                .load(load_ty, MemFlagsData::new(), lhs_val, off)
                         }
                     } else {
                         panic!(
@@ -1460,7 +1461,7 @@ impl<'a> FunctionTranslator<'a> {
                         let load_ty = field_ty.cranelift_type();
                         self.builder
                             .ins()
-                            .load(load_ty, MemFlags::new(), lhs_val, off)
+                            .load(load_ty, MemFlagsData::new(), lhs_val, off)
                     }
                 } else {
                     panic!(
@@ -1487,12 +1488,12 @@ impl<'a> FunctionTranslator<'a> {
                         key: None,
                     });
                     let addr = self.builder.ins().stack_addr(I64, slot, 0);
-                    self.builder.ins().store(MemFlags::new(), vec, addr, 0);
+                    self.builder.ins().store(MemFlagsData::new(), vec, addr, 0);
                     let idx = self.translate_expr(*rhs, decl, decls);
-                    let byte_offset = self.builder.ins().imul_imm(idx, 4);
+                    let byte_offset = self.builder.ins().imul_imm_s(idx, 4);
                     let byte_offset = self.builder.ins().uextend(I64, byte_offset);
                     let elem_addr = self.builder.ins().iadd(addr, byte_offset);
-                    return self.builder.ins().load(F32, MemFlags::new(), elem_addr, 0);
+                    return self.builder.ins().load(F32, MemFlagsData::new(), elem_addr, 0);
                 }
 
                 let lhs_val = self.translate_expr(*lhs, decl, decls);
@@ -1506,14 +1507,14 @@ impl<'a> FunctionTranslator<'a> {
                     ),
                 };
                 let data_ptr = if is_sl {
-                    self.builder.ins().load(I64, MemFlags::new(), lhs_val, 0)
+                    self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
                 } else {
                     lhs_val
                 };
                 let off = self
                     .builder
                     .ins()
-                    .imul_imm(rhs_val, elem_ty.size(decls) as i64);
+                    .imul_imm_s(rhs_val, elem_ty.size(decls) as i64);
                 let off = self.builder.ins().uextend(I64, off);
                 let p = self.builder.ins().iadd(data_ptr, off);
                 let result_ty = decl.types[expr];
@@ -1523,7 +1524,7 @@ impl<'a> FunctionTranslator<'a> {
                     p
                 } else {
                     let load_ty = result_ty.cranelift_type();
-                    self.builder.ins().load(load_ty, MemFlags::new(), p, 0)
+                    self.builder.ins().load(load_ty, MemFlagsData::new(), p, 0)
                 }
             }
             Expr::ArrayLiteral(elements) => {
@@ -1760,7 +1761,7 @@ impl<'a> FunctionTranslator<'a> {
                 self.builder.switch_to_block(latch_block);
                 self.builder.seal_block(latch_block);
                 let current_val = self.builder.use_var(loop_var);
-                let incremented = self.builder.ins().iadd_imm(current_val, 1);
+                let incremented = self.builder.ins().iadd_imm_s(current_val, 1);
                 self.builder.def_var(loop_var, incremented);
 
                 // Check for cancellation before jumping back.
@@ -1967,7 +1968,7 @@ impl<'a> FunctionTranslator<'a> {
                             for (i, (name, ty)) in free_vars.iter().enumerate() {
                                 let var_ptr = self.get_var_address(name, *ty, decls);
                                 self.builder.ins().store(
-                                    MemFlags::new(),
+                                    MemFlagsData::new(),
                                     var_ptr,
                                     closure_addr,
                                     (i * 8) as i32,
@@ -2025,10 +2026,10 @@ impl<'a> FunctionTranslator<'a> {
                         let pair_addr = self.builder.ins().stack_addr(I64, pair_slot, 0);
                         self.builder
                             .ins()
-                            .store(MemFlags::new(), fn_ptr, pair_addr, 0);
+                            .store(MemFlagsData::new(), fn_ptr, pair_addr, 0);
                         self.builder
                             .ins()
-                            .store(MemFlags::new(), closure_ptr_val, pair_addr, 8);
+                            .store(MemFlagsData::new(), closure_ptr_val, pair_addr, 8);
                         pair_addr
                     } else {
                         panic!("JIT lambda: expected tuple domain type, got {:?}", dom);
@@ -2108,7 +2109,7 @@ impl<'a> FunctionTranslator<'a> {
                 });
                 let addr = self.builder.ins().stack_addr(I64, slot, 0);
                 let val = self.builder.ins().iconst(I32, index);
-                self.builder.ins().store(MemFlags::trusted(), val, addr, 0);
+                self.builder.ins().store(MemFlagsData::trusted(), val, addr, 0);
                 addr
             }
             Expr::Arena(block_id) => self.translate_expr(*block_id, decl, decls),
@@ -2121,15 +2122,16 @@ impl<'a> FunctionTranslator<'a> {
                     align_shift: 0,
                     key: None,
                 });
+                let ptr_ty = self.module.target_config().pointer_type();
                 let addr = self.builder.ins().stack_addr(I64, slot, 0);
                 for (i, &b) in bytes.iter().enumerate() {
                     let val = self.builder.ins().iconst(I8, b as i64);
-                    self.builder.ins().stack_store(val, slot, i as i32);
+                    self.builder.ins().stack_store(ptr_ty, val, slot, i as i32);
                 }
                 let null = self.builder.ins().iconst(I8, 0);
                 self.builder
                     .ins()
-                    .stack_store(null, slot, bytes.len() as i32);
+                    .stack_store(ptr_ty, null, slot, bytes.len() as i32);
                 addr
             }
             _ => {
@@ -2153,12 +2155,12 @@ impl<'a> FunctionTranslator<'a> {
                     crate::types::Type::Float32
                     | crate::types::Type::Float64
                     | crate::types::Type::Float32x4 => self.builder.ins().fneg(v),
-                    _ => self.builder.ins().imul_imm(v, -1),
+                    _ => self.builder.ins().imul_imm_s(v, -1),
                 }
             }
             Unop::Not => {
                 let bnot = self.builder.ins().bnot(v);
-                self.builder.ins().band_imm(bnot, 1)
+                self.builder.ins().band_imm_s(bnot, 1)
             }
             Unop::BitNot => self.builder.ins().bnot(v),
         }
@@ -2227,10 +2229,11 @@ impl<'a> FunctionTranslator<'a> {
         decls: &crate::DeclTable,
     ) {
         if is_indirect(elem_ty) {
-            let dst = self.builder.ins().iadd_imm(addr, offset as i64);
+            let dst = self.builder.ins().iadd_imm_s(addr, offset as i64);
             self.gen_copy(elem_ty, dst, value, decls);
         } else {
-            self.builder.ins().stack_store(value, slot, offset);
+            let ptr_ty = self.module.target_config().pointer_type();
+            self.builder.ins().stack_store(ptr_ty, value, slot, offset);
         }
     }
 
@@ -2246,10 +2249,10 @@ impl<'a> FunctionTranslator<'a> {
                 align,
                 align,
                 true,
-                MemFlags::trusted(),
+                MemFlagsData::trusted(),
             );
         } else {
-            self.builder.ins().store(MemFlags::new(), src, dst, 0);
+            self.builder.ins().store(MemFlagsData::new(), src, dst, 0);
         }
     }
 
@@ -2266,7 +2269,7 @@ impl<'a> FunctionTranslator<'a> {
             align,
             // Not `trusted()`: that sets `aligned` unconditionally, while
             // `emit_small_memset` sets it only when `align` covers the store.
-            MemFlags::new().with_notrap(),
+            MemFlagsData::new().with_notrap(),
         );
     }
 
@@ -2292,7 +2295,7 @@ impl<'a> FunctionTranslator<'a> {
                 size,
                 align,
                 align,
-                MemFlags::trusted(),
+                MemFlagsData::trusted(),
             )
         } else {
             match *t {
@@ -2396,7 +2399,7 @@ impl<'a> FunctionTranslator<'a> {
                         // gives `MIN`, which is `-lhs` for any lhs. Divide by 1
                         // instead of -1 so `sdiv` never sees the trapping pair.
                         let ty = self.builder.func.dfg.value_type(lhs);
-                        let is_neg_one = self.builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+                        let is_neg_one = self.builder.ins().icmp_imm_s(IntCC::Equal, rhs, -1);
                         let one = self.builder.ins().iconst(ty, 1);
                         let safe_rhs = self.builder.ins().select(is_neg_one, one, rhs);
                         let quot = self.builder.ins().sdiv(lhs, safe_rhs);
@@ -2421,7 +2424,7 @@ impl<'a> FunctionTranslator<'a> {
                         // `srem` may trap on `MIN % -1`. Anything `% -1` is 0,
                         // so use 1 as the divisor in that case; `x % 1 == 0`.
                         let ty = self.builder.func.dfg.value_type(lhs);
-                        let is_neg_one = self.builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+                        let is_neg_one = self.builder.ins().icmp_imm_s(IntCC::Equal, rhs, -1);
                         let one = self.builder.ins().iconst(ty, 1);
                         let safe_rhs = self.builder.ins().select(is_neg_one, one, rhs);
                         self.builder.ins().srem(lhs, safe_rhs)
@@ -2502,7 +2505,7 @@ impl<'a> FunctionTranslator<'a> {
                     let storage = self.f32x4_storage(lhs_id, decl, decls);
                     let rhs = self.translate_expr(rhs_id, decl, decls);
                     if let Some(ptr) = storage {
-                        self.builder.ins().store(MemFlags::new(), rhs, ptr, 0);
+                        self.builder.ins().store(MemFlagsData::new(), rhs, ptr, 0);
                         return rhs;
                     }
                     if let Expr::Id(name) = &decl.arena[lhs_id] {
@@ -2547,7 +2550,7 @@ impl<'a> FunctionTranslator<'a> {
                     _ => {
                         // For pointer types (structs, tuples, arrays): negate memcmp result.
                         let eq = self.gen_eq(t, lhs, rhs, decls);
-                        self.builder.ins().bxor_imm(eq, 1)
+                        self.builder.ins().bxor_imm_s(eq, 1)
                     }
                 }
             }
@@ -2710,10 +2713,10 @@ impl<'a> FunctionTranslator<'a> {
             let null = self.builder.ins().iconst(I64, 0);
             self.builder
                 .ins()
-                .store(MemFlags::new(), fn_ptr, pair_addr, 0);
+                .store(MemFlagsData::new(), fn_ptr, pair_addr, 0);
             self.builder
                 .ins()
-                .store(MemFlags::new(), null, pair_addr, 8);
+                .store(MemFlagsData::new(), null, pair_addr, 8);
             pair_addr
         } else {
             panic!(
@@ -2739,7 +2742,7 @@ impl<'a> FunctionTranslator<'a> {
                 }
                 let offset = *self.globals.get(name)?;
                 let base = self.globals_base.expect("globals_base not set");
-                Some(self.builder.ins().iadd_imm(base, offset as i64))
+                Some(self.builder.ins().iadd_imm_s(base, offset as i64))
             }
             Expr::Field(_, _) | Expr::ArrayIndex(_, _) => {
                 Some(self.translate_lvalue(expr, decl, decls))
@@ -2760,9 +2763,9 @@ impl<'a> FunctionTranslator<'a> {
         decl: &FuncDecl,
     ) {
         if let Some(ptr) = storage {
-            let vec = self.builder.ins().load(F32X4, MemFlags::new(), ptr, 0);
+            let vec = self.builder.ins().load(F32X4, MemFlagsData::new(), ptr, 0);
             let new_vec = self.builder.ins().insertlane(vec, value, lane);
-            self.builder.ins().store(MemFlags::new(), new_vec, ptr, 0);
+            self.builder.ins().store(MemFlagsData::new(), new_vec, ptr, 0);
             return;
         }
         if let Expr::Id(name) = &decl.arena[vec_id] {
@@ -2789,11 +2792,11 @@ impl<'a> FunctionTranslator<'a> {
         value: Value,
         decl: &FuncDecl,
     ) {
-        let byte_offset = self.builder.ins().imul_imm(idx, 4);
+        let byte_offset = self.builder.ins().imul_imm_s(idx, 4);
         let byte_offset = self.builder.ins().uextend(I64, byte_offset);
         if let Some(ptr) = storage {
             let addr = self.builder.ins().iadd(ptr, byte_offset);
-            self.builder.ins().store(MemFlags::new(), value, addr, 0);
+            self.builder.ins().store(MemFlagsData::new(), value, addr, 0);
             return;
         }
         if let Expr::Id(name) = &decl.arena[vec_id] {
@@ -2806,10 +2809,10 @@ impl<'a> FunctionTranslator<'a> {
                     key: None,
                 });
                 let base = self.builder.ins().stack_addr(I64, slot, 0);
-                self.builder.ins().store(MemFlags::new(), vec, base, 0);
+                self.builder.ins().store(MemFlagsData::new(), vec, base, 0);
                 let addr = self.builder.ins().iadd(base, byte_offset);
-                self.builder.ins().store(MemFlags::new(), value, addr, 0);
-                let new_vec = self.builder.ins().load(F32X4, MemFlags::new(), base, 0);
+                self.builder.ins().store(MemFlagsData::new(), value, addr, 0);
+                let new_vec = self.builder.ins().load(F32X4, MemFlagsData::new(), base, 0);
                 self.builder.def_var(var, new_vec);
                 return;
             }
@@ -2841,7 +2844,7 @@ impl<'a> FunctionTranslator<'a> {
                     key: None,
                 });
                 let addr = self.builder.ins().stack_addr(I64, slot, 0);
-                self.builder.ins().store(MemFlags::new(), val, addr, 0);
+                self.builder.ins().store(MemFlagsData::new(), val, addr, 0);
                 addr
             } else {
                 // var binding: variable holds a pointer to the stack slot directly.
@@ -2849,7 +2852,7 @@ impl<'a> FunctionTranslator<'a> {
             }
         } else if let Some(&offset) = self.globals.get(&Name::new(name.to_string())) {
             let base = self.globals_base.expect("globals_base not set");
-            self.builder.ins().iadd_imm(base, offset as i64)
+            self.builder.ins().iadd_imm_s(base, offset as i64)
         } else {
             panic!("unknown variable in closure capture: {}", name)
         }
@@ -2878,10 +2881,10 @@ impl<'a> FunctionTranslator<'a> {
                     key: None,
                 });
                 let fat_addr = self.builder.ins().stack_addr(I64, slot, 0);
-                self.builder.ins().store(MemFlags::new(), val, fat_addr, 0);
+                self.builder.ins().store(MemFlagsData::new(), val, fat_addr, 0);
                 self.builder
                     .ins()
-                    .store(MemFlags::new(), len_val, fat_addr, 8);
+                    .store(MemFlagsData::new(), len_val, fat_addr, 8);
                 fat_addr
             }
             _ => {
