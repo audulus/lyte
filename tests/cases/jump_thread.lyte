@@ -1,0 +1,84 @@
+// Branching on an `if` expression with constant arms: the register VM
+// threads each arm's jump straight to the branch outcome, unless the
+// arm's value is still read afterwards. Every backend must agree.
+
+sign(a: i32, b: i32) -> i32 {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+main {
+    var vals: [i32; 6]
+    vals[0] = -2147483647 - 1
+    vals[1] = -1
+    vals[2] = 0
+    vals[3] = 1
+    vals[4] = 2147483647
+    vals[5] = 0
+
+    // Result only branched on: fully threaded.
+    var below = 0
+    for i in 0 .. 6 {
+        for j in 0 .. 6 {
+            if sign(vals[i], vals[j]) < 0 {
+                below = below + 1
+            }
+        }
+    }
+    print(below)
+
+    // Result branched on and then read: the arms must still set it.
+    var total = 0
+    for i in 0 .. 6 {
+        for j in 0 .. 6 {
+            let s = sign(vals[i], vals[j])
+            if s < 0 {
+                total = total + s * 100
+            } else {
+                total = total + s
+            }
+        }
+    }
+    print(total)
+
+    // Through `cmp` and the stdlib sort.
+    sort(vals)
+    for i in 0 .. 6 {
+        print(vals[i])
+    }
+
+    // An `if` expression as the last arg: two paths reach the call, so the
+    // stack VM's inliner can't read the arg from either variable.
+    // Reading either variable instead would print 5 or 0.
+    var hi = 2147483647
+    var lo = -2147483647 - 1
+    var mixed = 0
+    for i in 0 .. 6 {
+        if sign(vals[i], if i < 3 { hi } else { lo }) < 0 {
+            mixed = mixed + 1
+        }
+    }
+    print(mixed)
+
+    // A variable as the last arg, which the inlined body reads twice.
+    var pivot = 1
+    var under = 0
+    for i in 0 .. 6 {
+        if sign(vals[i], pivot) < 0 {
+            under = under + 1
+        }
+    }
+    print(under)
+}
+
+// expected stdout:
+// compilation successful
+// 14
+// -1386
+// -2147483648
+// -1
+// 0
+// 0
+// 1
+// 2147483647
+// 3
+// 4

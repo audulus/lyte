@@ -1433,7 +1433,15 @@ impl Compiler {
             let mut program = codegen.compile_multi(&self.decls, &entry_points)?;
             // Inline trivial leaf functions (like cmp(a, b) -> a - b) so their
             // call sites become the raw ops and can participate in fusion.
+            let local_counts: Vec<u32> =
+                program.functions.iter().map(|f| f.local_count).collect();
             crate::stack_inline::inline_trivial(&mut program);
+            // Thread jumps through branches that constants decide, such as
+            // an inlined `cmp(a, b) < 0`. Locals past each function's own
+            // count are the inliner's.
+            for (func, &own) in program.functions.iter_mut().zip(&local_counts) {
+                crate::stack_jump_thread::optimize(func, own);
+            }
             // Rebase memory-slot references so they are relative to fp instead
             // of a separate lm pointer. After this, lm is no longer needed —
             // the C interpreter allocates locals+local_memory contiguously.

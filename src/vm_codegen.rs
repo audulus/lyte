@@ -220,10 +220,17 @@ impl VMCodegen {
         }
 
         // Peephole optimize: eliminate redundant instructions + register allocation.
+        let opaque: std::collections::HashSet<usize> = translator
+            .func_load_patches
+            .iter()
+            .map(|patch| patch.instr_idx)
+            .chain(translator.lambda_patches.iter().map(|(idx, _)| *idx))
+            .collect();
         if let Some(alloc) = crate::vm_optimize::optimize(
             &mut func.code,
             func.param_count as u8,
             func.local_slots as u32,
+            &opaque,
         ) {
             let mapping = alloc.mapping;
             // Spill code shifts instructions: move the indices recorded for

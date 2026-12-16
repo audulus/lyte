@@ -1,0 +1,40 @@
+// Function references and lambdas load placeholder indices that are
+// patched after the register VM optimizer runs, so its constant folding
+// and jump threading must not treat them as known values. Choose them
+// with `if` expressions on constant-arm comparisons, which those passes
+// do rewrite, and check every backend calls the right one.
+// expected stdout:
+// compilation successful
+// -3
+// -5
+// 8
+// 10
+// -1
+// 0
+// 4
+// 6
+
+neg(x: i32) → i32 { return 0 - x }
+inc(x: i32) → i32 { return x + 1 }
+
+sign(a: i32, b: i32) → i32 {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+apply(f: i32 → i32, x: i32) → i32 {
+    f(x)
+}
+
+main {
+    // Named functions picked by a threaded comparison.
+    for i in 0 .. 4 {
+        let f = if sign(i, 2) < 0 { neg } else { inc }
+        print(apply(f, 2 * i + 3))
+    }
+
+    // Lambdas picked the same way.
+    for i in 0 .. 4 {
+        let g = if sign(i, 1) > 0 { (|x: i32| x * 2) } else { (|x: i32| x - 1) }
+        print(apply(g, i))
+    }
+}

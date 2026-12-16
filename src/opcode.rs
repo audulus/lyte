@@ -1036,6 +1036,32 @@ pub enum Opcode {
 }
 
 impl Opcode {
+    /// The relative offset of a jump or branch (target = index + 1 + offset).
+    /// This is the one list of jump forms: passes that follow control flow
+    /// use it, so a new jump opcode only needs adding here.
+    pub fn jump_offset(&self) -> Option<i32> {
+        match self {
+            Opcode::Jump { offset }
+            | Opcode::JumpIfZero { offset, .. }
+            | Opcode::JumpIfNotZero { offset, .. }
+            | Opcode::ILtJump { offset, .. }
+            | Opcode::FLtJump { offset, .. } => Some(*offset),
+            _ => None,
+        }
+    }
+
+    /// Set the offset of a jump or branch. Panics on any other opcode.
+    pub fn set_jump_offset(&mut self, new: i32) {
+        match self {
+            Opcode::Jump { offset }
+            | Opcode::JumpIfZero { offset, .. }
+            | Opcode::JumpIfNotZero { offset, .. }
+            | Opcode::ILtJump { offset, .. }
+            | Opcode::FLtJump { offset, .. } => *offset = new,
+            _ => panic!("set_jump_offset on non-jump opcode {:?}", self),
+        }
+    }
+
     pub fn get_dst(&self) -> Option<Reg> {
         match self {
             Opcode::Move { dst, .. }

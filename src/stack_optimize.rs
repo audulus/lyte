@@ -20,30 +20,11 @@ pub fn optimize(func: &mut StackFunction) {
 }
 
 /// Compute the set of instruction indices that are jump targets.
-fn compute_jump_targets(ops: &[StackOp]) -> Vec<bool> {
+pub(crate) fn compute_jump_targets(ops: &[StackOp]) -> Vec<bool> {
     let len = ops.len();
     let mut is_target = vec![false; len];
     for (i, op) in ops.iter().enumerate() {
-        let off = match op {
-            StackOp::Jump(off) | StackOp::JumpIfZero(off) | StackOp::JumpIfNotZero(off) => {
-                Some(*off)
-            }
-            StackOp::FusedGetGetILtJumpIfZero(_, _, off) => Some(*off),
-            StackOp::FusedBoundsCheck1JumpIfZero(_, off)
-            | StackOp::FusedBoundsCheck2JumpIfZero(_, off)
-            | StackOp::FusedBoundsCheck3JumpIfZero(_, off)
-            | StackOp::FusedBoundsCheck4JumpIfZero(_, off)
-            | StackOp::FusedBoundsCheck5JumpIfZero(_, off)
-            | StackOp::FusedBoundsCheck6JumpIfZero(_, off)
-            | StackOp::FusedBoundsCheck7JumpIfZero(_, off)
-            | StackOp::FusedBoundsCheck8JumpIfZero(_, off) => Some(*off),
-            StackOp::FusedF32ConstFGtJumpIfZeroF(_, off) => Some(*off),
-            StackOp::FusedGetF32ConstFGtJumpIfZeroF(_, _, off) => Some(*off),
-            StackOp::FusedF64ConstDGtJumpIfZeroD(_, off) => Some(*off),
-            StackOp::FusedGetF64ConstDGtJumpIfZeroD(_, _, off) => Some(*off),
-            _ => None,
-        };
-        if let Some(off) = off {
+        if let Some(off) = op.jump_offset() {
             let target = (i as i64 + 1 + off as i64) as usize;
             if target < len {
                 is_target[target] = true;
@@ -1307,7 +1288,7 @@ fn fuse(func: &mut StackFunction) {
 }
 
 /// Remove Nop instructions and adjust jump offsets.
-fn strip_nops(func: &mut StackFunction) {
+pub(crate) fn strip_nops(func: &mut StackFunction) {
     let old_ops = &func.ops;
     let len = old_ops.len();
 
