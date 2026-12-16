@@ -5,7 +5,7 @@
 
 Lyte is a simple, statically-typed programming language designed for writing [Audulus](https://audulus.com) nodes. It compiles to native code via Cranelift or LLVM, with a VM backend for environments where JIT isn't available (iOS).
 
-## Goals
+## Features
 
 - Familiar syntax (a mix of Rust and Swift)
 - Function and operator overloading
