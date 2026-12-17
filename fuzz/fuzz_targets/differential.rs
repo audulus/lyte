@@ -40,6 +40,9 @@ impl<'a> Gen<'a> {
                 fields.push(format!("    f{}: i32", j));
             }
             decls.push(format!("struct S {{\n{}\n}}", fields.join(",\n")));
+            // Returns a struct-valued `if`, which is copied into the caller's
+            // output storage.
+            decls.push("choose_s(c: bool, a: S, b: S) -> S {\n    if c { a } else { b }\n}".to_string());
         }
 
         // Optionally emit an enum definition
@@ -162,9 +165,10 @@ impl<'a> Gen<'a> {
         // `if` expressions whose value is pointer-represented: a function, a
         // struct, an array or a tuple. Backends carry these as pointers to
         // storage rather than as plain values, so selecting one through a
-        // phi/merge is its own code path. Each result is mutated afterwards
-        // and both sources are printed, which checks that the `if` produced a
-        // copy rather than an alias.
+        // phi/merge is its own code path. Struct, array and tuple results are
+        // mutated afterwards and both sources printed, which checks that the
+        // `if` produced a copy rather than an alias; function values are only
+        // called.
         if has_fn_pair && self.next() % 2 == 0 {
             let cond = self.gen_cond(&vars);
             let x = self.gen_int_var(&vars);
@@ -185,6 +189,14 @@ impl<'a> Gen<'a> {
             main_lines.push(format!("    sp.f{} = 77", field));
             main_lines.push(format!("    print(s0.f{})", field));
             main_lines.push(format!("    print(s1.f{})", field));
+            // The same selection assigned to an existing variable, and
+            // returned from a function.
+            let cond = self.gen_cond(&vars);
+            main_lines.push(format!("    sp = (if {} {{ s1 }} else {{ s0 }})", cond));
+            main_lines.push(format!("    print(sp.f{})", field));
+            let cond = self.gen_cond(&vars);
+            main_lines.push(format!("    let sr = choose_s({}, s0, s1)", cond));
+            main_lines.push(format!("    print(sr.f{})", field));
         }
         if let Some(size) = vars.iter().find_map(|(_, t)| match t {
             VarType::Array(n) => Some(*n),
