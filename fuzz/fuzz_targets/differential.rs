@@ -31,13 +31,18 @@ impl<'a> Gen<'a> {
 
         // Optionally emit a struct definition
         let has_struct = self.next() % 3 == 0;
+        let mut n_struct_fields = 0;
         if has_struct {
             let n_fields = (self.next() % 3 + 2) as usize; // 2-4 fields
+            n_struct_fields = n_fields;
             let mut fields = Vec::new();
             for j in 0..n_fields {
                 fields.push(format!("    f{}: i32", j));
             }
             decls.push(format!("struct S {{\n{}\n}}", fields.join(",\n")));
+            // Returns a struct-valued `if`, which is copied into the caller's
+            // output storage.
+            decls.push("choose_s(c: bool, a: S, b: S) -> S {\n    if c { a } else { b }\n}".to_string());
         }
 
         // Optionally emit an enum definition
@@ -58,6 +63,19 @@ impl<'a> Gen<'a> {
                 "helper(a: i32, b: i32) -> i32 {{\n    {}\n}}",
                 body_expr
             ));
+        }
+
+        // Optionally emit two functions of the same type, so an `if` can
+        // choose between them as values.
+        let has_fn_pair = self.next() % 3 == 0;
+        if has_fn_pair {
+            for k in 0..2 {
+                let body_expr = self.gen_simple_expr(2);
+                decls.push(format!(
+                    "pick{}(a: i32, b: i32) -> i32 {{\n    {}\n}}",
+                    k, body_expr
+                ));
+            }
         }
 
         // Optionally emit an `a * b + c` helper for each float type. The call
@@ -88,13 +106,8 @@ impl<'a> Gen<'a> {
         if has_struct {
             let name = "s0".to_string();
             main_lines.push(format!("    var {}: S", name));
-            // Initialize fields
-            let n_fields = (self.next() % 3 + 2) as usize;
-            for j in 0..n_fields.min(4) {
-                let val = (self.next() % 200) as i32 - 100;
-                main_lines.push(format!("    {}.f{} = {}", name, j, self.format_int(val)));
-            }
-            vars.push((name, VarType::Struct));
+            self.init_struct(&mut main_lines, &name, n_struct_fields);
+            vars.push((name, VarType::Struct(n_struct_fields)));
         }
 
         // Optionally declare an array
@@ -149,6 +162,74 @@ impl<'a> Gen<'a> {
             vars.push((name, VarType::Int));
         }
 
+        // `if` expressions whose value is pointer-represented: a function, a
+        // struct, an array or a tuple. Backends carry these as pointers to
+        // storage rather than as plain values, so selecting one through a
+        // phi/merge is its own code path. Struct, array and tuple results are
+        // mutated afterwards and both sources printed, which checks that the
+        // `if` produced a copy rather than an alias; function values are only
+        // called.
+        if has_fn_pair && self.next() % 2 == 0 {
+            let cond = self.gen_cond(&vars);
+            let x = self.gen_int_var(&vars);
+            let y = self.gen_int_var(&vars);
+            main_lines.push(format!(
+                "    let fsel = if {} {{ pick0 }} else {{ pick1 }}",
+                cond
+            ));
+            main_lines.push(format!("    print(fsel({}, {}))", x, y));
+        }
+        if has_struct && self.next() % 2 == 0 {
+            main_lines.push("    var s1: S".to_string());
+            self.init_struct(&mut main_lines, "s1", n_struct_fields);
+            let cond = self.gen_cond(&vars);
+            let field = self.next() as usize % n_struct_fields;
+            main_lines.push(format!("    var sp = if {} {{ s0 }} else {{ s1 }}", cond));
+            main_lines.push(format!("    print(sp.f{})", field));
+            main_lines.push(format!("    sp.f{} = 77", field));
+            main_lines.push(format!("    print(s0.f{})", field));
+            main_lines.push(format!("    print(s1.f{})", field));
+            // The same selection assigned to an existing variable, and
+            // returned from a function.
+            let cond = self.gen_cond(&vars);
+            main_lines.push(format!("    sp = (if {} {{ s1 }} else {{ s0 }})", cond));
+            main_lines.push(format!("    print(sp.f{})", field));
+            let cond = self.gen_cond(&vars);
+            main_lines.push(format!("    let sr = choose_s({}, s0, s1)", cond));
+            main_lines.push(format!("    print(sr.f{})", field));
+        }
+        if let Some(size) = vars.iter().find_map(|(_, t)| match t {
+            VarType::Array(n) => Some(*n),
+            _ => None,
+        }) {
+            if self.next() % 2 == 0 {
+                main_lines.push(format!("    var arr1: [i32; {}]", size));
+                for j in 0..size {
+                    let val = (self.next() % 200) as i32 - 100;
+                    main_lines.push(format!("    arr1[{}] = {}", j, self.format_int(val)));
+                }
+                let cond = self.gen_cond(&vars);
+                let idx = self.next() as usize % size;
+                main_lines.push(format!("    var ap = if {} {{ arr }} else {{ arr1 }}", cond));
+                main_lines.push(format!("    print(ap[{}])", idx));
+                main_lines.push(format!("    ap[{}] = 77", idx));
+                main_lines.push(format!("    print(arr[{}])", idx));
+                main_lines.push(format!("    print(arr1[{}])", idx));
+            }
+        }
+        if self.next() % 3 == 0 {
+            let t0 = (self.gen_literal(), self.gen_literal());
+            let t1 = (self.gen_literal(), self.gen_literal());
+            main_lines.push(format!("    var t0 = ({}, {})", t0.0, t0.1));
+            main_lines.push(format!("    var t1 = ({}, {})", t1.0, t1.1));
+            let cond = self.gen_cond(&vars);
+            main_lines.push(format!("    var tp = if {} {{ t0 }} else {{ t1 }}", cond));
+            main_lines.push("    print(tp.0)".to_string());
+            main_lines.push("    tp.0 = 77".to_string());
+            main_lines.push("    print(t0.0)".to_string());
+            main_lines.push("    print(t1.0)".to_string());
+        }
+
         // Float computations, each printed as i32. Printing the truncated
         // integer (rather than the raw float) keeps output comparable across
         // backends — Rust's float Display ("3") and the C interpreter's printf
@@ -200,6 +281,23 @@ impl<'a> Gen<'a> {
         let mut parts = decls;
         parts.push(main_lines.join("\n"));
         parts.join("\n\n")
+    }
+
+    /// Assign a value to each of a struct variable's `n_fields` fields.
+    fn init_struct(&mut self, lines: &mut Vec<String>, name: &str, n_fields: usize) {
+        for j in 0..n_fields {
+            let val = (self.next() % 200) as i32 - 100;
+            lines.push(format!("    {}.f{} = {}", name, j, self.format_int(val)));
+        }
+    }
+
+    /// A boolean condition over the integer variables.
+    fn gen_cond(&mut self, vars: &[(String, VarType)]) -> String {
+        let ops = ["<", ">", "==", "!="];
+        let op = ops[self.next() as usize % ops.len()];
+        let a = self.gen_int_var(vars);
+        let b = self.gen_leaf(vars);
+        format!("{} {} {}", a, op, b)
     }
 
     fn format_int(&self, val: i32) -> String {
@@ -281,10 +379,10 @@ impl<'a> Gen<'a> {
 
             // Struct field access (5%)
             10 => {
-                if let Some((name, VarType::Struct)) =
-                    vars.iter().find(|(_, t)| matches!(t, VarType::Struct))
+                if let Some((name, VarType::Struct(n_fields))) =
+                    vars.iter().find(|(_, t)| matches!(t, VarType::Struct(_)))
                 {
-                    let field = self.next() as usize % 4;
+                    let field = self.next() as usize % n_fields;
                     format!("{}.f{}", name, field)
                 } else {
                     self.gen_literal()
@@ -481,7 +579,7 @@ const FLOAT_KINDS: [FloatKind; 2] = [
 enum VarType {
     Int,
     Float(&'static str),
-    Struct,
+    Struct(usize),
     Array(usize),
     Enum(usize),
 }
