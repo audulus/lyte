@@ -1,0 +1,89 @@
+// A call still forgets a global its callee can assign: directly, through
+// another function, through mutual recursion, when the global is assigned
+// outside the block that shadows it, or when the call goes through a
+// function value or an extern, which can't be bounded.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:67:9: couldn't prove index is >= 0
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:67:9: couldn't prove index is less than array length
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:71:9: couldn't prove index is >= 0
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:71:9: couldn't prove index is less than array length
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:75:9: couldn't prove index is >= 0
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:75:9: couldn't prove index is less than array length
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:79:9: couldn't prove index is >= 0
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:79:9: couldn't prove index is less than array length
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:83:9: couldn't prove index is >= 0
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:83:9: couldn't prove index is less than array length
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:87:9: couldn't prove index is >= 0
+//             a[w] = 1.0
+//             ^
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:87:9: couldn't prove index is less than array length
+//             a[w] = 1.0
+//             ^
+
+var w: i32
+var a: [f32; 16]
+
+extern fn ext(x: i32) -> i32
+
+set_w() { w = 100 }
+via_set_w() { set_w() }
+ping(n: i32) { if n > 0 { pong(n - 1) } }
+pong(n: i32) { if n > 0 { ping(n - 1) } else { w = -1 } }
+late_shadow() {
+    w = 100
+    {
+        var w = 0
+        w = w + 1
+    }
+}
+call_it(f: i32 -> i32) { f(0) }
+identity(x: i32) -> i32 { x }
+
+main {
+    if w >= 0 && w < 16 {
+        set_w()
+        a[w] = 1.0
+    }
+    if w >= 0 && w < 16 {
+        via_set_w()
+        a[w] = 1.0
+    }
+    if w >= 0 && w < 16 {
+        ping(3)
+        a[w] = 1.0
+    }
+    if w >= 0 && w < 16 {
+        late_shadow()
+        a[w] = 1.0
+    }
+    if w >= 0 && w < 16 {
+        call_it(identity)
+        a[w] = 1.0
+    }
+    if w >= 0 && w < 16 {
+        ext(0)
+        a[w] = 1.0
+    }
+}
