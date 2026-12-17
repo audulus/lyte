@@ -660,6 +660,18 @@ impl Checker {
             Expr::Unop(op, a) => self.check_unop(id, *op, *a, arena, decls),
             Expr::Binop(op, a, b) => self.check_binop(id, *op, *a, *b, arena, decls),
             Expr::AsTy(e, ty) => {
+                // An unsuffixed literal cast to u32 is a u32 literal, so
+                // `2147483648 as u32` is accepted (as `2147483648u32` is)
+                // rather than rejected as out of range for i32.
+                if let (Expr::Int(n, None), Type::UInt32) = (&arena[*e], &**ty) {
+                    self.visited[*e] = true;
+                    let lt =
+                        self.check_int_literal_suffix(*e, *n, IntLiteralSuffix::U32, arena, false);
+                    self.types[*e] = lt;
+                    self.types[id] = *ty;
+                    return *ty;
+                }
+
                 let et = self.check_expr(*e, arena, decls);
 
                 let ft = self.fresh();

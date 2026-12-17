@@ -134,6 +134,8 @@ main {
 }
 ```
 
+An unsuffixed integer literal is an `i32`, so it must fit in `i32`. One exception: a literal cast directly to `u32`, like `2147483648 as u32`, is treated as a `u32` literal. Anywhere else, including `const` declarations, write a `u32` value past `i32::MAX` with the suffix: `2147483648u32`.
+
 An invalid suffix (like `1.0i32`, a float literal with an integer suffix) is a lexer error. In everyday Audulus DSP code, which is almost always plain `f32`, you won't need these often.
 
 ---
