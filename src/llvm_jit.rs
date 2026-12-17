@@ -2331,7 +2331,11 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 }
 
                 // Determine if this if-else produces a value (both branches
-                // have the same concrete, non-void type).
+                // have the same concrete, non-void type). Pointer-represented
+                // values (structs, tuples, arrays, closures, ...) merge as a
+                // phi of pointers: each arm's storage is an entry-block alloca
+                // or lives outside the function, so it outlives the merge.
+                // Consumers (`var`, `let`, assignment) copy out of it.
                 let result_ty = decl.types[expr];
                 let is_value = if let Some(else_expr_id) = else_id {
                     let else_ty = decl.types[else_expr_id];
@@ -2339,7 +2343,6 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                         &*result_ty,
                         crate::Type::Void | crate::Type::Anon(_) | crate::Type::Var(_)
                     ) && result_ty == else_ty
-                        && !result_ty.is_ptr()
                 } else {
                     false
                 };
@@ -2358,7 +2361,8 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 self.builder().position_at_end(then_bb);
                 let then_val = self.translate_expr(then_id, decl);
                 let then_exit_bb = self.builder().get_insert_block().unwrap();
-                if !self.is_block_terminated() {
+                let then_reaches_merge = !self.is_block_terminated();
+                if then_reaches_merge {
                     self.builder().build_unconditional_branch(merge_bb).unwrap();
                 }
 
@@ -2370,7 +2374,8 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                     self.zero_i32()
                 };
                 let else_exit_bb = self.builder().get_insert_block().unwrap();
-                if !self.is_block_terminated() {
+                let else_reaches_merge = !self.is_block_terminated();
+                if else_reaches_merge {
                     self.builder().build_unconditional_branch(merge_bb).unwrap();
                 }
 
@@ -2378,7 +2383,14 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 if is_value {
                     let llvm_ty = result_ty.llvm_basic_type(self.ctx());
                     let phi = self.builder().build_phi(llvm_ty, "if_val").unwrap();
-                    phi.add_incoming(&[(&then_val, then_exit_bb), (&else_val, else_exit_bb)]);
+                    // Only arms that fall through to the merge are its
+                    // predecessors; an arm ending in `return`/`break` is not.
+                    if then_reaches_merge {
+                        phi.add_incoming(&[(&then_val, then_exit_bb)]);
+                    }
+                    if else_reaches_merge {
+                        phi.add_incoming(&[(&else_val, else_exit_bb)]);
+                    }
                     phi.as_basic_value().into()
                 } else {
                     self.zero_i32()
