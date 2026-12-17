@@ -1,4 +1,5 @@
 use crate::interval::{enclose, IndexInterval};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::*;
 
 /// Lanes in an `f32x4`. A lane index has to be provably in `0..4` for the same
@@ -88,11 +89,21 @@ fn int_type_bounds(ty: &Type) -> Option<(i64, i64)> {
     }
 }
 
-/// The globals that some function in the program can assign, directly or
-/// by passing them to a reference parameter. A call can change these, and
-/// only these. Over-approximates: a local that shares a global's name counts.
-fn assigned_globals(decls: &DeclTable) -> Vec<Name> {
-    let globals: Vec<Name> = decls
+/// What a call to each function can assign: for every function name, the
+/// globals some function of that name (any overload) can assign, directly,
+/// through a reference argument, or by calling other functions by name.
+/// `None` when that can't be bounded: the function is extern, or somewhere it
+/// calls through a function value (a parameter, local, global or field) or a
+/// function that is itself unbounded. A call to such a function is assumed
+/// to assign every global some function assigns.
+///
+/// A name with no entry is a builtin and assigns nothing but its reference
+/// arguments.
+///
+/// Also returns the globals some function in the program can assign, the
+/// fallback for a call that can't be bounded.
+fn call_summaries(decls: &DeclTable) -> (Vec<Name>, HashMap<Name, Option<BTreeSet<Name>>>) {
+    let global_names: HashSet<Name> = decls
         .decls
         .iter()
         .filter_map(|d| match d {
@@ -100,25 +111,179 @@ fn assigned_globals(decls: &DeclTable) -> Vec<Name> {
             _ => None,
         })
         .collect();
-    let mut out = Vec::new();
+    let mut all_assigned: BTreeSet<Name> = BTreeSet::new();
+    let is_function = |n: &Name| {
+        decls.find(*n).iter().any(|d| {
+            matches!(d, Decl::Func(f) | Decl::Macro(f) if f.body.is_some() || f.is_extern)
+        })
+    };
+
+    // Each name's direct assignments and the functions it calls by name.
+    let mut direct: HashMap<Name, Option<BTreeSet<Name>>> = HashMap::new();
+    let mut callees: HashMap<Name, BTreeSet<Name>> = HashMap::new();
     for d in &decls.decls {
-        let Decl::Func(f) = d else { continue };
-        for e in &f.arena.exprs {
-            let places = match e {
-                Expr::Binop(Binop::Assign, lhs, _) => vec![*lhs],
-                Expr::Call(callee, args) => ref_args(*callee, args, f),
-                _ => vec![],
-            };
-            for place in places {
-                if let Some(name) = root_name(place, &f.arena) {
-                    if globals.contains(&name) && !out.contains(&name) {
-                        out.push(name);
-                    }
+        let (Decl::Func(f) | Decl::Macro(f)) = d else { continue };
+        if f.body.is_none() && !f.is_extern {
+            continue;
+        }
+        let entry = direct.entry(f.name).or_insert_with(|| Some(BTreeSet::new()));
+        // An extern is C code: assume the worst.
+        if f.is_extern {
+            *entry = None;
+            continue;
+        }
+
+        let mut walk = SummaryWalk {
+            arena: &f.arena,
+            func: f,
+            scope: f.params.iter().map(|p| p.name).collect(),
+            global_names: &global_names,
+            is_function: &is_function,
+            assigned: BTreeSet::new(),
+            calls: BTreeSet::new(),
+            unbounded: false,
+        };
+        if let Some(body) = f.body {
+            walk.walk(body);
+        }
+        let (assigned, unbounded) = (walk.assigned, walk.unbounded);
+        all_assigned.extend(assigned.iter().copied());
+        callees.entry(f.name).or_default().extend(walk.calls);
+        match entry {
+            Some(set) if !unbounded => set.extend(assigned),
+            _ => *entry = None,
+        }
+    }
+
+    // Add what the callees can assign, with a worklist over the reverse call
+    // edges: a function is revisited only when a callee's summary grew. Sets
+    // only grow, and only up to `None`, so this terminates (recursion
+    // included), and a call chain is walked once rather than once per link.
+    let mut summaries = direct;
+    let mut callers: HashMap<Name, Vec<Name>> = HashMap::new();
+    for (caller, calls) in &callees {
+        for c in calls {
+            callers.entry(*c).or_default().push(*caller);
+        }
+    }
+    let mut queue: Vec<Name> = summaries.keys().copied().collect();
+    let mut queued: HashSet<Name> = queue.iter().copied().collect();
+    while let Some(name) = queue.pop() {
+        queued.remove(&name);
+        let Some(calls) = callees.get(&name) else { continue };
+        let mut extra = BTreeSet::new();
+        let mut unbounded = false;
+        for c in calls {
+            match summaries.get(c) {
+                Some(Some(set)) => extra.extend(set.iter().copied()),
+                Some(None) => unbounded = true,
+                None => {}
+            }
+        }
+        let entry = summaries.get_mut(&name).unwrap();
+        let Some(set) = entry else { continue };
+        let changed = if unbounded {
+            *entry = None;
+            true
+        } else {
+            let before = set.len();
+            set.extend(extra);
+            set.len() != before
+        };
+        if changed {
+            for caller in callers.get(&name).into_iter().flatten() {
+                if queued.insert(*caller) {
+                    queue.push(*caller);
                 }
             }
         }
     }
-    out
+    (all_assigned.into_iter().collect(), summaries)
+}
+
+/// Walks one function body for `call_summaries`, tracking which names are
+/// bound locally at each point so an assignment to a local that shadows a
+/// global isn't counted, and a call through a local is known to go through
+/// a function value.
+struct SummaryWalk<'a, F: Fn(&Name) -> bool> {
+    arena: &'a ExprArena,
+    func: &'a FuncDecl,
+    /// Names bound at this point: parameters, then `let`/`var`s of enclosing
+    /// blocks, `for` variables and lambda parameters.
+    scope: Vec<Name>,
+    global_names: &'a HashSet<Name>,
+    is_function: &'a F,
+    assigned: BTreeSet<Name>,
+    calls: BTreeSet<Name>,
+    unbounded: bool,
+}
+
+impl<F: Fn(&Name) -> bool> SummaryWalk<'_, F> {
+    fn record_place(&mut self, place: ExprID) {
+        if let Some(name) = root_name(place, self.arena) {
+            if !self.scope.contains(&name) && self.global_names.contains(&name) {
+                self.assigned.insert(name);
+            }
+        }
+    }
+
+    fn walk(&mut self, expr: ExprID) {
+        let arena = self.arena;
+        match &arena[expr] {
+            Expr::Block(exprs) => {
+                let n = self.scope.len();
+                for e in exprs {
+                    self.walk(*e);
+                    // A binding is visible to the statements after it.
+                    if let Expr::Let(name, _, _) | Expr::Var(name, _, _) = &arena[*e] {
+                        self.scope.push(*name);
+                    }
+                }
+                self.scope.truncate(n);
+                return;
+            }
+            Expr::For { var, start, end, body } => {
+                self.walk(*start);
+                self.walk(*end);
+                self.scope.push(*var);
+                self.walk(*body);
+                self.scope.pop();
+                return;
+            }
+            Expr::Lambda { params, body } => {
+                let n = self.scope.len();
+                self.scope.extend(params.iter().map(|p| p.name));
+                self.walk(*body);
+                self.scope.truncate(n);
+                return;
+            }
+            Expr::Binop(Binop::Assign, lhs, _) => self.record_place(*lhs),
+            Expr::Call(callee, args) => {
+                match &arena[*callee] {
+                    Expr::Id(n) if !self.scope.contains(n) && !self.global_names.contains(n) => {
+                        // Otherwise a builtin, which assigns only its
+                        // reference arguments.
+                        if (self.is_function)(n) {
+                            self.calls.insert(*n);
+                        }
+                    }
+                    // A lambda literal called in place: its body is walked
+                    // here, so its assignments are already counted.
+                    Expr::Lambda { .. } => {}
+                    // A call through a function value can run anything.
+                    _ => self.unbounded = true,
+                }
+                for place in ref_args(*callee, args, self.func) {
+                    self.record_place(place);
+                }
+            }
+            Expr::Macro(..) => self.unbounded = true,
+            _ => {}
+        }
+        for child in arena[expr].subexprs() {
+            self.walk(child);
+        }
+    }
 }
 
 /// The range of the integer type of arithmetic expression `expr` with
@@ -459,7 +624,9 @@ struct Var {
 ///   variables (`i < a.len`, `i < n`) come only from the loop condition or
 ///   `for` range, so e.g. `j = i + 1` doesn't give `i < j` on later
 ///   iterations.
-/// - A call is assumed to assign the globals some function assigns,
+/// - A call by name to a function is assumed to assign the globals that
+///   function or anything it calls by name can assign (`call_summaries`);
+///   any other call, the globals some function assigns. Either way also
 ///   anything a lambda in the function assigns, and every variable passed
 ///   to a reference parameter.
 pub struct SafetyChecker {
@@ -487,9 +654,13 @@ pub struct SafetyChecker {
     /// immediately.
     fn_assigned: Vec<Name>,
 
-    /// The globals that a call can assign (see `assigned_globals`), computed
-    /// on first use.
+    /// The globals some function in the program can assign, which a call
+    /// that `call_summaries` can't bound may change. Computed on first use.
     globals: Option<Vec<Name>>,
+
+    /// What a call to each function can assign (see `call_summaries`).
+    /// Computed with `globals`.
+    call_summaries: HashMap<Name, Option<BTreeSet<Name>>>,
 
     /// The functions (with a body, or extern) and globals the program
     /// declares, so a call to any other name is a builtin. Computed with
@@ -524,6 +695,7 @@ impl SafetyChecker {
             var_bounds: vec![],
             fn_assigned: vec![],
             globals: None,
+            call_summaries: HashMap::new(),
             declared: vec![],
             lambda_assigned: vec![],
             dry_run: false,
@@ -2144,9 +2316,11 @@ impl SafetyChecker {
         self.collect_call_assigned_here(expr, decl, out);
     }
 
-    /// The variables the calls in `expr` can assign: the globals not
-    /// shadowed by a local, `lambda_assigned`, and every variable passed to a
-    /// reference parameter.
+    /// The variables the calls in `expr` can assign: for a call by name to a
+    /// function, the globals in its `call_summaries` entry; for any other
+    /// call, every global some function assigns. In both cases only globals
+    /// not shadowed by a local, plus `lambda_assigned` and every variable
+    /// passed to a reference parameter.
     fn collect_call_assigned(&self, expr: ExprID, decl: &FuncDecl, out: &mut Vec<Name>) {
         for child in decl.arena[expr].subexprs() {
             self.collect_call_assigned(child, decl, out);
@@ -2162,11 +2336,19 @@ impl SafetyChecker {
         // touches its reference arguments.
         let builtin = matches!(&decl.arena[*callee], Expr::Id(n)
             if !self.vars.iter().any(|v| v.name == *n) && !self.declared.contains(n));
-        let globals = self
-            .globals
-            .iter()
-            .flatten()
-            .filter(|g| !self.vars.iter().any(|v| v.name == **g));
+        // A call by name to a declared function assigns what its summary
+        // says; any other call, every global some function assigns.
+        let summary = match &decl.arena[*callee] {
+            Expr::Id(n) if !self.vars.iter().any(|v| v.name == *n) => {
+                self.call_summaries.get(n).and_then(|s| s.as_ref())
+            }
+            _ => None,
+        };
+        let candidates: Box<dyn Iterator<Item = &Name>> = match summary {
+            Some(set) => Box::new(set.iter()),
+            None => Box::new(self.globals.iter().flatten()),
+        };
+        let globals = candidates.filter(|g| !self.vars.iter().any(|v| v.name == **g));
         for name in globals.chain(&self.lambda_assigned).filter(|_| !builtin) {
             if !out.contains(name) {
                 out.push(*name);
@@ -2476,10 +2658,13 @@ impl SafetyChecker {
 
             // Lambda bodies are checked against this to decide which captures
             // are still trustworthy, so it has to cover the whole function.
-            // A call can assign a global some function assigns, and anything
-            // a lambda in this function assigns.
+            // A call by name to a function can assign the globals in its
+            // summary; any other call, every global some function assigns.
+            // Either way also anything a lambda in this function assigns.
             if self.globals.is_none() {
-                self.globals = Some(assigned_globals(decls));
+                let (globals, summaries) = call_summaries(decls);
+                self.call_summaries = summaries;
+                self.globals = Some(globals);
                 self.declared = decls
                     .decls
                     .iter()
