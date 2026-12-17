@@ -89,6 +89,53 @@ fn int_type_bounds(ty: &Type) -> Option<(i64, i64)> {
     }
 }
 
+/// The globals `SafetyChecker::infer_global_invariants` finds invariants
+/// for, with the range of each one's type: the integer globals the host
+/// doesn't write (see `Decl::Global::host_written`).
+///
+/// Leaves out a global that's ever passed to a reference parameter, since
+/// the callee writes it under another name, and one assigned in a function
+/// with size variables, which is only checked once monomorphization has
+/// specialized it.
+fn trackable_globals(decls: &DeclTable) -> Vec<(Name, (i64, i64))> {
+    let mut excluded: HashSet<Name> = HashSet::new();
+    for d in &decls.decls {
+        let (Decl::Func(f) | Decl::Macro(f)) = d else { continue };
+        for e in &f.arena.exprs {
+            match e {
+                Expr::Call(callee, args) => {
+                    for place in ref_args(*callee, args, f) {
+                        excluded.extend(root_name(place, &f.arena));
+                    }
+                }
+                Expr::Binop(Binop::Assign, lhs, _) if !f.size_vars.is_empty() => {
+                    excluded.extend(root_name(*lhs, &f.arena));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut tracked: Vec<(Name, (i64, i64))> = decls
+        .decls
+        .iter()
+        .filter_map(|d| match d {
+            Decl::Global {
+                name,
+                typevars,
+                ty,
+                host_written: false,
+                ..
+            } if typevars.is_empty() && !excluded.contains(name) => {
+                Some((*name, int_type_bounds(ty)?))
+            }
+            _ => None,
+        })
+        .collect();
+    tracked.sort();
+    tracked.dedup_by_key(|(name, _)| *name);
+    tracked
+}
+
 /// What a call to each function can assign: for every function name, the
 /// globals some function of that name (any overload) can assign, directly,
 /// through a reference argument, or by calling other functions by name.
@@ -629,6 +676,13 @@ struct Var {
 ///   any other call, the globals some function assigns. Either way also
 ///   anything a lambda in the function assigns, and every variable passed
 ///   to a reference parameter.
+/// - A loop without a `break` leaves the variables it assigns in its loop
+///   invariant.
+/// - An integer global the host doesn't write (`Decl::Global::host_written`)
+///   gets an interval it holds wherever code can start running, inferred
+///   over the whole program (`infer_global_invariants`).
+/// - Nothing is reported where the facts contradict each other: that code
+///   can't run.
 pub struct SafetyChecker {
     /// Currently declared vars, as we're checking.
     vars: Vec<Var>,
@@ -661,6 +715,25 @@ pub struct SafetyChecker {
     /// What a call to each function can assign (see `call_summaries`).
     /// Computed with `globals`.
     call_summaries: HashMap<Name, Option<BTreeSet<Name>>>,
+
+    /// The interval each script-owned integer global is assumed to hold
+    /// wherever code can start running: on entry to a function or lambda,
+    /// and after a call returns. See `infer_global_invariants`, which checks
+    /// the assumption by recording what the globals hold wherever code can
+    /// stop running (`observed`).
+    global_invariants: HashMap<Name, IndexInterval>,
+
+    /// `global_invariants`' names, in a fixed order.
+    invariant_names: Vec<Name>,
+
+    /// What each global in `global_invariants` held at the points where
+    /// another function can see it, or the host can stop the program: before
+    /// a call, at a loop head, and on return.
+    observed: HashMap<Name, IndexInterval>,
+
+    /// The parameters of the function being checked. An unannotated one
+    /// isn't in `vars`, but it still shadows a global of the same name.
+    fn_params: Vec<Name>,
 
     /// The functions (with a body, or extern) and globals the program
     /// declares, so a call to any other name is a builtin. Computed with
@@ -696,6 +769,10 @@ impl SafetyChecker {
             fn_assigned: vec![],
             globals: None,
             call_summaries: HashMap::new(),
+            global_invariants: HashMap::new(),
+            invariant_names: vec![],
+            observed: HashMap::new(),
+            fn_params: vec![],
             declared: vec![],
             lambda_assigned: vec![],
             dry_run: false,
@@ -710,6 +787,12 @@ impl SafetyChecker {
     /// since `check_expr` descends into lambda bodies that would otherwise
     /// surface as the same diagnostic reported twice at one location.
     fn push_error(&mut self, err: SafetyError) {
+        // The facts contradict each other, so this code can't run, and
+        // can't go wrong. (Arithmetic on a contradictory interval gives the
+        // type's full range, which would otherwise be reported.)
+        if self.contradictory() {
+            return;
+        }
         if self
             .errors
             .iter()
@@ -1139,11 +1222,17 @@ impl SafetyChecker {
                 while self.vars.len() > n {
                     self.vars.pop();
                 }
+                // A global they hid holds what it held when it was hidden
+                // (observed then) or what a call left (observed in the callee).
+                self.assume_global_invariants(&declared);
                 IndexInterval::default()
             }
             Expr::Let(name, init, _) => {
                 let init_r = self.check_expr(*init, decl, decls);
                 let ty = decl.types[expr];
+                // The global this hides keeps its value until the block ends,
+                // and calls in between see it.
+                self.observe_global(*name);
                 // A new variable: nothing known about an old one of the same
                 // name carries over.
                 self.forget_all(&[*name]);
@@ -1193,6 +1282,7 @@ impl SafetyChecker {
                     IndexInterval::default()
                 };
                 let ty = decl.types[expr];
+                self.observe_global(*name);
                 self.forget_all(&[*name]);
                 self.vars.push(Var { name: *name, ty });
 
@@ -1473,7 +1563,9 @@ impl SafetyChecker {
                 self.collect_may_assign(*cond, decl, &mut assigned);
                 self.collect_may_assign(*body, decl, &mut assigned);
                 let cond = *cond;
-                self.check_loop_body(
+                let mut cond_assigned = Vec::new();
+                self.collect_may_assign(cond, decl, &mut cond_assigned);
+                let inv = self.check_loop_body(
                     &assigned,
                     &|s: &mut Self| {
                         // Each iteration evaluates the condition first, and
@@ -1494,6 +1586,16 @@ impl SafetyChecker {
                 // The restore gives us pre-loop state, but mutations in the body
                 // mean those constraints may not hold at loop exit.
                 self.forget_all(&assigned);
+                // Without a `break`, the loop exits from its head, where the
+                // invariant holds: except for what evaluating the condition
+                // one last time changes.
+                if let Some(inv) = inv.filter(|_| !Self::breaks_out(*body, &decl.arena)) {
+                    for (name, ival) in assigned.iter().zip(inv) {
+                        if !cond_assigned.contains(name) {
+                            self.add_interval(*name, ival);
+                        }
+                    }
+                }
 
                 IndexInterval::default()
             }
@@ -1616,6 +1718,9 @@ impl SafetyChecker {
                     .iter()
                     .map(|arg| self.check_expr(*arg, decl, decls))
                     .collect();
+                // The callee sees the globals as they are now, and the program
+                // can be stopped inside it.
+                self.observe_globals();
                 // An immediately-invoked lambda has known arguments, so check
                 // its body against them rather than unconstrained.
                 if let Expr::Lambda { params, body } = &decl.arena[*callee_expr] {
@@ -1635,6 +1740,9 @@ impl SafetyChecker {
                 let mut clobbered = Vec::new();
                 self.collect_call_assigned_here(expr, decl, &mut clobbered);
                 self.forget_all(&clobbered);
+                // Whatever the callee left in a global it can assign, it left
+                // on returning, where it was observed.
+                self.assume_global_invariants(&clobbered);
                 IndexInterval::default()
             }
             Expr::Unop(op, operand) => {
@@ -1659,6 +1767,7 @@ impl SafetyChecker {
             }
             Expr::Return(expr) => {
                 self.check_expr(*expr, decl, decls);
+                self.observe_globals();
                 IndexInterval::default()
             }
             Expr::Assume(cond) => {
@@ -1804,7 +1913,7 @@ impl SafetyChecker {
                 // Restoring the snapshot after the body also undoes mutations
                 // inside the loop (e.g. `i = i + 1`), so they don't clobber the
                 // constraints of outer variables after the loop exits.
-                self.check_loop_body(&assigned, &bind_loop_var, *body, decl, decls);
+                let inv = self.check_loop_body(&assigned, &bind_loop_var, *body, decl, decls);
                 self.constraints = saved_constraints.clone();
                 self.len_bounds = saved_len_bounds.clone();
                 self.leq_len_bounds = saved_leq_len_bounds;
@@ -1814,6 +1923,15 @@ impl SafetyChecker {
 
                 // Invalidate constraints for variables assigned inside the loop.
                 self.forget_all(&assigned);
+                // Without a `break`, the loop exits from its head, where the
+                // invariant holds. The loop variable is gone by then.
+                if let Some(inv) = inv.filter(|_| !Self::breaks_out(*body, &decl.arena)) {
+                    for (name, ival) in assigned.iter().zip(inv) {
+                        if *name != var {
+                            self.add_interval(*name, ival);
+                        }
+                    }
+                }
 
                 // Recover bounds for monotonically incrementing variables.
                 // If a variable is only modified by `var = var + 1`, at most
@@ -1979,6 +2097,61 @@ impl SafetyChecker {
         }
     }
 
+    /// Whether a local or parameter named `name` hides the global of that name.
+    fn shadowed(&self, name: Name) -> bool {
+        self.vars.iter().any(|v| v.name == name) || self.fn_params.contains(&name)
+    }
+
+    /// Record what the global `name` holds here, if it has an invariant
+    /// being inferred (see `infer_global_invariants`).
+    fn observe_global(&mut self, name: Name) {
+        if self.dry_run
+            || !self.global_invariants.contains_key(&name)
+            || self.shadowed(name)
+            || self.contradictory()
+        {
+            return;
+        }
+        let ival = self.interval_of(name);
+        self.observed
+            .entry(name)
+            .and_modify(|o| *o = enclose(*o, ival))
+            .or_insert(ival);
+    }
+
+    /// Record what every global with an invariant holds here: a point where
+    /// another function can see them, or the program can be stopped.
+    fn observe_globals(&mut self) {
+        if self.dry_run {
+            return;
+        }
+        for i in 0..self.invariant_names.len() {
+            self.observe_global(self.invariant_names[i]);
+        }
+    }
+
+    /// Assume the invariants of those of `names` that have one, at a point
+    /// where they hold: on entry, or after a call that can assign them.
+    fn assume_global_invariants(&mut self, names: &[Name]) {
+        for name in names {
+            if let Some(ival) = self.global_invariants.get(name).copied() {
+                if !self.shadowed(*name) {
+                    self.add_interval(*name, ival);
+                }
+            }
+        }
+    }
+
+    /// Whether `body` can `break` out of the loop it is the body of: a
+    /// `break` that isn't inside a nested loop or a lambda.
+    fn breaks_out(body: ExprID, arena: &ExprArena) -> bool {
+        match &arena[body] {
+            Expr::Break => true,
+            Expr::While(..) | Expr::For { .. } | Expr::Lambda { .. } => false,
+            e => e.subexprs().into_iter().any(|c| Self::breaks_out(c, arena)),
+        }
+    }
+
     /// Check the body of a loop that assigns `assigned`. `enter` adds what
     /// holds at the start of every iteration: the loop condition, or the
     /// loop variable's range.
@@ -2001,13 +2174,13 @@ impl SafetyChecker {
         body: ExprID,
         decl: &FuncDecl,
         decls: &DeclTable,
-    ) {
+    ) -> Option<Vec<IndexInterval>> {
         // A pass looking for an outer loop's invariant only needs the state
         // after this loop, which is the state before it minus `assigned` —
         // what the caller leaves. Skipping the body keeps nested loops from
         // multiplying the passes.
         if self.dry_run {
-            return;
+            return None;
         }
 
         let saved_vars = self.vars.len();
@@ -2029,6 +2202,9 @@ impl SafetyChecker {
             for (name, ival) in assigned.iter().zip(inv) {
                 s.add_interval(*name, *ival);
             }
+            // The program can be stopped at a loop's back edge, and the
+            // head's state covers every back edge.
+            s.observe_globals();
             enter(s);
         };
         let run_body = |s: &mut Self| -> Vec<Vec<IndexInterval>> {
@@ -2083,6 +2259,7 @@ impl SafetyChecker {
         start(self, &inv);
         run_body(self);
         restore(self);
+        converged.then_some(inv)
     }
 
     /// Check a lambda body. Parameters shadow any captured variable of the
@@ -2130,6 +2307,9 @@ impl SafetyChecker {
             for name in self.fn_assigned.clone() {
                 self.forget(name);
             }
+            // It runs from a call, where the globals hold their invariants.
+            let names = self.invariant_names.clone();
+            self.assume_global_invariants(&names);
         }
 
         for (i, param) in params.iter().enumerate() {
@@ -2181,6 +2361,9 @@ impl SafetyChecker {
         }
 
         self.check_expr(body, decl, decls);
+        // Its caller assumes the invariants of what it assigns once it
+        // returns.
+        self.observe_globals();
 
         self.vars = saved_vars;
         self.constraints = saved_constraints;
@@ -2693,8 +2876,16 @@ impl SafetyChecker {
             self.collect_may_assign(body, func_decl, &mut fn_assigned);
             self.fn_assigned = fn_assigned;
 
-            self.check_expr(body, &func_decl, decls);
+            // The host calls entry points, and functions are called, only
+            // where every global holds its invariant.
+            self.fn_params = func_decl.params.iter().map(|p| p.name).collect();
+            let names = self.invariant_names.clone();
+            self.assume_global_invariants(&names);
 
+            self.check_expr(body, &func_decl, decls);
+            self.observe_globals();
+
+            self.fn_params.clear();
             self.vars.clear();
             self.constraints.clear();
             self.len_bounds.clear();
@@ -2722,9 +2913,108 @@ impl SafetyChecker {
     }
 
     pub fn check(&mut self, decls: &DeclTable) {
+        let tracked = trackable_globals(decls);
+        if !tracked.is_empty() {
+            if let Some(checker) = Self::infer_global_invariants(&tracked, decls) {
+                self.global_invariants = checker.global_invariants;
+                self.invariant_names = checker.invariant_names;
+                self.errors.extend(checker.errors);
+                return;
+            }
+        }
         for decl in &decls.decls {
             self.check_decl(decl, decls);
         }
+    }
+
+    /// The invariants found by `check` (see `infer_global_invariants`), to
+    /// check other declarations against, such as the ones monomorphization
+    /// specializes, which `trackable_globals` keeps from assigning them.
+    pub fn global_invariants(&self) -> HashMap<Name, IndexInterval> {
+        self.global_invariants.clone()
+    }
+
+    /// Check later declarations assuming `invariants` (from
+    /// `global_invariants`).
+    pub fn set_global_invariants(&mut self, invariants: HashMap<Name, IndexInterval>) {
+        self.invariant_names = invariants.keys().copied().collect();
+        self.invariant_names.sort();
+        self.global_invariants = invariants;
+    }
+
+    /// Find an interval for each global in `tracked` (name and the range of
+    /// its type) that holds whenever code can start running, and check the
+    /// program assuming it. Returns the checker that did, with its errors.
+    ///
+    /// Only the program writes these globals, and they start at zero. A
+    /// guess is checked by assuming it wherever code can start running (on
+    /// entry to a function or lambda, and after a call that can assign the
+    /// global) and recording what the global holds wherever that code can
+    /// stop (before a call, at a loop head and on return), since the host
+    /// can only stop the program there: at a call, a function's entry or a
+    /// loop's back edge. If every recording falls within the guess, it holds
+    /// by induction. Otherwise the next guess adds what was recorded,
+    /// widening a bound to the type's limit the second time it grows. A
+    /// global still moving after `MAX_ROUNDS` gets its type's full range.
+    ///
+    /// `None` only if even that doesn't settle.
+    fn infer_global_invariants(
+        tracked: &[(Name, (i64, i64))],
+        decls: &DeclTable,
+    ) -> Option<SafetyChecker> {
+        const MAX_ROUNDS: usize = 8;
+        let zero = IndexInterval {
+            min: 0,
+            max: 0,
+            non_zero: false,
+        };
+        let mut guess: HashMap<Name, IndexInterval> =
+            tracked.iter().map(|(name, _)| (*name, zero)).collect();
+        let mut grown: HashMap<Name, (u32, u32)> = HashMap::new();
+        for round in 0..=MAX_ROUNDS {
+            if round == MAX_ROUNDS {
+                // Out of rounds: give every global still moving its type's
+                // full range, which no recording can leave.
+                for (name, (lo, hi)) in tracked {
+                    if grown.get(name).is_some_and(|g| g.0 > 0 || g.1 > 0) {
+                        guess.insert(*name, IndexInterval::new(*lo, *hi));
+                    }
+                }
+            }
+            let mut checker = SafetyChecker::new();
+            checker.set_global_invariants(guess.clone());
+            for decl in &decls.decls {
+                checker.check_decl(decl, decls);
+            }
+            let mut stable = true;
+            for (name, (lo, hi)) in tracked {
+                let Some(seen) = checker.observed.get(name) else { continue };
+                let seen = seen.clamp_to(*lo, *hi);
+                let current = guess[name];
+                let mut next = enclose(current, seen);
+                let growth = grown.entry(*name).or_default();
+                if next.min < current.min {
+                    growth.0 += 1;
+                    if growth.0 > 1 {
+                        next.min = *lo;
+                    }
+                }
+                if next.max > current.max {
+                    growth.1 += 1;
+                    if growth.1 > 1 {
+                        next.max = *hi;
+                    }
+                }
+                if next != current {
+                    stable = false;
+                    guess.insert(*name, next);
+                }
+            }
+            if stable {
+                return Some(checker);
+            }
+        }
+        None
     }
 
     /// Reject recursion under `--no-recursion` by building a conservative

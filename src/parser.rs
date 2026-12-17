@@ -1625,11 +1625,14 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
 
             let ty = parse_type(&typevars, cx);
 
+            // Which globals the host writes is set later, from what the host
+            // tells the compiler; until then assume the worst.
             Decl::Global {
                 name,
                 typevars,
                 ty,
                 loc,
+                host_written: true,
             }
         }
         Token::Assume => {

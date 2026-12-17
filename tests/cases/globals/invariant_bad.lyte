@@ -1,0 +1,112 @@
+// An inferred global invariant has to cover every value another function
+// can see, or that the program can be stopped with. Each global below
+// briefly holds -1 where something can observe it, so indexing with it
+// after a guard on the upper bound alone is rejected.
+
+// args: --check --host-global frames,host_owned
+// expected stdout:
+// ❌ ../tests/cases/globals/invariant_bad.lyte:104:21: couldn't prove index is >= 0
+//         if N > g_call { a[g_call] = 1 }
+//                         ^
+// ❌ ../tests/cases/globals/invariant_bad.lyte:105:21: couldn't prove index is >= 0
+//         if N > g_loop { a[g_loop] = 1 }
+//                         ^
+// ❌ ../tests/cases/globals/invariant_bad.lyte:106:23: couldn't prove index is >= 0
+//         if N > g_shadow { a[g_shadow] = 1 }
+//                           ^
+// ❌ ../tests/cases/globals/invariant_bad.lyte:107:20: couldn't prove index is >= 0
+//         if N > g_ref { a[g_ref] = 1 }
+//                        ^
+// ❌ ../tests/cases/globals/invariant_bad.lyte:108:22: couldn't prove index is >= 0
+//         if N > g_break { a[g_break] = 1 }
+//                          ^
+// ❌ ../tests/cases/globals/invariant_bad.lyte:109:23: couldn't prove index is >= 0
+//         if N > g_lambda { a[g_lambda] = 1 }
+//                           ^
+// ❌ ../tests/cases/globals/invariant_bad.lyte:110:23: couldn't prove index is >= 0
+//         if N > g_return { a[g_return] = 1 }
+//                           ^
+// ❌ ../tests/cases/globals/invariant_bad.lyte:111:25: couldn't prove index is >= 0
+//         if N > host_owned { a[host_owned] = 1 }
+//                             ^
+
+const N = 8
+var frames: i32
+var host_owned: i32
+var a: [i32; N]
+
+var g_call: i32
+var g_loop: i32
+var g_shadow: i32
+var g_ref: i32
+var g_break: i32
+var g_lambda: i32
+var g_return: i32
+
+nothing() { }
+set_neg(x: &i32) { x = -1 }
+
+// Seen by the callee.
+f_call() {
+    g_call = -1
+    nothing()
+    g_call = 0
+}
+
+// Seen at a loop's back edge, where the program can be cancelled.
+f_loop() {
+    for i in 0 .. frames {
+        g_loop = -1
+        g_loop = 0
+        g_loop = -1
+    }
+    g_loop = 0
+}
+
+// Hidden by a local while a call sees it.
+f_shadow() {
+    g_shadow = -1
+    {
+        var g_shadow = 0
+        nothing()
+    }
+    g_shadow = 0
+}
+
+// Written through a reference.
+f_ref() {
+    set_neg(g_ref)
+}
+
+// Left by a loop exited with `break`.
+f_break() {
+    for i in 0 .. 4 {
+        g_break = -1
+        break
+    }
+}
+
+// Written by a lambda when it is called.
+f_lambda() {
+    let f = |x: i32| { g_lambda = x }
+    f(-1)
+}
+
+// Returned with early.
+f_return(c: bool) -> i32 {
+    g_return = -1
+    if c { return 1 }
+    g_return = 0
+    0
+}
+
+main {
+    if N > g_call { a[g_call] = 1 }
+    if N > g_loop { a[g_loop] = 1 }
+    if N > g_shadow { a[g_shadow] = 1 }
+    if N > g_ref { a[g_ref] = 1 }
+    if N > g_break { a[g_break] = 1 }
+    if N > g_lambda { a[g_lambda] = 1 }
+    if N > g_return { a[g_return] = 1 }
+    if N > host_owned { a[host_owned] = 1 }
+}

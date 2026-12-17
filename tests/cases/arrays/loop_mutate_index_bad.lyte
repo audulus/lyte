@@ -1,13 +1,11 @@
 // A variable assigned inside a loop should not retain its pre-loop
 // bounds after the loop exits. This would be a soundness hole:
-// the safety checker must reject a[i] since i could be 100.
+// the safety checker must reject a[i] since i could be 100. (After the loop
+// `i` is in the loop head's invariant, 0 or 100, so it is known to be >= 0.)
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/loop_mutate_index_bad.lyte:20:5: couldn't prove index is >= 0
-//         a[i] = 42
-//         ^
-// ❌ ../tests/cases/arrays/loop_mutate_index_bad.lyte:20:5: couldn't prove index is less than array length
+// ❌ ../tests/cases/arrays/loop_mutate_index_bad.lyte:18:5: couldn't prove index is less than array length
 //         a[i] = 42
 //         ^
 

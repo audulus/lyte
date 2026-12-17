@@ -47,6 +47,11 @@ struct Args {
     #[clap(long)]
     allow_assume: bool,
 
+    /// A global the host writes, such as a port (repeatable, or
+    /// comma-separated). With none given, every global is host-written.
+    #[clap(long = "host-global", value_delimiter = ',')]
+    host_globals: Vec<String>,
+
     /// Reject recursive functions (direct or mutual) in the safety checker
     /// and skip call-depth runtime checks in the JIT/LLVM backends.
     #[clap(long)]
@@ -147,6 +152,9 @@ fn run(args: Args) -> i32 {
 
     let mut compiler = lyte::Compiler::new();
     compiler.no_recursion = args.no_recursion;
+    for name in &args.host_globals {
+        compiler.add_host_global(name);
+    }
     for path in &paths {
         if let Ok(contents) = fs::read_to_string(path) {
             let parse_path = if args.allow_assume {

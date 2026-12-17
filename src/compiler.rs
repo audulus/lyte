@@ -2,7 +2,7 @@ use crate::vm::{LinkedProgram, VMProgram, VM};
 use crate::vm_codegen::VMCodegen;
 use crate::*;
 use core::mem;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 
 /// A compiled program ready for execution, abstracting over backends.
@@ -818,6 +818,12 @@ pub struct Compiler {
     /// When true, reject recursive functions (direct or mutual) in the safety
     /// checker and tell the native backends to skip call-depth runtime checks.
     pub no_recursion: bool,
+    /// The globals the host writes (see `add_host_global`), or `None` if the
+    /// host hasn't said, in which case every global is host-written.
+    host_globals: Option<HashSet<Name>>,
+    /// The global invariants the last safety check found (see
+    /// `SafetyChecker::global_invariants`), for checking specializations.
+    global_invariants: HashMap<Name, crate::interval::IndexInterval>,
 }
 
 /// Native stack the compiler's passes run on. The parser and every later
@@ -858,10 +864,24 @@ impl Compiler {
             quiet: false,
             check_all: false,
             no_recursion: false,
+            host_globals: None,
+            global_invariants: HashMap::new(),
         };
         c.parse(STDLIB, "<stdlib>");
         c.stdlib_trees = c.ast.len();
         c
+    }
+
+    /// Declare that the host writes global `name` (a port, `frames`,
+    /// `sampleRate` and the like). Once a host has declared any, every other
+    /// global is the program's own: only the program writes it, starting
+    /// from zero. A host that never calls this gets every global treated as
+    /// host-written. Naming a global the program doesn't declare is allowed
+    /// and has no effect, so a host can pass the same list to every script.
+    pub fn add_host_global(&mut self, name: &str) {
+        self.host_globals
+            .get_or_insert_with(HashSet::new)
+            .insert(Name::new(name.into()));
     }
 
     /// Set custom entry point functions. If not called (or called with empty slice),
@@ -970,6 +990,33 @@ impl Compiler {
             let mut decls = builtin_decls();
             for tree in &self.ast {
                 decls.append(&mut tree.decls.clone());
+            }
+            // A global a top-level `assume` constrains (`frames`, a port's
+            // `len`) is one the host promises something about, so it's the
+            // host's even if the host forgot to name it.
+            let assumed: HashSet<Name> = decls
+                .iter()
+                .filter_map(|d| match d {
+                    Decl::Assume { arena, .. } => Some(arena),
+                    _ => None,
+                })
+                .flat_map(|arena| arena.exprs.iter())
+                .filter_map(|e| match e {
+                    Expr::Id(name) => Some(*name),
+                    _ => None,
+                })
+                .collect();
+            for decl in &mut decls {
+                if let Decl::Global {
+                    name, host_written, ..
+                } = decl
+                {
+                    *host_written = assumed.contains(name)
+                        || self
+                            .host_globals
+                            .as_ref()
+                            .map_or(true, |hosts| hosts.contains(name));
+                }
             }
     
             // Collect macros for expansion, rejecting duplicates.
@@ -1089,6 +1136,7 @@ impl Compiler {
                 safety_checker.check_recursion(&self.decls);
             }
             safety_checker.check(&self.decls);
+            self.global_invariants = safety_checker.global_invariants();
             if !self.quiet {
                 safety_checker.print_errors();
             }
@@ -1166,6 +1214,7 @@ impl Compiler {
             // require clauses can be verified properly.
             if !specialized_names.is_empty() {
                 let mut sc = SafetyChecker::new();
+                sc.set_global_invariants(self.global_invariants.clone());
                 for decl in &self.decls.decls {
                     if let Decl::Func(f) = decl {
                         if specialized_names.contains(&f.name) {
@@ -3946,5 +3995,97 @@ mod tests {
             host_vec as *const u8,
             1234,
         );
+    }
+
+    /// `(name, host_written)` for every global in the checked program.
+    fn global_host_flags(compiler: &Compiler) -> Vec<(String, bool)> {
+        compiler
+            .decls
+            .decls
+            .iter()
+            .filter_map(|d| match d {
+                Decl::Global {
+                    name, host_written, ..
+                } => Some((name.to_string(), *host_written)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const HOST_GLOBALS_PRELUDE: &str = r#"
+        var frames: i32
+        var inL: [f32]
+    "#;
+    const HOST_GLOBALS_SCRIPT: &str = r#"
+        var phase: f32
+        var write_index: i32
+        process {
+            for i in 0 .. frames {
+                phase = phase + 1.0
+            }
+            write_index = inL.len
+        }
+    "#;
+
+    #[test]
+    fn globals_are_host_written_unless_the_host_names_them() {
+        // A host that names no globals gets them all treated as
+        // host-written, as before the host could say.
+        let mut compiler = Compiler::new();
+        compiler.set_entry_points(&["process"]);
+        compiler.parse(HOST_GLOBALS_PRELUDE, "<prelude>");
+        compiler.parse(HOST_GLOBALS_SCRIPT, "node.lyte");
+        assert!(compiler.check());
+        let flags = global_host_flags(&compiler);
+        assert!(!flags.is_empty());
+        assert!(flags.iter().all(|(_, host)| *host), "{flags:?}");
+    }
+
+    #[test]
+    fn host_named_globals_are_the_only_host_written_ones() {
+        let mut compiler = Compiler::new();
+        compiler.set_entry_points(&["process"]);
+        compiler.add_host_global("frames");
+        compiler.add_host_global("inL");
+        // Not declared by this program: ignored.
+        compiler.add_host_global("outR");
+        compiler.parse(HOST_GLOBALS_PRELUDE, "<prelude>");
+        compiler.parse(HOST_GLOBALS_SCRIPT, "node.lyte");
+        assert!(compiler.check());
+        let flags = global_host_flags(&compiler);
+        for (name, host) in [("frames", true), ("inL", true), ("phase", false), ("write_index", false)] {
+            assert!(
+                flags.contains(&(name.to_string(), host)),
+                "{name} should have host_written == {host}: {flags:?}"
+            );
+        }
+        // Where a global is declared doesn't matter, only what the host says.
+        assert!(!flags.iter().any(|(name, _)| name == "outR"));
+    }
+
+    #[test]
+    fn specialized_generic_globals_keep_host_written() {
+        let code = r#"
+            var pool<T>: [T; 4]
+            main {
+                pool⟨i32⟩[2] = 42
+                pool⟨f32⟩[2] = 1.5
+            }
+        "#;
+        for named in [false, true] {
+            let mut compiler = Compiler::new();
+            if named {
+                compiler.add_host_global("frames");
+            }
+            compiler.parse(code, "test.lyte");
+            assert!(compiler.check());
+            compiler.specialize().unwrap();
+            let pools: Vec<_> = global_host_flags(&compiler)
+                .into_iter()
+                .filter(|(name, _)| name.starts_with("pool"))
+                .collect();
+            assert!(pools.len() >= 2, "{pools:?}");
+            assert!(pools.iter().all(|(_, host)| *host == !named), "{pools:?}");
+        }
     }
 }
