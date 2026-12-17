@@ -11,6 +11,9 @@ edition = "2018"
 cargo-fuzz = true
 
 [features]
+default = ["cranelift"]
+# The differential target compares the JIT only when this is on.
+cranelift = ["lyte/cranelift"]
 llvm = ["lyte/llvm"]
 
 [dependencies]
