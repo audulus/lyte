@@ -690,6 +690,41 @@ pub struct StackFunction {
     pub has_return_value: bool,
 }
 
+impl StackOp {
+    /// The relative offset of any jump or branch, fused forms included
+    /// (target = index + 1 + offset). Passes that follow control flow
+    /// should go through this, so a new jump form only needs adding here.
+    pub fn jump_offset(&self) -> Option<i32> {
+        match self {
+            StackOp::Jump(off) | StackOp::JumpIfZero(off) | StackOp::JumpIfNotZero(off) => {
+                Some(*off)
+            }
+            StackOp::FusedGetGetILtJumpIfZero(_, _, off) => Some(*off),
+            StackOp::FusedBoundsCheck1JumpIfZero(_, off)
+            | StackOp::FusedBoundsCheck2JumpIfZero(_, off)
+            | StackOp::FusedBoundsCheck3JumpIfZero(_, off)
+            | StackOp::FusedBoundsCheck4JumpIfZero(_, off)
+            | StackOp::FusedBoundsCheck5JumpIfZero(_, off)
+            | StackOp::FusedBoundsCheck6JumpIfZero(_, off)
+            | StackOp::FusedBoundsCheck7JumpIfZero(_, off)
+            | StackOp::FusedBoundsCheck8JumpIfZero(_, off) => Some(*off),
+            StackOp::FusedF32ConstFGtJumpIfZeroF(_, off) => Some(*off),
+            StackOp::FusedGetF32ConstFGtJumpIfZeroF(_, _, off) => Some(*off),
+            StackOp::FusedF64ConstDGtJumpIfZeroD(_, off) => Some(*off),
+            StackOp::FusedGetF64ConstDGtJumpIfZeroD(_, _, off) => Some(*off),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a plain (unfused) jump or branch.
+    pub fn is_plain_jump(&self) -> bool {
+        matches!(
+            self,
+            StackOp::Jump(_) | StackOp::JumpIfZero(_) | StackOp::JumpIfNotZero(_)
+        )
+    }
+}
+
 impl StackFunction {
     pub fn new(name: &str) -> Self {
         Self {

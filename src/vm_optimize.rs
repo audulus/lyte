@@ -13,15 +13,7 @@ const UNASSIGNED: Reg = Reg::MAX;
 fn jump_targets(code: &[Opcode]) -> HashSet<usize> {
     let mut targets = HashSet::new();
     for (i, op) in code.iter().enumerate() {
-        let offset = match op {
-            Opcode::Jump { offset }
-            | Opcode::JumpIfZero { offset, .. }
-            | Opcode::JumpIfNotZero { offset, .. }
-            | Opcode::ILtJump { offset, .. }
-            | Opcode::FLtJump { offset, .. } => Some(*offset),
-            _ => None,
-        };
-        if let Some(off) = offset {
+        if let Some(off) = op.jump_offset() {
             let target = (i as i32 + 1 + off) as usize;
             targets.insert(target);
         }
@@ -60,8 +52,15 @@ pub struct Allocation {
 
 /// Phase 1: Peephole optimizations, then register allocation.
 /// `local_slots` is the number of 8-byte variable slots in the frame;
-/// spilled registers get slots after them.
-pub fn optimize(code: &mut Vec<Opcode>, param_count: u8, local_slots: u32) -> Option<Allocation> {
+/// spilled registers get slots after them. `opaque` holds the indices of
+/// `LoadImm`s whose values are placeholders patched after optimization
+/// (function and lambda references), so no pass may treat them as known.
+pub fn optimize(
+    code: &mut Vec<Opcode>,
+    param_count: u8,
+    local_slots: u32,
+    opaque: &HashSet<usize>,
+) -> Option<Allocation> {
     if code.is_empty() {
         return None;
     }
@@ -80,13 +79,15 @@ pub fn optimize(code: &mut Vec<Opcode>, param_count: u8, local_slots: u32) -> Op
     fuse_multiply_add(code);
     // Fuse compare+branch into single instructions
     fuse_compare_branch(code);
+    // Fold constants and thread jumps through branches they decide
+    crate::vm_jump_thread::optimize(code, opaque);
     // Register allocation: compact register numbering via linear scan
     Some(allocate_registers(code, param_count, local_slots))
 }
 
 /// Dead code elimination: NOP any instruction that writes to a register
 /// that is never read.
-fn dead_code_elimination(code: &mut Vec<Opcode>) {
+pub(crate) fn dead_code_elimination(code: &mut Vec<Opcode>) {
     let mut uses = compute_use_counts(code);
     // Register 0 is the implicit return value register — always considered live
     uses[0] = uses[0].saturating_add(1);
@@ -147,23 +148,11 @@ fn strip_nops(code: &mut Vec<Opcode>) {
         if matches!(code[i], Opcode::Nop) {
             continue;
         }
-        match &mut code[i] {
-            Opcode::Jump { offset } => {
-                let old_target = (i as i32 + 1 + *offset) as usize;
-                let new_src = new_index[i] as i32;
-                let new_tgt = new_index[old_target] as i32;
-                *offset = new_tgt - new_src - 1;
-            }
-            Opcode::JumpIfZero { offset, .. }
-            | Opcode::JumpIfNotZero { offset, .. }
-            | Opcode::ILtJump { offset, .. }
-            | Opcode::FLtJump { offset, .. } => {
-                let old_target = (i as i32 + 1 + *offset) as usize;
-                let new_src = new_index[i] as i32;
-                let new_tgt = new_index[old_target] as i32;
-                *offset = new_tgt - new_src - 1;
-            }
-            _ => {}
+        if let Some(offset) = code[i].jump_offset() {
+            let old_target = (i as i32 + 1 + offset) as usize;
+            let new_src = new_index[i] as i32;
+            let new_tgt = new_index[old_target] as i32;
+            code[i].set_jump_offset(new_tgt - new_src - 1);
         }
     }
 
@@ -703,15 +692,7 @@ fn compute_live_ranges(code: &[Opcode]) -> (Vec<u32>, Vec<u32>, Vec<bool>) {
 
     // Extend live ranges through loops (backward jumps).
     for (i, op) in code.iter().enumerate() {
-        let offset = match op {
-            Opcode::Jump { offset }
-            | Opcode::JumpIfZero { offset, .. }
-            | Opcode::JumpIfNotZero { offset, .. }
-            | Opcode::ILtJump { offset, .. }
-            | Opcode::FLtJump { offset, .. } => Some(*offset),
-            _ => None,
-        };
-        if let Some(off) = offset {
+        if let Some(off) = op.jump_offset() {
             let target = (i as i32 + 1 + off) as u32;
             let i = i as u32;
             if target <= i {
@@ -1157,24 +1138,13 @@ fn spill_vregs(
     // Fix jump offsets: a jump to old instruction t now goes to the start
     // of t's group, so t's spill loads run first.
     for (i, op) in old.iter().enumerate() {
-        let target = match op {
-            Opcode::Jump { offset }
-            | Opcode::JumpIfZero { offset, .. }
-            | Opcode::JumpIfNotZero { offset, .. }
-            | Opcode::ILtJump { offset, .. }
-            | Opcode::FLtJump { offset, .. } => (i as i32 + 1 + *offset) as usize,
-            _ => continue,
+        let Some(offset) = op.jump_offset() else {
+            continue;
         };
+        let target = (i as i32 + 1 + offset) as usize;
         let at = new_index[i];
         let new_offset = group_start[target] as i32 - (at as i32 + 1);
-        match &mut code[at] {
-            Opcode::Jump { offset }
-            | Opcode::JumpIfZero { offset, .. }
-            | Opcode::JumpIfNotZero { offset, .. }
-            | Opcode::ILtJump { offset, .. }
-            | Opcode::FLtJump { offset, .. } => *offset = new_offset,
-            _ => unreachable!(),
-        }
+        code[at].set_jump_offset(new_offset);
     }
     new_index
 }
@@ -1762,7 +1732,7 @@ mod tests {
             Opcode::Move { dst: 0, src: d },
             Opcode::Return,
         ];
-        let alloc = optimize(&mut code, 0, 0).expect("non-empty code");
+        let alloc = optimize(&mut code, 0, 0, &HashSet::new()).expect("non-empty code");
         let (count, mapping) = (alloc.reg_count, alloc.mapping);
         assert!(count <= 4, "expected a few physical registers, got {}", count);
         for &v in &[a, b, c, d] {
@@ -2687,7 +2657,7 @@ mod tests {
     #[test]
     fn test_register_allocation_empty_code() {
         let mut code: Vec<Opcode> = vec![];
-        let result = optimize(&mut code, 0, 0);
+        let result = optimize(&mut code, 0, 0, &HashSet::new());
         assert!(result.is_none());
     }
 
@@ -2702,7 +2672,7 @@ mod tests {
             Opcode::Move { dst: 10, src: 5 },
             Opcode::PrintI32 { src: 10 },
         ];
-        let result = optimize(&mut code, 0, 0);
+        let result = optimize(&mut code, 0, 0, &HashSet::new());
         assert!(result.is_some());
         // After optimize, code still has Nops; need compact to remove them
         compact(&mut code);
@@ -2720,7 +2690,7 @@ mod tests {
             Opcode::LocalAddr { dst: 3, slot: 8 },
             Opcode::Load32 { dst: 0, addr: 3 },
         ];
-        let result = optimize(&mut code, 0, 0);
+        let result = optimize(&mut code, 0, 0, &HashSet::new());
         assert!(result.is_some());
         compact(&mut code);
         assert_eq!(code.len(), 1);

@@ -71,6 +71,7 @@ pub mod vm;
 #[cfg(target_arch = "aarch64")]
 pub mod vm_arm64;
 
+pub mod vm_jump_thread;
 pub mod vm_optimize;
 
 pub mod vm_codegen;
@@ -88,6 +89,7 @@ pub mod stack_discover;
 pub mod stack_vm;
 
 pub mod stack_inline;
+pub mod stack_jump_thread;
 
 pub mod stack_rebase_lm;
 
