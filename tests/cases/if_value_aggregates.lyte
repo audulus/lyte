@@ -2,7 +2,7 @@
 // expected stdout:
 // compilation successful
 // 3
-// 4
+// 3
 // 20
 // 10
 // 1
@@ -18,7 +18,7 @@ main {
     var v = if i < 1 { u } else { t }
     print(v.0)
     v.0 = 50
-    print(u.1)
+    print(u.0)
 
     var a = [10, 20]
     var b = [30, 40]

@@ -1,0 +1,33 @@
+// An `if` expression with a value where one arm returns from the function
+// instead of producing one.
+// expected stdout:
+// compilation successful
+// 10
+// 4
+// 6
+// 7
+
+struct P { x: i32, y: i32 }
+
+f(c: bool) → P {
+    var a: P
+    a.x = 9
+    var b: P
+    b.x = 4
+    let p = if c { a } else { return b }
+    var q = p
+    q.x = q.x + 1
+    return q
+}
+
+g(c: bool) → i32 {
+    let x = if c { 5 } else { return 7 }
+    return x + 1
+}
+
+main {
+    print(f(true).x)
+    print(f(false).x)
+    print(g(true))
+    print(g(false))
+}
