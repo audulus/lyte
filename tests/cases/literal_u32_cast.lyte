@@ -1,0 +1,38 @@
+// expected stdout:
+// compilation successful
+// assert(true)
+// assert(true)
+// assert(true)
+// 2147483647
+// -1
+// -2147483648
+// 0
+// 2147483647
+// -2147483647
+// assert(true)
+
+// Unsuffixed literals past i32::MAX are accepted when cast straight to u32,
+// as the MIDI Library modules do with `let center = 2147483648 as u32`
+// (lyte#102 had started rejecting them as out of range for i32).
+
+offset(x: u32) -> i32 {
+    let center = 2147483648 as u32
+    (x - center) as i32
+}
+
+main {
+    let center = 2147483648 as u32
+    let max = 4294967295 as u32
+    let zero = 0 as u32
+    assert(center == 2147483648u32)
+    assert(max == 4294967295u32)
+    assert(center > 1u32)
+    print((center - 1u32) as i32)
+    print(max as i32)
+    print(center as i32)
+    print(offset(2147483648u32))
+    let x = 4294967295u32
+    print((x ~ (2147483648 as u32)) as i32)
+    print((1u32 | (2147483648 as u32)) as i32)
+    assert(zero == 0u32)
+}
