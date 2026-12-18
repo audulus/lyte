@@ -67,6 +67,23 @@ bool lyte_compiler_add_prelude(LyteCompiler* compiler, const char* source);
 /// is accessed without a runtime check.
 bool lyte_compiler_add_host_global(LyteCompiler* compiler, const char* name);
 
+/// Declare that the host runs the entry point `name` (such as "init") once,
+/// before anything else in the program, and never again. The safety checker
+/// then starts it from zeroed globals and everything else from the state it
+/// leaves. It affects only globals the program owns, so it does nothing
+/// unless the host also names its globals with lyte_compiler_add_host_global,
+/// and it's ignored if the program can call `name` itself or `name` isn't an
+/// entry point the compiler was created with. Call before
+/// lyte_compiler_check or lyte_compiler_compile. Returns true on success.
+///
+/// Safety checks rely on this, on top of what lyte_compiler_add_host_global
+/// asks. The host must call `name` first on a fresh globals buffer, exactly
+/// once, and if it doesn't return normally (a runtime fault, or cancelled),
+/// never run anything on that buffer again. Otherwise an array index the
+/// checker proved in bounds may not be, and is accessed without a runtime
+/// check.
+bool lyte_compiler_set_init_entry(LyteCompiler* compiler, const char* name);
+
 /// Parse and type-check (including safety checks) all added source,
 /// without specializing or invoking any backend. Useful for fast
 /// validation in editors. Returns true on success; on failure, the

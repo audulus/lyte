@@ -832,6 +832,8 @@ pub struct Compiler {
     /// The globals the host writes (see `add_host_global`), or `None` if the
     /// host hasn't said, in which case every global is host-written.
     host_globals: Option<HashSet<Name>>,
+    /// The entry point the host runs first, once (see `set_init_entry`).
+    init_entry: Option<Name>,
     /// The global invariants the last safety check found (see
     /// `SafetyChecker::global_invariants`), for checking specializations.
     global_invariants: HashMap<Name, crate::interval::IndexInterval>,
@@ -876,6 +878,7 @@ impl Compiler {
             check_all: false,
             no_recursion: false,
             host_globals: None,
+            init_entry: None,
             global_invariants: HashMap::new(),
         };
         c.parse(STDLIB, "<stdlib>");
@@ -900,6 +903,26 @@ impl Compiler {
         self.host_globals
             .get_or_insert_with(HashSet::new)
             .insert(Name::new(name.into()));
+    }
+
+    /// Declare that the host runs the entry point `name` (such as `init`)
+    /// once, before anything else in the program, and never again. The
+    /// safety checker then starts it from globals that are all zero and
+    /// everything else from the state it leaves, so a global it sets
+    /// (`skip = 1`) needn't be assumed to hold zero anywhere else. Only
+    /// globals the program owns are affected (see `add_host_global`), so
+    /// without host globals this does nothing. It's also ignored if the
+    /// program can call `name` itself, `name` isn't a single function
+    /// without parameters, or it isn't one of the entry points.
+    ///
+    /// The safety checker relies on this, on top of what `add_host_global`
+    /// asks: the host must call `name` first, on a fresh globals buffer,
+    /// exactly once, and if it doesn't return normally (it traps, or is
+    /// cancelled), never run that buffer again. Otherwise an index the
+    /// checker proved in bounds may not be, and is accessed without a
+    /// runtime check.
+    pub fn set_init_entry(&mut self, name: &str) {
+        self.init_entry = Some(Name::new(name.into()));
     }
 
     /// Set custom entry point functions. If not called (or called with empty slice),
@@ -1150,6 +1173,11 @@ impl Compiler {
     
             // Static safety checks (array bounds, division by zero).
             let mut safety_checker = SafetyChecker::new();
+            // An init entry the host doesn't call never runs: nothing can
+            // start from what it leaves.
+            safety_checker.init_entry = self
+                .init_entry
+                .filter(|name| self.effective_entry_points().contains(name));
             if self.no_recursion {
                 safety_checker.check_recursion(&self.decls);
             }

@@ -1,0 +1,21 @@
+// The init entry is ignored if the program can call it itself: then it can
+// run on globals that aren't zero, and `process` can run before it.
+
+// args: --check --entry init,process --host-global frames --init-entry init
+// expected stdout:
+// ❌ ../tests/cases/globals/init_entry_ignored_bad.lyte:19:20: couldn't prove divisor is non-zero
+//         count = frames % skip
+//                        ^
+
+var frames: i32
+var skip: i32
+var count: i32
+
+init {
+    skip = 2
+}
+
+process {
+    count = frames % skip
+    if count > 3 { init() }
+}

@@ -1,0 +1,66 @@
+// What a call returns bounds the result only as far as the callee does.
+// args: --check --host-global active,n
+// expected stdout:
+// ❌ ../tests/cases/checker/call_result_bad.lyte:55:9: couldn't prove index is less than array length
+//             notes[slot] = 0
+//             ^
+// ❌ ../tests/cases/checker/call_result_bad.lyte:59:5: couldn't prove index is less than array length
+//         notes[count] = 0
+//         ^
+// ❌ ../tests/cases/checker/call_result_bad.lyte:62:5: couldn't prove index is >= 0
+//         notes[depth(n)] = 0
+//         ^
+// ❌ ../tests/cases/checker/call_result_bad.lyte:62:5: couldn't prove index is less than array length
+//         notes[depth(n)] = 0
+//         ^
+// ❌ ../tests/cases/checker/call_result_bad.lyte:65:5: couldn't prove index is less than array length
+//         notes[read_n()] = 0
+//         ^
+
+const VOICES = 10
+
+var notes: [i32; VOICES]
+var active: i32
+var n: i32
+
+// One past the slot it found.
+find_after(note: i32) -> i32 {
+    for i in 0 .. VOICES {
+        if notes[i] == note { return i + 1 }
+    }
+    -1
+}
+
+clampi(x: i32, lo: i32, hi: i32) -> i32 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    x
+}
+
+// A recursive call isn't followed.
+depth(x: i32) -> i32 {
+    if x > 0 { return depth(x - 1) }
+    0
+}
+
+// The host writes `n`.
+read_n() -> i32 {
+    if n < 0 { return 0 }
+    n
+}
+
+main {
+    let slot = find_after(n)
+    if slot >= 0 {
+        notes[slot] = 0
+    }
+
+    let count = clampi(active, 1, VOICES)
+    notes[count] = 0
+
+    // Recursion: nothing is known.
+    notes[depth(n)] = 0
+
+    // Non-negative, but unbounded above.
+    notes[read_n()] = 0
+}

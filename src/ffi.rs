@@ -246,6 +246,44 @@ pub unsafe extern "C" fn lyte_compiler_add_host_global(
     })
 }
 
+/// Declare that the host runs the entry point `name` (such as "init") once,
+/// before anything else in the program, and never again. The safety checker
+/// then starts it from zeroed globals and everything else from the state it
+/// leaves. It affects only globals the program owns, so it does nothing
+/// unless the host also names its globals with lyte_compiler_add_host_global,
+/// and it's ignored if the program can call `name` itself or `name` isn't an
+/// entry point the compiler was created with. Call before
+/// lyte_compiler_check or lyte_compiler_compile. Returns true on success.
+///
+/// Safety checks rely on this, on top of what lyte_compiler_add_host_global
+/// asks. The host must call `name` first on a fresh globals buffer, exactly
+/// once, and if it doesn't return normally (a runtime fault, or cancelled),
+/// never run anything on that buffer again. Otherwise an array index the
+/// checker proved in bounds may not be, and is accessed without a runtime
+/// check.
+#[no_mangle]
+pub unsafe extern "C" fn lyte_compiler_set_init_entry(
+    ptr: *mut LyteCompiler,
+    name: *const c_char,
+) -> bool {
+    if ptr.is_null() || name.is_null() {
+        return false;
+    }
+    let name_ptr = name;
+    catch_panic(ptr, |c| {
+        let name = match CStr::from_ptr(name_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => {
+                c.set_error("invalid UTF-8 in init entry name");
+                return false;
+            }
+        };
+        c.last_error = None;
+        c.compiler.set_init_entry(name);
+        true
+    })
+}
+
 /// Parse and type-check (including safety checks) all added source,
 /// without specializing or invoking any backend.
 /// Returns true if the program is well-typed and safe; false otherwise.
@@ -828,6 +866,39 @@ mod tests {
         let msg = CStr::from_ptr(err).to_str().unwrap().to_string();
         lyte_compiler_free(c);
         msg
+    }
+
+    #[test]
+    fn set_init_entry_starts_the_rest_from_what_init_leaves() {
+        unsafe {
+            let check = |init_entry: bool| {
+                let names = [CString::new("init").unwrap(), CString::new("process").unwrap()];
+                let entries = [names[0].as_ptr(), names[1].as_ptr()];
+                let c = lyte_compiler_new(entries.as_ptr(), 2);
+                let init = CString::new("init").unwrap();
+                assert!(!lyte_compiler_set_init_entry(ptr::null_mut(), init.as_ptr()));
+                assert!(!lyte_compiler_set_init_entry(c, ptr::null()));
+                let frames = CString::new("frames").unwrap();
+                assert!(lyte_compiler_add_host_global(c, frames.as_ptr()));
+                if init_entry {
+                    assert!(lyte_compiler_set_init_entry(c, init.as_ptr()));
+                }
+                let src = CString::new(
+                    "var frames: i32\nvar skip: i32\nvar n: i32\n\
+                     init { skip = 1 }\nprocess { n = frames % skip }\n",
+                )
+                .unwrap();
+                let fname = CString::new("test.lyte").unwrap();
+                assert!(lyte_compiler_add_source(c, src.as_ptr(), fname.as_ptr()));
+                let ok = lyte_compiler_check(c);
+                lyte_compiler_free(c);
+                ok
+            };
+            // `skip` is zero until init runs: without the contract,
+            // process might run first.
+            assert!(!check(false));
+            assert!(check(true));
+        }
     }
 
     #[test]

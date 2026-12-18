@@ -2,7 +2,7 @@
 ///
 /// Used by the array bounds checker for abstract interpretation.
 /// The interval `[min, max]` represents all integers `x` where `min <= x <= max`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IndexInterval {
     pub min: i64,
     pub max: i64,
