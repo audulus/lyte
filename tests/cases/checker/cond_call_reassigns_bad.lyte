@@ -1,0 +1,45 @@
+// A call on the right of `&&` or `||` can change what a comparison on its
+// left said: those facts don't narrow what comes after the call.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:35:9: couldn't prove index is >= 0
+//             a[g] = 1
+//             ^
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:35:9: couldn't prove index is less than array length
+//             a[g] = 1
+//             ^
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:40:9: couldn't prove index is >= 0
+//             a[g] = 1
+//             ^
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:40:9: couldn't prove index is less than array length
+//             a[g] = 1
+//             ^
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:43:9: couldn't prove index is >= 0
+//             a[g] = 1
+//             ^
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:43:9: couldn't prove index is less than array length
+//             a[g] = 1
+//             ^
+
+var a: [i32; 4]
+var g: i32
+
+set_g() -> bool {
+    g = 100
+    true
+}
+
+main {
+    if g >= 0 && g < 4 && set_g() {
+        a[g] = 1
+    }
+    if g < 0 || g >= 4 || !set_g() {
+        a[0] = 1
+    } else {
+        a[g] = 1
+    }
+    while g >= 0 && g < 4 && set_g() {
+        a[g] = 1
+    }
+}

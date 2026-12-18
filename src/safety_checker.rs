@@ -1013,6 +1013,11 @@ impl SafetyChecker {
 
         if let Expr::Binop(Binop::And, lhs, rhs) = &decl.arena[expr] {
             self.match_expr(*lhs, decl, decls);
+            // `rhs` runs after `lhs` was tested: what it assigns may no
+            // longer satisfy `lhs`.
+            let mut rhs_assigned = Vec::new();
+            self.collect_may_assign(*rhs, decl, &mut rhs_assigned);
+            self.forget_all(&rhs_assigned);
             self.match_expr(*rhs, decl, decls);
             self.propagate_len_bounds();
         }
@@ -1028,6 +1033,9 @@ impl SafetyChecker {
         let (op, lhs, rhs) = (*op, *lhs, *rhs);
         if op == Binop::Or {
             self.match_negated(lhs, decl, decls);
+            let mut rhs_assigned = Vec::new();
+            self.collect_may_assign(rhs, decl, &mut rhs_assigned);
+            self.forget_all(&rhs_assigned);
             self.match_negated(rhs, decl, decls);
             self.propagate_len_bounds();
             return;
