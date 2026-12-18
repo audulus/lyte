@@ -1,0 +1,28 @@
+// With an init entry, the host runs `init` once, first, on zeroed globals,
+// so everything else starts from what `init` leaves: `skip` is never zero
+// outside `init`. A call `init` makes before setting `skip` doesn't see it.
+
+// args: --check --entry init,process --host-global frames,input --init-entry init
+
+var frames: i32
+var input: [f32]
+var skip: i32
+var count: i32
+
+half(x: f32) -> f32 { x * 0.5 }
+
+init {
+    let h = half(2.0)
+    for i in 0 .. 4 {
+        count = count + 1
+    }
+    skip = 2
+}
+
+process {
+    for i in 0 .. frames {
+        if i % skip == 0 {
+            count = count + 1
+        }
+    }
+}

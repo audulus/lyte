@@ -1,0 +1,27 @@
+// A global with an invariant that only calls in a loop assign holds, after
+// the loop, what it held before or what a call left: its invariant. That
+// holds for a loop nested in one whose invariant is being found, too.
+
+// args: --check --entry process --host-global frames
+
+extern fn send(buf: [i8]) -> bool
+
+var frames: i32
+var k: i32
+var buf: [f32; 8]
+var msg: [i8; 4]
+
+process {
+    k = 4
+    for i in 0 .. frames {
+        for j in 0 .. 2 {
+            send(msg)
+        }
+        var n = 0
+        while n < 2 {
+            send(msg)
+            n = n + 1
+        }
+        buf[k] = 1.0
+    }
+}

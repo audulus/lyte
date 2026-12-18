@@ -52,6 +52,12 @@ struct Args {
     #[clap(long = "host-global", value_delimiter = ',')]
     host_globals: Vec<String>,
 
+    /// The entry point the host runs once, before anything else, such as
+    /// `init`. The safety checker starts it from zeroed globals and the
+    /// rest of the program from the state it leaves.
+    #[clap(long = "init-entry")]
+    init_entry: Option<String>,
+
     /// Reject recursive functions (direct or mutual) in the safety checker
     /// and skip call-depth runtime checks in the JIT/LLVM backends.
     #[clap(long)]
@@ -154,6 +160,9 @@ fn run(args: Args) -> i32 {
     compiler.no_recursion = args.no_recursion;
     for name in &args.host_globals {
         compiler.add_host_global(name);
+    }
+    if let Some(name) = &args.init_entry {
+        compiler.set_init_entry(name);
     }
     for path in &paths {
         if let Ok(contents) = fs::read_to_string(path) {

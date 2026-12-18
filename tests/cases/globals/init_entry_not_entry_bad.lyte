@@ -1,0 +1,20 @@
+// The init entry is ignored unless it's an entry point: here only `main`
+// is, so `init` never runs and `skip` is still zero in `main`.
+
+// args: --check --host-global frames --init-entry init
+// expected stdout:
+// ❌ ../tests/cases/globals/init_entry_not_entry_bad.lyte:19:20: couldn't prove divisor is non-zero
+//         count = frames % skip
+//                        ^
+
+var frames: i32
+var skip: i32
+var count: i32
+
+init {
+    skip = 2
+}
+
+main {
+    count = frames % skip
+}
