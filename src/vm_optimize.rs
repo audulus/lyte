@@ -111,7 +111,9 @@ pub(crate) fn dead_code_elimination(code: &mut Vec<Opcode>) {
                     | Opcode::PrintI32 { .. }
                     | Opcode::PrintF32 { .. }
                     | Opcode::Assert { .. }
-                    | Opcode::Putc { .. } => {}
+                    | Opcode::Putc { .. }
+                    | Opcode::CheckIndex { .. }
+                    | Opcode::CheckNonZero { .. } => {}
                     _ => {
                         code[i] = Opcode::Nop;
                     }

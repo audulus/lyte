@@ -1517,6 +1517,21 @@ impl Compiler {
         })
     }
 
+    /// Compile for the VM in checked mode: the program traps with "index
+    /// out of bounds" or "division by zero" instead of performing an access
+    /// or division the safety checker should have ruled out. For testing the
+    /// checker's soundness; run the result on `VM::run`, not `run_asm`.
+    pub fn compile_vm_checked(&self) -> Result<VMProgram, String> {
+        with_compiler_stack(|| {
+            if self.decls.decls.is_empty() {
+                return Err(String::from("No declarations to compile"));
+            }
+            let mut codegen = VMCodegen::new_checked();
+            let entry_points = self.effective_entry_points();
+            codegen.compile_multi(&self.decls, &entry_points)
+        })
+    }
+
     /// Compile to stack-based IR (for Silverfir-nano-style interpreters).
     pub fn compile_stack(&self) -> Result<crate::stack_ir::StackProgram, String> {
         with_compiler_stack(|| {
@@ -2117,6 +2132,57 @@ mod tests {
         compiler.specialize().expect("specialize failed");
         compiler.compile_vm().expect("VM compile failed");
         compiler.compile_stack().expect("stack compile failed");
+    }
+
+    /// Counts the checked-mode opcodes in a VM program.
+    fn count_checks(program: &VMProgram) -> (usize, usize) {
+        use crate::opcode::Opcode;
+        let ops = || program.functions.iter().flat_map(|f| &f.code);
+        (
+            ops().filter(|op| matches!(op, Opcode::CheckIndex { .. })).count(),
+            ops().filter(|op| matches!(op, Opcode::CheckNonZero { .. })).count(),
+        )
+    }
+
+    /// Checked mode guards every index (array, slice, f32x4 lane; loads and
+    /// stores) and integer division; ordinary codegen emits no checks.
+    #[test]
+    fn checked_mode_emits_checks_only_when_asked() {
+        let code = "
+            get(s: [i32], i: i32) -> i32
+            require i >= 0
+            require i < s.len
+            { s[i] }
+
+            main {
+                var a: [i32; 4]
+                for i in 0 .. 4 {
+                    a[i] = i + 1
+                }
+                let v = f32x4(1.0, 2.0, 3.0, 4.0)
+                let d = get(a, 3)
+                if d != 0 {
+                    print(10 / d + 10 % d + (v[1] as i32))
+                }
+            }
+        ";
+        let mut compiler = Compiler::new();
+        compiler.quiet = true;
+        compiler.parse(code, "checked.lyte");
+        assert!(compiler.check(), "check failed: {:?}", compiler.last_errors);
+        compiler.specialize().expect("specialize failed");
+
+        let plain = compiler.compile_vm().expect("VM compile failed");
+        assert_eq!(count_checks(&plain), (0, 0));
+
+        let checked = compiler.compile_vm_checked().expect("VM compile failed");
+        let (index_checks, divisor_checks) = count_checks(&checked);
+        assert!(index_checks >= 3, "only {index_checks} index checks");
+        assert_eq!(divisor_checks, 2);
+
+        let mut vm = VM::new();
+        vm.run(&checked);
+        assert_eq!(vm.trap, None);
     }
 
     #[cfg(target_arch = "aarch64")]

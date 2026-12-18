@@ -58,6 +58,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "checker_soundness"
+path = "fuzz_targets/checker_soundness.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "optimizer"
 path = "fuzz_targets/optimizer.rs"
 test = false

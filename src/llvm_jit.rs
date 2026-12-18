@@ -2301,7 +2301,14 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                         let var_ty = decl.types[new_val_id];
                         let is_scalar_float =
                             matches!(*var_ty, crate::Type::Float32 | crate::Type::Float64);
-                        if is_scalar_float && self.variables.contains_key(&var_name.to_string()) {
+                        // The select evaluates the new value even when the
+                        // condition is false, so it must be unable to trap or
+                        // have effects: `if i < n { x = a[i] }` must not read
+                        // `a[i]` when `i >= n`.
+                        if is_scalar_float
+                            && decl.arena.is_speculatable(&decl.types, new_val_id)
+                            && self.variables.contains_key(&var_name.to_string())
+                        {
                             let cond_raw = self.translate_expr(cond_id, decl).into_int_value();
                             let cond_val = self.to_i1(cond_raw);
                             let alloca = self.variables[&var_name.to_string()];
@@ -3142,25 +3149,61 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                         .into(),
                 }
             }
-            Binop::And => {
+            // A right operand that can't trap, have effects or be poison is
+            // evaluated eagerly: cheaper, and indistinguishable.
+            Binop::And | Binop::Or if decl.arena.is_speculatable(&decl.types, rhs_id) => {
                 let lhs_raw = self.translate_expr(lhs_id, decl).into_int_value();
                 let lhs = self.to_i1(lhs_raw);
                 let rhs_raw = self.translate_expr(rhs_id, decl).into_int_value();
                 let rhs = self.to_i1(rhs_raw);
-                let result = self.builder().build_and(lhs, rhs, "and").unwrap();
+                let result = if op == Binop::And {
+                    self.builder().build_and(lhs, rhs, "and").unwrap()
+                } else {
+                    self.builder().build_or(lhs, rhs, "or").unwrap()
+                };
                 self.builder()
-                    .build_int_z_extend(result, self.ctx().i8_type(), "and_zext")
+                    .build_int_z_extend(result, self.ctx().i8_type(), "logic_zext")
                     .unwrap()
                     .into()
             }
-            Binop::Or => {
+            // Otherwise `a && b` evaluates `b` only if `a` is true, and
+            // `a || b` only if `a` is false; the safety checker relies on it.
+            Binop::And | Binop::Or => {
+                let is_and = op == Binop::And;
                 let lhs_raw = self.translate_expr(lhs_id, decl).into_int_value();
                 let lhs = self.to_i1(lhs_raw);
+                let lhs_exit_bb = self.builder().get_insert_block().unwrap();
+                let rhs_bb = self.append_bb(if is_and { "and_rhs" } else { "or_rhs" });
+                let merge_bb = self.append_bb(if is_and { "and_merge" } else { "or_merge" });
+                if is_and {
+                    self.builder()
+                        .build_conditional_branch(lhs, rhs_bb, merge_bb)
+                        .unwrap();
+                } else {
+                    self.builder()
+                        .build_conditional_branch(lhs, merge_bb, rhs_bb)
+                        .unwrap();
+                }
+                self.builder().position_at_end(rhs_bb);
                 let rhs_raw = self.translate_expr(rhs_id, decl).into_int_value();
                 let rhs = self.to_i1(rhs_raw);
-                let result = self.builder().build_or(lhs, rhs, "or").unwrap();
+                let rhs_exit_bb = self.builder().get_insert_block().unwrap();
+                let rhs_reaches_merge = !self.is_block_terminated();
+                if rhs_reaches_merge {
+                    self.builder().build_unconditional_branch(merge_bb).unwrap();
+                }
+                self.builder().position_at_end(merge_bb);
+                let i1 = self.ctx().bool_type();
+                let phi = self.builder().build_phi(i1, "sc_val").unwrap();
+                // Skipping `b` decides the result: false for `&&`, true for `||`.
+                let decided = i1.const_int(if is_and { 0 } else { 1 }, false);
+                phi.add_incoming(&[(&decided, lhs_exit_bb)]);
+                if rhs_reaches_merge {
+                    phi.add_incoming(&[(&rhs, rhs_exit_bb)]);
+                }
+                let result = phi.as_basic_value().into_int_value();
                 self.builder()
-                    .build_int_z_extend(result, self.ctx().i8_type(), "or_zext")
+                    .build_int_z_extend(result, self.ctx().i8_type(), "sc_zext")
                     .unwrap()
                     .into()
             }

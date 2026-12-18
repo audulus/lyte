@@ -75,7 +75,14 @@ cargo fuzz run compile_vm
 
 # Differential fuzz: generate valid programs, run on JIT and VM, compare output
 cargo fuzz run differential
+
+# Soundness fuzz: run programs the safety checker accepts on the VM in checked
+# mode, which traps on any out-of-bounds index or division by zero
+cargo fuzz run checker_soundness
 ```
+
+`--checked` runs a program on the VM in checked mode from the CLI (whatever
+`--backend` says); golden tests for it are in `tests/cases/checked/`.
 
 ## Architecture
 

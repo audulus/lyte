@@ -799,6 +799,24 @@ pub enum Opcode {
         src: Reg,
     },
 
+    // ============ Checked mode ============
+    //
+    // Emitted only by checked-mode codegen (`VMCodegen::new_checked`), which
+    // tests that the safety checker is sound: it traps on what the checker
+    // claims to rule out. Ordinary builds never contain these.
+
+    /// Trap with "index out of bounds" unless `0 <= idx < len` (both read
+    /// as signed 64-bit values).
+    CheckIndex {
+        idx: Reg,
+        len: Reg,
+    },
+
+    /// Trap with "division by zero" if `src` is zero.
+    CheckNonZero {
+        src: Reg,
+    },
+
     // ============ Math Builtins ============
     /// Unary f32 math: dst = op(src)
     SinF32 {
@@ -1235,7 +1253,9 @@ impl Opcode {
             | Opcode::PrintI32 { .. }
             | Opcode::PrintF32 { .. }
             | Opcode::Assert { .. }
-            | Opcode::Putc { .. } => None,
+            | Opcode::Putc { .. }
+            | Opcode::CheckIndex { .. }
+            | Opcode::CheckNonZero { .. } => None,
         }
     }
 
@@ -1523,7 +1543,9 @@ impl Opcode {
             Opcode::PrintI32 { src }
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
-            | Opcode::Putc { src } => *src == reg,
+            | Opcode::Putc { src }
+            | Opcode::CheckNonZero { src } => *src == reg,
+            Opcode::CheckIndex { idx, len } => *idx == reg || *len == reg,
 
             Opcode::SinF32 { src, .. }
             | Opcode::CosF32 { src, .. }
@@ -1821,9 +1843,18 @@ impl Opcode {
             Opcode::PrintI32 { src }
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
-            | Opcode::Putc { src } => {
+            | Opcode::Putc { src }
+            | Opcode::CheckNonZero { src } => {
                 if *src == old {
                     *src = new;
+                }
+            }
+            Opcode::CheckIndex { idx, len } => {
+                if *idx == old {
+                    *idx = new;
+                }
+                if *len == old {
+                    *len = new;
                 }
             }
             Opcode::SinF32 { src, .. }
@@ -2176,7 +2207,12 @@ impl Opcode {
             Opcode::PrintI32 { src }
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
-            | Opcode::Putc { src } => f(*src),
+            | Opcode::Putc { src }
+            | Opcode::CheckNonZero { src } => f(*src),
+            Opcode::CheckIndex { idx, len } => {
+                f(*idx);
+                f(*len);
+            }
             Opcode::SinF32 { src, .. }
             | Opcode::CosF32 { src, .. }
             | Opcode::TanF32 { src, .. }
@@ -2483,8 +2519,13 @@ impl Opcode {
             Opcode::PrintI32 { src }
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
-            | Opcode::Putc { src } => {
+            | Opcode::Putc { src }
+            | Opcode::CheckNonZero { src } => {
                 *src = map[*src as usize];
+            }
+            Opcode::CheckIndex { idx, len } => {
+                *idx = map[*idx as usize];
+                *len = map[*len as usize];
             }
             Opcode::SinF32 { dst, src }
             | Opcode::CosF32 { dst, src }

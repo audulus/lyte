@@ -1,0 +1,19 @@
+// In checked mode, a guard on the left of `&&` or `||` keeps the right
+// operand's access and division from running when they'd be unsafe: the
+// index and divisor checks there never fire.
+//
+// args: --checked
+// expected stdout:
+// compilation successful
+// 1
+// 2
+
+main {
+    var px: [i32; 4]
+    var j = 0
+    var d = 0
+    if j > 1 && px[j - 1] < 5 { print(0) }
+    if d != 0 && 10 / d > 1 { print(0) }
+    print(1)
+    if j < 1 || px[j - 1] < 5 { print(2) }
+}

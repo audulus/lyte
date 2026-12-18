@@ -1,0 +1,40 @@
+// A right side that can't change the target's index leaves the guard's
+// facts about it in place: the calls here write other globals and other
+// variables, and `buf[j] = buf[j] - 6` reads the same element.
+//
+// args: --host-global none
+// expected stdout:
+// compilation successful
+// 7
+// 8
+// 1
+
+var g: i32
+var other: i32
+var buf: [i32; 2]
+
+set_other() -> i32 {
+    other = 5
+    7
+}
+
+set(x: &i32, v: i32) -> i32 {
+    x = v
+    v
+}
+
+main {
+    if g >= 0 && g < buf.len {
+        buf[g] = set_other()
+        print(buf[g])
+    }
+    var i = 1
+    var k = 0
+    buf[i] = set(k, 8)
+    print(buf[i])
+    var j = 0
+    if j >= 0 && j < buf.len {
+        buf[j] = buf[j] - 6
+        print(buf[j])
+    }
+}

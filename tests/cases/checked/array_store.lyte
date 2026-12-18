@@ -1,0 +1,19 @@
+// Checked mode traps on an out-of-bounds store to an array.
+//
+// args: --allow-assume --checked
+// expected stdout:
+// compilation successful
+// 1
+//
+// expected stderr:
+// trap: index out of bounds
+
+var n: i32
+assume n >= 5 && n < 8
+
+main {
+    var a: [i32; 3]
+    print(1)
+    a[n - 5] = 7
+    print(2)
+}

@@ -1,0 +1,33 @@
+// Checked mode runs safe code unchanged: indices proved in range and
+// non-zero divisors pass their checks.
+//
+// args: --checked
+// expected stdout:
+// compilation successful
+// 6
+// 3
+// 2
+// 1
+
+sum(s: [i32]) -> i32 {
+    var t = 0
+    for i in 0 .. s.len {
+        t = t + s[i]
+    }
+    t
+}
+
+main {
+    var a: [i32; 3]
+    for i in 0 .. 3 {
+        a[i] = i + 1
+    }
+    print(sum(a))
+    let v = f32x4(1.0, 2.0, 3.0, 4.0)
+    print(v[2] as i32)
+    let d = a[2]
+    if d != 0 {
+        print(7 / d)
+        print(7 % d)
+    }
+}

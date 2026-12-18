@@ -1,0 +1,19 @@
+// Checked mode reads a slice's length from its fat pointer. The host never
+// set `g`, so its length is 0, though the checker was told it is 8.
+//
+// args: --allow-assume --checked
+// expected stdout:
+// compilation successful
+// 1
+//
+// expected stderr:
+// trap: index out of bounds
+
+var g: [i32]
+assume g.len == 8
+
+main {
+    print(1)
+    print(g[3])
+    print(2)
+}

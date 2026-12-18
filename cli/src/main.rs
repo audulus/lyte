@@ -43,6 +43,12 @@ struct Args {
     #[clap(long, default_value = "")]
     skip_backend: String,
 
+    /// Run on the VM in checked mode, whatever `--backend` says: trap on
+    /// any out-of-bounds index or integer division by zero, which the
+    /// safety checker should have ruled out. For testing its soundness.
+    #[clap(long)]
+    checked: bool,
+
     /// Allow `assume` statements (parse file as if it were a prelude).
     #[clap(long)]
     allow_assume: bool,
@@ -230,7 +236,10 @@ fn run(args: Args) -> i32 {
     }
 
     // Select backend via --backend flag, falling back to LYTE_BACKEND env var.
-    let backend = if args.backend.is_empty() {
+    // Checked mode exists only in the VM, so it picks the VM backend.
+    let backend = if args.checked {
+        "vm".to_string()
+    } else if args.backend.is_empty() {
         std::env::var("LYTE_BACKEND").unwrap_or_default()
     } else {
         args.backend.clone()
@@ -286,7 +295,12 @@ fn run(args: Args) -> i32 {
         }
 
         if args.bytecode {
-            match compiler.compile_vm() {
+            let compiled = if args.checked {
+                compiler.compile_vm_checked()
+            } else {
+                compiler.compile_vm()
+            };
+            match compiled {
                 Ok(program) => {
                     for func in &program.functions {
                         print!("{}", func);
@@ -376,7 +390,12 @@ fn run(args: Args) -> i32 {
 
         if run_vm || run_asm {
             let vm_compile_start = Instant::now();
-            let program = match compiler.compile_vm() {
+            let compiled = if args.checked {
+                compiler.compile_vm_checked()
+            } else {
+                compiler.compile_vm()
+            };
+            let program = match compiled {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("VM compilation error: {}", e);

@@ -745,6 +745,15 @@ struct Var {
     ty: TypeID,
 }
 
+/// See `SafetyChecker::narrowing_state`.
+struct NarrowingState {
+    constraints: Constraints,
+    len_bounds: Vec<LenBound>,
+    leq_len_bounds: Vec<LenBound>,
+    min_len_bounds: Vec<MinLenBound>,
+    var_bounds: Vec<VarBound>,
+}
+
 /// Static safety checker using abstract interpretation.
 ///
 /// `SafetyChecker` performs compile-time verification that operations which could
@@ -1897,8 +1906,21 @@ impl SafetyChecker {
                 }
 
                 if *op == Binop::Assign {
-                    self.check_expr(*lhs, decl, decls);
+                    // Backends don't agree on whether the target's index
+                    // (`a[i] = ...`) is evaluated before or after the right
+                    // side, and the right side can change `i` (through a
+                    // call, say). So check the target at both points: with
+                    // the facts from before the right side, and with those
+                    // after it (which include the invariants of globals its
+                    // calls assign). `push_error` keeps one error per spot.
+                    // Then go on from the state after both.
+                    let before = self.narrowing_state();
                     let rhs_range = self.check_expr(*rhs, decl, decls);
+                    let after_rhs = self.narrowing_state();
+                    self.set_narrowing_state(before);
+                    self.check_expr(*lhs, decl, decls);
+                    self.set_narrowing_state(after_rhs);
+                    self.check_expr(*lhs, decl, decls);
 
                     if let Some(name) = expr_constraint_name(*lhs, &decl.arena) {
                         // The old value's facts, including relational ones
@@ -2947,6 +2969,26 @@ impl SafetyChecker {
         for child in arena[expr].subexprs() {
             Self::collect_assigned_vars(child, arena, out);
         }
+    }
+
+    /// The facts that narrowing adds and assignment removes, to set aside
+    /// and restore around an expression checked under other facts.
+    fn narrowing_state(&self) -> NarrowingState {
+        NarrowingState {
+            constraints: self.constraints.clone(),
+            len_bounds: self.len_bounds.clone(),
+            leq_len_bounds: self.leq_len_bounds.clone(),
+            min_len_bounds: self.min_len_bounds.clone(),
+            var_bounds: self.var_bounds.clone(),
+        }
+    }
+
+    fn set_narrowing_state(&mut self, state: NarrowingState) {
+        self.constraints = state.constraints;
+        self.len_bounds = state.len_bounds;
+        self.leq_len_bounds = state.leq_len_bounds;
+        self.min_len_bounds = state.min_len_bounds;
+        self.var_bounds = state.var_bounds;
     }
 
     /// Every variable (or struct field, as a compound `h.index` name) whose

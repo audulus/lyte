@@ -231,6 +231,56 @@ impl ExprArena {
     }
 }
 
+impl ExprArena {
+    /// Whether `expr` can be evaluated where the program wouldn't evaluate
+    /// it, with no observable difference: it can't trap, access memory out
+    /// of bounds, have side effects or (in LLVM) produce poison. It reads
+    /// variables and fields, compares, and does wrapping `+ - *`, float `/`
+    /// and logic. `types` are the solved types of the arena's expressions.
+    ///
+    /// Backends evaluate the right operand of `&&` and `||` eagerly, without
+    /// a branch, only when it's speculatable: `a && b` must not evaluate `b`
+    /// when `a` is false, and the safety checker relies on that.
+    pub fn is_speculatable(&self, types: &[TypeID], expr: ExprID) -> bool {
+        let is_float = |id: ExprID| {
+            types
+                .get(id)
+                .is_some_and(|t| matches!(**t, Type::Float32 | Type::Float64))
+        };
+        match &self.exprs[expr] {
+            Expr::Id(_) | Expr::Int(..) | Expr::Real(..) | Expr::True | Expr::False => true,
+            Expr::Field(base, _) => self.is_speculatable(types, *base),
+            Expr::Unop(Unop::Neg | Unop::Not | Unop::BitNot, arg) => {
+                self.is_speculatable(types, *arg)
+            }
+            Expr::Binop(op, lhs, rhs) => {
+                let op_ok = match op {
+                    Binop::Plus
+                    | Binop::Minus
+                    | Binop::Mult
+                    | Binop::Equal
+                    | Binop::NotEqual
+                    | Binop::Less
+                    | Binop::Greater
+                    | Binop::Leq
+                    | Binop::Geq
+                    | Binop::And
+                    | Binop::Or
+                    | Binop::BitAnd
+                    | Binop::BitOr
+                    | Binop::BitXor => true,
+                    Binop::Div => is_float(expr),
+                    // Assignment has effects, integer `/` and `%` can trap,
+                    // and an oversized shift is poison in LLVM.
+                    Binop::Assign | Binop::Mod | Binop::Pow | Binop::Shl | Binop::Shr => false,
+                };
+                op_ok && self.is_speculatable(types, *lhs) && self.is_speculatable(types, *rhs)
+            }
+            _ => false,
+        }
+    }
+}
+
 impl Default for ExprArena {
     fn default() -> Self {
         Self::new()
