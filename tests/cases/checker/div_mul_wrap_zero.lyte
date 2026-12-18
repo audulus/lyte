@@ -2,9 +2,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/div_mul_wrap_zero.lyte:12:19: couldn't prove divisor is non-zero
+// ❌ ../tests/cases/checker/div_mul_wrap_zero.lyte:13:19: couldn't prove divisor is non-zero
 //             print(100 / x)
 //                       ^
+//    known: x: no bounds known; x not known to be non-zero
 
 main {
     for i in 0 .. 10 {

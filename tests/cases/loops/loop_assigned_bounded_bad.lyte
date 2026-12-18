@@ -2,21 +2,26 @@
 // variable set one past the loop variable can be out of bounds.
 // args: --check --host-global active
 // expected stdout:
-// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:32:5: couldn't prove index is >= 0
+// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:37:5: couldn't prove index is >= 0
 //         age[total] = 0
 //         ^
-// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:32:5: couldn't prove index is less than array length
+//    known: total: no bounds known
+// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:37:5: couldn't prove index is less than array length
 //         age[total] = 0
 //         ^
-// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:39:5: couldn't prove index is less than array length
+//    known: total: no bounds known; age.len = 10
+// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:44:5: couldn't prove index is less than array length
 //         age[next] = 0
 //         ^
-// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:48:5: couldn't prove index is >= 0
+//    known: next ∈ [0, 10]; age.len = 10
+// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:53:5: couldn't prove index is >= 0
 //         age[run] = 0
 //         ^
-// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:48:5: couldn't prove index is less than array length
+//    known: run: no bounds known
+// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:53:5: couldn't prove index is less than array length
 //         age[run] = 0
 //         ^
+//    known: run: no bounds known; age.len = 10
 
 const VOICES = 10
 

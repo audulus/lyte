@@ -1,11 +1,13 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/array_else_branch.lyte:16:9: couldn't prove index is >= 0
+// ❌ ../tests/cases/arrays/array_else_branch.lyte:18:9: couldn't prove index is >= 0
 //             a[i]
 //             ^
-// ❌ ../tests/cases/arrays/array_else_branch.lyte:16:9: couldn't prove index is less than array length
+//    known: i: no bounds known
+// ❌ ../tests/cases/arrays/array_else_branch.lyte:18:9: couldn't prove index is less than array length
 //             a[i]
 //             ^
+//    known: i: no bounds known; a.len = 100
 
 // Else branch must NOT inherit then-branch constraints
 f(i: i32) {

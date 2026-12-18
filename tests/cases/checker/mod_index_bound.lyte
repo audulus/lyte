@@ -3,9 +3,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/mod_index_bound.lyte:13:9: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/mod_index_bound.lyte:14:9: couldn't prove index is less than array length
 //             a[i % 100] = 1
 //             ^
+//    known: i % 100 ∈ [0, 5]; i ∈ [0, 5]; a.len = 1
 
 var a: [i32; 1]
 main {

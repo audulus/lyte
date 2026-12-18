@@ -2,9 +2,10 @@
 //
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/lambdas/lambda_div_zero.lyte:10:22: couldn't prove divisor is non-zero
+// ❌ ../tests/cases/lambdas/lambda_div_zero.lyte:11:22: couldn't prove divisor is non-zero
 //         var g = (|d| 100 / d)
 //                          ^
+//    known: d: no bounds known; d not known to be non-zero
 
 main {
     var g = (|d| 100 / d)

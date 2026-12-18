@@ -1,17 +1,21 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:20:5: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:24:5: couldn't prove index is less than array length
 //         table[(300 as u8) as i32] = 1
 //         ^
-// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:23:5: couldn't prove index is >= 0
+//    known: 300:u8:i32 ∈ [0, 255]; table.len = 16
+// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:27:5: couldn't prove index is >= 0
 //         table[((0 - 1) as u32) as i32] = 1
 //         ^
-// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:23:5: couldn't prove index is less than array length
+//    known: 0 - 1:u32:i32: no bounds known
+// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:27:5: couldn't prove index is less than array length
 //         table[((0 - 1) as u32) as i32] = 1
 //         ^
-// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:26:11: couldn't prove divisor is non-zero
+//    known: 0 - 1:u32:i32: no bounds known; table.len = 16
+// ❌ ../tests/cases/checker/cast_narrowing_wraps.lyte:30:11: couldn't prove divisor is non-zero
 //         x = x / ((256 as u8) as i32)
 //               ^
+//    known: 256:u8:i32 ∈ [0, 255]; 256:u8:i32 not known to be non-zero
 
 main {
     var table: [i32; 16]

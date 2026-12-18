@@ -3,24 +3,30 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:35:9: couldn't prove index is >= 0
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:41:9: couldn't prove index is >= 0
 //             a[g] = 1
 //             ^
-// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:35:9: couldn't prove index is less than array length
+//    known: g: no bounds known
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:41:9: couldn't prove index is less than array length
 //             a[g] = 1
 //             ^
-// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:40:9: couldn't prove index is >= 0
+//    known: g: no bounds known; a.len = 4
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:46:9: couldn't prove index is >= 0
 //             a[g] = 1
 //             ^
-// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:40:9: couldn't prove index is less than array length
+//    known: g: no bounds known
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:46:9: couldn't prove index is less than array length
 //             a[g] = 1
 //             ^
-// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:43:9: couldn't prove index is >= 0
+//    known: g: no bounds known; a.len = 4
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:49:9: couldn't prove index is >= 0
 //             a[g] = 1
 //             ^
-// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:43:9: couldn't prove index is less than array length
+//    known: g: no bounds known
+// ❌ ../tests/cases/checker/cond_call_reassigns_bad.lyte:49:9: couldn't prove index is less than array length
 //             a[g] = 1
 //             ^
+//    known: g: no bounds known; a.len = 4
 
 var a: [i32; 4]
 var g: i32

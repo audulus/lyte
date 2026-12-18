@@ -4,7 +4,8 @@
 
 // args: --check --allow-assume --entry process --host-global inL
 // expected stdout:
-// ❌ <prelude>:17:9: couldn't prove index is less than array length
+// ❌ <prelude>:18:9: couldn't prove index is less than array length
+//    known: i ∈ [0, 63]; i < frames; a.len = 8
 
 const MAX_FRAMES = 64
 var frames: i32

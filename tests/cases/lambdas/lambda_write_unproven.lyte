@@ -3,12 +3,14 @@
 //
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/lambdas/lambda_write_unproven.lyte:15:18: couldn't prove index is >= 0
+// ❌ ../tests/cases/lambdas/lambda_write_unproven.lyte:17:18: couldn't prove index is >= 0
 //         var g = (|i| arr[i] = 7)
 //                      ^
-// ❌ ../tests/cases/lambdas/lambda_write_unproven.lyte:15:18: couldn't prove index is less than array length
+//    known: i: no bounds known
+// ❌ ../tests/cases/lambdas/lambda_write_unproven.lyte:17:18: couldn't prove index is less than array length
 //         var g = (|i| arr[i] = 7)
 //                      ^
+//    known: i: no bounds known; arr.len = 4
 
 main {
     var arr: [i32; 4]

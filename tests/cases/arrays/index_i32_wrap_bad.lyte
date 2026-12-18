@@ -4,9 +4,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/index_i32_wrap_bad.lyte:17:9: couldn't prove index is >= 0
+// ❌ ../tests/cases/arrays/index_i32_wrap_bad.lyte:18:9: couldn't prove index is >= 0
 //             a[k] = 12345
 //             ^
+//    known: k ∈ [-7, 8]
 
 var a: [i32; 10]
 main {

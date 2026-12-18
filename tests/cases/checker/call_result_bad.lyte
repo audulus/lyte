@@ -1,21 +1,26 @@
 // What a call returns bounds the result only as far as the callee does.
 // args: --check --host-global active,n
 // expected stdout:
-// ❌ ../tests/cases/checker/call_result_bad.lyte:55:9: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/call_result_bad.lyte:60:9: couldn't prove index is less than array length
 //             notes[slot] = 0
 //             ^
-// ❌ ../tests/cases/checker/call_result_bad.lyte:59:5: couldn't prove index is less than array length
+//    known: slot ∈ [0, 10]; notes.len = 10
+// ❌ ../tests/cases/checker/call_result_bad.lyte:64:5: couldn't prove index is less than array length
 //         notes[count] = 0
 //         ^
-// ❌ ../tests/cases/checker/call_result_bad.lyte:62:5: couldn't prove index is >= 0
+//    known: count ∈ [1, 10]; notes.len = 10
+// ❌ ../tests/cases/checker/call_result_bad.lyte:67:5: couldn't prove index is >= 0
 //         notes[depth(n)] = 0
 //         ^
-// ❌ ../tests/cases/checker/call_result_bad.lyte:62:5: couldn't prove index is less than array length
+//    known: depth(n): no bounds known; n: no bounds known
+// ❌ ../tests/cases/checker/call_result_bad.lyte:67:5: couldn't prove index is less than array length
 //         notes[depth(n)] = 0
 //         ^
-// ❌ ../tests/cases/checker/call_result_bad.lyte:65:5: couldn't prove index is less than array length
+//    known: depth(n): no bounds known; n: no bounds known; notes.len = 10
+// ❌ ../tests/cases/checker/call_result_bad.lyte:70:5: couldn't prove index is less than array length
 //         notes[read_n()] = 0
 //         ^
+//    known: read_n() ∈ [0, ∞]; notes.len = 10
 
 const VOICES = 10
 

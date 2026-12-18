@@ -1,11 +1,13 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/array_off_by_one.lyte:26:9: couldn't prove index is less than array length
+// ❌ ../tests/cases/arrays/array_off_by_one.lyte:28:9: couldn't prove index is less than array length
 //             a[i]
 //             ^
-// ❌ ../tests/cases/arrays/array_off_by_one.lyte:19:5: couldn't prove index is less than array length
+//    known: i ∈ [0, 10]; a.len = 10
+// ❌ ../tests/cases/arrays/array_off_by_one.lyte:21:5: couldn't prove index is less than array length
 //         a[10]
 //         ^
+//    known: a.len = 10
 
 // Last valid index — should be safe
 last_valid {

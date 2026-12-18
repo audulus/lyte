@@ -4,33 +4,42 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:50:9: couldn't prove index is >= 0
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:59:9: couldn't prove index is >= 0
 //             a[i] = 1
 //             ^
-// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:50:9: couldn't prove index is less than array length
+//    known: i ∈ [-∞, 19]
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:59:9: couldn't prove index is less than array length
 //             a[i] = 1
 //             ^
-// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:56:9: couldn't prove index is >= 0
+//    known: i ∈ [-∞, 19]; a.len = 10
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:65:9: couldn't prove index is >= 0
 //             a[g] = 1
 //             ^
-// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:56:9: couldn't prove index is less than array length
+//    known: g ∈ [-∞, 19]
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:65:9: couldn't prove index is less than array length
 //             a[g] = 1
 //             ^
-// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:64:9: couldn't prove index is >= 0
+//    known: g ∈ [-∞, 19]; a.len = 10
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:73:9: couldn't prove index is >= 0
 //             a[k] = 1
 //             ^
-// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:64:9: couldn't prove index is less than array length
+//    known: k ∈ [-∞, 19]
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:73:9: couldn't prove index is less than array length
 //             a[k] = 1
 //             ^
-// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:71:9: couldn't prove index is less than array length
+//    known: k ∈ [-∞, 19]; a.len = 10
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:80:9: couldn't prove index is less than array length
 //             a[c.index] = 1
 //             ^
-// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:77:9: couldn't prove index is >= 0
+//    known: c.index ∈ [0, 19]; a.len = 10
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:86:9: couldn't prove index is >= 0
 //             a[n] = 1
 //             ^
-// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:77:9: couldn't prove index is less than array length
+//    known: n: no bounds known
+// ❌ ../tests/cases/loops/while_bounds_call_bad.lyte:86:9: couldn't prove index is less than array length
 //             a[n] = 1
 //             ^
+//    known: n: no bounds known; a.len = 10
 
 struct Cursor { index: i32 }
 

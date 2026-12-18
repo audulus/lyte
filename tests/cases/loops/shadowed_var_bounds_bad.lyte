@@ -4,18 +4,22 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:27:13: couldn't prove index is less than slice length
+// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:31:13: couldn't prove index is less than slice length
 //                 s[i] = 1
 //                 ^
-// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:39:5: couldn't prove index is >= 0
+//    known: i = 100000; s.len: no bounds known
+// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:43:5: couldn't prove index is >= 0
 //         a[x] = 1
 //         ^
-// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:39:5: couldn't prove index is less than array length
+//    known: x: no bounds known
+// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:43:5: couldn't prove index is less than array length
 //         a[x] = 1
 //         ^
-// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:50:5: couldn't prove index is less than array length
+//    known: x: no bounds known; a.len = 10
+// ❌ ../tests/cases/loops/shadowed_var_bounds_bad.lyte:54:5: couldn't prove index is less than array length
 //         a[t] = 2
 //         ^
+//    known: t = 100; a.len = 10
 
 var a: [i32; 10]
 

@@ -1,7 +1,8 @@
 // expected stdout:
-// ❌ ../tests/cases/arrays/array_index_unsigned.lyte:9:5: couldn't prove index is less than array length
+// ❌ ../tests/cases/arrays/array_index_unsigned.lyte:10:5: couldn't prove index is less than array length
 //         a[i]
 //         ^
+//    known: i: no bounds known; a.len = 4
 
 main {
     var a: [i32; 4]

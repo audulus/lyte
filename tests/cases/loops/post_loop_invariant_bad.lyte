@@ -5,18 +5,22 @@
 
 // args: --check --host-global none
 // expected stdout:
-// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:34:5: couldn't prove index is >= 0
+// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:38:5: couldn't prove index is >= 0
 //         a[g] = 1
 //         ^
-// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:34:5: couldn't prove index is less than array length
+//    known: g: no bounds known
+// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:38:5: couldn't prove index is less than array length
 //         a[g] = 1
 //         ^
-// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:43:5: couldn't prove index is >= 0
+//    known: g: no bounds known; a.len = 4
+// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:47:5: couldn't prove index is >= 0
 //         a[b] = 1
 //         ^
-// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:43:5: couldn't prove index is less than array length
+//    known: b: no bounds known
+// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:47:5: couldn't prove index is less than array length
 //         a[b] = 1
 //         ^
+//    known: b: no bounds known; a.len = 4
 
 var g: i32
 var a: [i32; 4]

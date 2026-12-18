@@ -5,42 +5,54 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:67:9: couldn't prove index is >= 0
-//             a[w] = 1.0
-//             ^
-// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:67:9: couldn't prove index is less than array length
-//             a[w] = 1.0
-//             ^
-// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:71:9: couldn't prove index is >= 0
-//             a[w] = 1.0
-//             ^
-// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:71:9: couldn't prove index is less than array length
-//             a[w] = 1.0
-//             ^
-// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:75:9: couldn't prove index is >= 0
-//             a[w] = 1.0
-//             ^
-// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:75:9: couldn't prove index is less than array length
-//             a[w] = 1.0
-//             ^
 // ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:79:9: couldn't prove index is >= 0
 //             a[w] = 1.0
 //             ^
+//    known: w: no bounds known
 // ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:79:9: couldn't prove index is less than array length
 //             a[w] = 1.0
 //             ^
+//    known: w: no bounds known; a.len = 16
 // ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:83:9: couldn't prove index is >= 0
 //             a[w] = 1.0
 //             ^
+//    known: w: no bounds known
 // ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:83:9: couldn't prove index is less than array length
 //             a[w] = 1.0
 //             ^
+//    known: w: no bounds known; a.len = 16
 // ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:87:9: couldn't prove index is >= 0
 //             a[w] = 1.0
 //             ^
+//    known: w: no bounds known
 // ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:87:9: couldn't prove index is less than array length
 //             a[w] = 1.0
 //             ^
+//    known: w: no bounds known; a.len = 16
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:91:9: couldn't prove index is >= 0
+//             a[w] = 1.0
+//             ^
+//    known: w: no bounds known
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:91:9: couldn't prove index is less than array length
+//             a[w] = 1.0
+//             ^
+//    known: w: no bounds known; a.len = 16
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:95:9: couldn't prove index is >= 0
+//             a[w] = 1.0
+//             ^
+//    known: w: no bounds known
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:95:9: couldn't prove index is less than array length
+//             a[w] = 1.0
+//             ^
+//    known: w: no bounds known; a.len = 16
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:99:9: couldn't prove index is >= 0
+//             a[w] = 1.0
+//             ^
+//    known: w: no bounds known
+// ❌ ../tests/cases/checker/call_clobbers_global_bad.lyte:99:9: couldn't prove index is less than array length
+//             a[w] = 1.0
+//             ^
+//    known: w: no bounds known; a.len = 16
 
 var w: i32
 var a: [f32; 16]

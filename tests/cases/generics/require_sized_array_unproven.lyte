@@ -1,8 +1,9 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/generics/require_sized_array_unproven.lyte:14:12: couldn't prove require clause `idx < N` for call to `get`
+// ❌ ../tests/cases/generics/require_sized_array_unproven.lyte:15:12: couldn't prove require clause `idx < N` for call to `get`
 //         assert(get(a, 99) == 0)
 //                ^
+//    known: clause `99 < N`; N = 4
 
 // idx=99 is out of bounds for [i32; 4]; the size-var-aware prover catches it.
 fn get<N>(arr: [i32; N], idx: i32) -> i32 require idx >= 0 require idx < N {

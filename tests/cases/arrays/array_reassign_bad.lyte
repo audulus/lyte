@@ -1,11 +1,13 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/array_reassign_bad.lyte:15:5: couldn't prove index is >= 0
+// ❌ ../tests/cases/arrays/array_reassign_bad.lyte:17:5: couldn't prove index is >= 0
 //         a[i]
 //         ^
-// ❌ ../tests/cases/arrays/array_reassign_bad.lyte:15:5: couldn't prove index is less than array length
+//    known: i: no bounds known
+// ❌ ../tests/cases/arrays/array_reassign_bad.lyte:17:5: couldn't prove index is less than array length
 //         a[i]
 //         ^
+//    known: i: no bounds known; a.len = 5
 
 // Reassigning from unconstrained should invalidate bounds
 f(j: i32) {

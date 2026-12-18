@@ -1,8 +1,9 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/slices/slice_cross_bound_bad.lyte:11:9: couldn't prove index is less than slice length
+// ❌ ../tests/cases/slices/slice_cross_bound_bad.lyte:12:9: couldn't prove index is less than slice length
 //             b[i]
 //             ^
+//    known: i ∈ [0, 2147483646]; i < a.len; b.len: no bounds known
 
 // Index bounded by a.len should not be valid for b
 f(a: [i32], b: [i32]) {

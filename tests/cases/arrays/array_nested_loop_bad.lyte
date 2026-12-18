@@ -1,8 +1,9 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/array_nested_loop_bad.lyte:12:13: couldn't prove index is less than array length
+// ❌ ../tests/cases/arrays/array_nested_loop_bad.lyte:13:13: couldn't prove index is less than array length
 //                 a[i * 10 + j]
 //                 ^
+//    known: i * 10 + j ∈ [0, 99]; i ∈ [0, 9]; j ∈ [0, 9]; a.len = 50
 
 // Nested loops where computed index exceeds array length
 flat_2d_overflow {
