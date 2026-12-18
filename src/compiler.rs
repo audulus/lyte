@@ -878,6 +878,13 @@ impl Compiler {
     /// from zero. A host that never calls this gets every global treated as
     /// host-written. Naming a global the program doesn't declare is allowed
     /// and has no effect, so a host can pass the same list to every script.
+    ///
+    /// The safety checker relies on this: once any global is named, the
+    /// program must run on a fresh zeroed globals buffer (`lyte_globals_alloc`)
+    /// not shared with another program, and nothing outside the program may
+    /// write an unnamed global (no extern function through its context, no
+    /// state copied over on recompile). Otherwise an index it proved in
+    /// bounds may not be, and is accessed without a runtime check.
     pub fn add_host_global(&mut self, name: &str) {
         self.host_globals
             .get_or_insert_with(HashSet::new)

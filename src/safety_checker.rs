@@ -584,6 +584,16 @@ impl Constraints {
         self.contradictory > 0
     }
 
+    /// Whether the facts about some name for which `live` holds contradict
+    /// each other. Only the answer depends on `by_name`, not its order.
+    fn any_contradictory_where(&self, live: impl Fn(Name) -> bool) -> bool {
+        self.any_contradictory()
+            && self
+                .by_name
+                .iter()
+                .any(|(name, facts)| facts.contradictory() && live(*name))
+    }
+
     fn clear(&mut self) {
         self.by_name.clear();
         self.fields.clear();
@@ -735,6 +745,10 @@ pub struct SafetyChecker {
     /// isn't in `vars`, but it still shadows a global of the same name.
     fn_params: Vec<Name>,
 
+    /// The globals the program declares, which are in scope everywhere.
+    /// Computed when the first function is checked.
+    global_names: HashSet<Name>,
+
     /// The functions (with a body, or extern) and globals the program
     /// declares, so a call to any other name is a builtin. Computed with
     /// `globals`.
@@ -773,6 +787,7 @@ impl SafetyChecker {
             invariant_names: vec![],
             observed: HashMap::new(),
             fn_params: vec![],
+            global_names: HashSet::new(),
             declared: vec![],
             lambda_assigned: vec![],
             dry_run: false,
@@ -2079,10 +2094,20 @@ impl SafetyChecker {
         self.constraints.interval_of(name)
     }
 
-    /// Whether the facts contradict each other for some variable, so the
-    /// code being checked can't run.
+    /// Whether the facts contradict each other for some variable in scope (a
+    /// local, a parameter or a global, or a field of one), so the code being
+    /// checked can't run. Facts left about a name that's out of scope say
+    /// nothing about whether this code runs.
     fn contradictory(&self) -> bool {
-        self.constraints.any_contradictory()
+        self.constraints.any_contradictory_where(|name| {
+            let root = match name.split_once('.') {
+                Some((root, _)) => Name::str(root),
+                None => name,
+            };
+            self.vars.iter().any(|v| v.name == root)
+                || self.fn_params.contains(&root)
+                || self.global_names.contains(&root)
+        })
     }
 
     /// Record that `name` lies in `ival`.
@@ -2800,6 +2825,16 @@ impl SafetyChecker {
 
     fn check_fn_decl(&mut self, func_decl: &FuncDecl, decls: &DeclTable) {
         if let Some(body) = func_decl.body {
+            if self.global_names.is_empty() {
+                self.global_names = decls
+                    .decls
+                    .iter()
+                    .filter_map(|d| match d {
+                        Decl::Global { name, .. } => Some(*name),
+                        _ => None,
+                    })
+                    .collect();
+            }
             // Inject top-level assume constraints before checking the function.
             self.inject_global_assumes(decls);
 
