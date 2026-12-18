@@ -31,9 +31,15 @@ pub fn collect_diagnostics(state: &AnalysisState) -> HashMap<Uri, Vec<Diagnostic
 
     for err in &compiler.last_safety_errors {
         let uri = analysis::path_to_uri(&err.location.file);
+        // What the checker knew there, on a line of its own.
+        let message = if err.known.is_empty() {
+            err.message.clone()
+        } else {
+            format!("{}\nknown: {}", err.message, err.known.join("; "))
+        };
         diags.entry(uri).or_default().push(make_diagnostic(
             &err.location,
-            &err.message,
+            &message,
             DiagnosticSeverity::WARNING,
         ));
     }
@@ -116,6 +122,26 @@ mod tests {
         assert!(file_diags[0].message.contains("is too large"));
         assert_eq!(file_diags[0].severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(file_diags[0].range.start.line, 0);
+    }
+
+    #[test]
+    fn safety_error_shows_known_facts() {
+        let mut state = AnalysisState::new();
+        let uri = test_uri("/unsafe.lyte");
+        state.update_document(
+            uri.clone(),
+            "f(i: i32) {\n    var a: [i32; 4]\n    a[i] = 0\n}\nmain { f(1) }".to_string(),
+        );
+        let diags = collect_diagnostics(&state);
+        let file_diags = diags.get(&uri).cloned().unwrap_or_default();
+        let messages: Vec<&str> = file_diags.iter().map(|d| d.message.as_str()).collect();
+        assert!(
+            messages.contains(
+                &"couldn't prove index is less than array length\nknown: i: no bounds known; a.len = 4"
+            ),
+            "got: {:?}",
+            messages
+        );
     }
 
     #[test]
