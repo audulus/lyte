@@ -11,8 +11,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "CLyte",
-            url: "https://github.com/audulus/lyte/releases/download/0.42.0/CLyte.xcframework.zip",
-            checksum: "49f056ded68a7cf025f92d5044dd9f9865b4f91d63fc93e1c1dbcd3482bce487"
+            url: "https://github.com/audulus/lyte/releases/download/0.43.0/CLyte.xcframework.zip",
+            checksum: "917826501fbddee2fa91255f9ab2696587e09a6d06b51b5eb751c6288f836b43"
         ),
         .target(
             name: "Lyte",
