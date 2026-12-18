@@ -5,12 +5,14 @@
 
 // args: --check --entry init,process --host-global frames --init-entry init
 // expected stdout:
-// ❌ ../tests/cases/globals/init_entry_bad.lyte:19:26: couldn't prove divisor is non-zero
+// ❌ ../tests/cases/globals/init_entry_bad.lyte:21:26: couldn't prove divisor is non-zero
 //     every(n: i32) -> i32 { n % skip }
 //                              ^
-// ❌ ../tests/cases/globals/init_entry_bad.lyte:27:20: couldn't prove divisor is non-zero
+//    known: skip ∈ [0, 2]; skip not known to be non-zero
+// ❌ ../tests/cases/globals/init_entry_bad.lyte:29:20: couldn't prove divisor is non-zero
 //         count = frames % skip
 //                        ^
+//    known: skip ∈ [0, 2]; skip not known to be non-zero
 
 var frames: i32
 var skip: i32

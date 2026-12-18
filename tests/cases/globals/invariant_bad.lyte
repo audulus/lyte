@@ -12,7 +12,7 @@
 // ❌ ../tests/cases/globals/invariant_bad.lyte:113:21: couldn't prove index is >= 0
 //         if N > g_loop { a[g_loop] = 1 }
 //                         ^
-//    known: g_loop ∈ [-∞, 0]
+//    known: g_loop ∈ [-1, 0]
 // ❌ ../tests/cases/globals/invariant_bad.lyte:114:23: couldn't prove index is >= 0
 //         if N > g_shadow { a[g_shadow] = 1 }
 //                           ^
