@@ -3,12 +3,14 @@
 //
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/lambdas/lambda_struct_lit_unproven.lyte:17:23: couldn't prove index is >= 0
+// ❌ ../tests/cases/lambdas/lambda_struct_lit_unproven.lyte:19:23: couldn't prove index is >= 0
 //         var s = S(f: (|i| arr[i]))
 //                           ^
-// ❌ ../tests/cases/lambdas/lambda_struct_lit_unproven.lyte:17:23: couldn't prove index is less than array length
+//    known: i: no bounds known
+// ❌ ../tests/cases/lambdas/lambda_struct_lit_unproven.lyte:19:23: couldn't prove index is less than array length
 //         var s = S(f: (|i| arr[i]))
 //                           ^
+//    known: i: no bounds known; arr.len = 4
 
 struct S { f: (i32) → i32 }
 

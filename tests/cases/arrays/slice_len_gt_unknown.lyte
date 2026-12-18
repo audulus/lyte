@@ -1,8 +1,9 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/slice_len_gt_unknown.lyte:11:9: couldn't prove index is less than slice length
+// ❌ ../tests/cases/arrays/slice_len_gt_unknown.lyte:12:9: couldn't prove index is less than slice length
 //             a[0]
 //             ^
+//    known: a.len: no bounds known
 
 // `a.len > n` says nothing about a.len when n may be negative, so a[0]
 // isn't proven safe. With a known n it is.

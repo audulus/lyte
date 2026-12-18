@@ -2,15 +2,18 @@
 // proof: guards that are off by one are still rejected. See issue #36.
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/nested_fixed_len_indirect_bad.lyte:42:13: couldn't prove require clause `idx < buf.len` for call to `wm`
+// ❌ ../tests/cases/arrays/nested_fixed_len_indirect_bad.lyte:45:13: couldn't prove require clause `idx < buf.len` for call to `wm`
 //                 wm(voices[k].buf, i, v)
 //                 ^
-// ❌ ../tests/cases/arrays/nested_fixed_len_indirect_bad.lyte:51:13: couldn't prove require clause `idx < buf.len` for call to `wm`
+//    known: clause `i < voices[k].buf.len`; i ∈ [0, 8]; voices[k].buf.len = 8
+// ❌ ../tests/cases/arrays/nested_fixed_len_indirect_bad.lyte:54:13: couldn't prove require clause `idx < buf.len` for call to `wm`
 //                 wm(row, i, v)
 //                 ^
-// ❌ ../tests/cases/arrays/nested_fixed_len_indirect_bad.lyte:34:13: couldn't prove require clause `idx < buf.len` for call to `wm`
+//    known: clause `i < row.len`; i ∈ [0, ∞]; row.len = 8
+// ❌ ../tests/cases/arrays/nested_fixed_len_indirect_bad.lyte:37:13: couldn't prove require clause `idx < buf.len` for call to `wm`
 //                 wm(bank.rows[o], i, v)
 //                 ^
+//    known: clause `i < bank.rows[o].len`; i ∈ [0, 8]; bank.rows[o].len = 8
 
 const OUTER_LEN = 4
 const INNER_LEN = 8

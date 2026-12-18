@@ -1,8 +1,9 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/array_index_check.lyte:9:12: couldn't prove index is less than array length
+// ❌ ../tests/cases/arrays/array_index_check.lyte:10:12: couldn't prove index is less than array length
 //         assert(array[1] == 0)
 //                ^
+//    known: array.len = 1
 
 main {
     var array: [i32; 1]

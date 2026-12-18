@@ -4,9 +4,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/loop_monotonic_empty_loop_bad.lyte:17:9: couldn't prove index is less than slice length
+// ❌ ../tests/cases/arrays/loop_monotonic_empty_loop_bad.lyte:18:9: couldn't prove index is less than slice length
 //             a[i] = 42
 //             ^
+//    known: i ∈ [0, ∞]; a.len >= 1
 
 f(a: [i32], lo: i32, hi: i32) {
     if hi >= 0 && hi < a.len && lo >= 0 {

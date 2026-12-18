@@ -4,15 +4,16 @@
 //
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/simd/f32x4_lane_bounds.lyte:19:5: couldn't prove index is less than 4
+// ❌ ../tests/cases/simd/f32x4_lane_bounds.lyte:20:5: couldn't prove index is less than 4
 //         v[4] = 9.0
 //         ^
-// ❌ ../tests/cases/simd/f32x4_lane_bounds.lyte:20:11: couldn't prove index is less than 4
+// ❌ ../tests/cases/simd/f32x4_lane_bounds.lyte:21:11: couldn't prove index is less than 4
 //         print(v[4] as i32)
 //               ^
-// ❌ ../tests/cases/simd/f32x4_lane_bounds.lyte:24:5: couldn't prove index is less than 4
+// ❌ ../tests/cases/simd/f32x4_lane_bounds.lyte:25:5: couldn't prove index is less than 4
 //         v[i] = 9.0
 //         ^
+//    known: i = 7
 
 main {
     var v = f32x4(1.0, 2.0, 3.0, 4.0)

@@ -6,9 +6,10 @@
 // unscoped-`for`-variable bug as issue #65, one pass over.
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/for_var_bound_escapes.lyte:20:5: couldn't prove index is less than array length
+// ❌ ../tests/cases/arrays/for_var_bound_escapes.lyte:21:5: couldn't prove index is less than array length
 //         a[i] = 7
 //         ^
+//    known: i = 100; a.len = 4
 
 main {
     var a: [i32; 4]

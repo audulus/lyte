@@ -3,9 +3,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/index_i32_mul_wrap_bad.lyte:14:9: couldn't prove index is >= 0
+// ❌ ../tests/cases/arrays/index_i32_mul_wrap_bad.lyte:15:9: couldn't prove index is >= 0
 //             a[x / 536870912 - 8] = 1
 //             ^
+//    known: x / 536870912 - 8 ∈ [-12, -5]; x: no bounds known
 
 var a: [i32; 10]
 main {

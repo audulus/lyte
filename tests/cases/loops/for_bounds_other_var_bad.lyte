@@ -3,12 +3,14 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/loops/for_bounds_other_var_bad.lyte:17:9: couldn't prove index is >= 0
+// ❌ ../tests/cases/loops/for_bounds_other_var_bad.lyte:19:9: couldn't prove index is >= 0
 //             a[j] = 1
 //             ^
-// ❌ ../tests/cases/loops/for_bounds_other_var_bad.lyte:17:9: couldn't prove index is less than array length
+//    known: j: no bounds known
+// ❌ ../tests/cases/loops/for_bounds_other_var_bad.lyte:19:9: couldn't prove index is less than array length
 //             a[j] = 1
 //             ^
+//    known: j: no bounds known; a.len = 10
 
 var a: [i32; 10]
 main {

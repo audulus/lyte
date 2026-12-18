@@ -795,6 +795,17 @@ fn rename_overloaded_functions(decls: &mut DeclTable) {
     }
 }
 
+/// A safety error as `last_errors` holds it: the located message, then the
+/// `known:` line if there are facts.
+fn safety_error_text(err: &SafetyError) -> String {
+    let mut text = format_error(err.location, &err.message);
+    if let Some(line) = err.known_line() {
+        text.push('\n');
+        text.push_str(&line);
+    }
+    text
+}
+
 pub struct Compiler {
     ast: Vec<Tree>,
     decls: DeclTable,
@@ -1149,7 +1160,7 @@ impl Compiler {
             }
             for err in &safety_checker.errors {
                 self.last_errors
-                    .push(format_error(err.location, &err.message));
+                    .push(safety_error_text(err));
             }
             self.last_safety_errors
                 .extend(safety_checker.errors.iter().cloned());
@@ -1234,7 +1245,7 @@ impl Compiler {
                 }
                 for err in &sc.errors {
                     self.last_errors
-                        .push(format_error(err.location, &err.message));
+                        .push(safety_error_text(err));
                 }
                 self.last_safety_errors.extend(sc.errors.iter().cloned());
                 if !sc.errors.is_empty() {

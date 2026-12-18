@@ -1,8 +1,9 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/u8_index_unmasked.lyte:11:5: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/u8_index_unmasked.lyte:12:5: couldn't prove index is less than array length
 //         table[bytes[0] as i32] = 1
 //         ^
+//    known: bytes[0]:i32 ∈ [0, 255]; table.len = 16
 
 main {
     var bytes: [u8; 1]

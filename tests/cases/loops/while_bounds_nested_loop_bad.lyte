@@ -3,12 +3,14 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/loops/while_bounds_nested_loop_bad.lyte:18:9: couldn't prove index is >= 0
+// ❌ ../tests/cases/loops/while_bounds_nested_loop_bad.lyte:20:9: couldn't prove index is >= 0
 //             a[i] = 1
 //             ^
-// ❌ ../tests/cases/loops/while_bounds_nested_loop_bad.lyte:18:9: couldn't prove index is less than array length
+//    known: i: no bounds known
+// ❌ ../tests/cases/loops/while_bounds_nested_loop_bad.lyte:20:9: couldn't prove index is less than array length
 //             a[i] = 1
 //             ^
+//    known: i: no bounds known; a.len = 10
 
 var a: [i32; 10]
 main {

@@ -4,30 +4,38 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:39:8: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:47:8: couldn't prove index is less than array length
 //         if hit[10] == 1 { k = 1 }
 //            ^
-// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:40:8: couldn't prove index is less than array length
+//    known: hit.len = 4
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:48:8: couldn't prove index is less than array length
 //         if hit[11] != 1 { k = 2 }
 //            ^
-// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:41:17: couldn't prove index is less than array length
+//    known: hit.len = 4
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:49:17: couldn't prove index is less than array length
 //         if positive(hit[12]) { k = 3 }
 //                     ^
-// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:42:10: couldn't prove index is less than array length
+//    known: hit.len = 4
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:50:10: couldn't prove index is less than array length
 //         if !(hit[13] == 1) { k = 4 }
 //              ^
-// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:43:8: couldn't prove index is less than array length
+//    known: hit.len = 4
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:51:8: couldn't prove index is less than array length
 //         if flags[14] { k = 5 }
 //            ^
-// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:44:8: couldn't prove index is less than array length
+//    known: flags.len = 4
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:52:8: couldn't prove index is less than array length
 //         if hit[15] == 1 || k > 0 { k = 6 }
 //            ^
-// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:45:17: couldn't prove index is less than array length
+//    known: hit.len = 4
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:53:17: couldn't prove index is less than array length
 //         if k > 0 && hit[16] == 1 { k = 7 }
 //                     ^
-// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:46:10: couldn't prove divisor is non-zero
+//    known: hit.len = 4
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:54:10: couldn't prove divisor is non-zero
 //         if k / (k - k) > 0 { k = 8 }
 //              ^
+//    known: k - k ∈ [-7, 7]; k ∈ [0, 7]; k - k not known to be non-zero
 
 var hit: [i32; 4]
 var flags: [bool; 4]

@@ -3,9 +3,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/loops/if_assign_join_bad.lyte:19:5: couldn't prove index is less than array length
+// ❌ ../tests/cases/loops/if_assign_join_bad.lyte:20:5: couldn't prove index is less than array length
 //         a[i] = 1
 //         ^
+//    known: i = 100; a.len = 10
 
 var a: [i32; 10]
 main {

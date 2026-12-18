@@ -3,9 +3,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/index_i32_neg_min_bad.lyte:15:9: couldn't prove index is >= 0
+// ❌ ../tests/cases/arrays/index_i32_neg_min_bad.lyte:16:9: couldn't prove index is >= 0
 //             a[k / 268435456 - 8] = 1
 //             ^
+//    known: k / 268435456 - 8 ∈ [-16, -1]; k: no bounds known
 
 var a: [i32; 10]
 main {

@@ -2,9 +2,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/dead_code_not_reported.lyte:20:9: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/dead_code_not_reported.lyte:21:9: couldn't prove index is less than array length
 //             a[x + 10] = 1
 //             ^
+//    known: x + 10 = 15; x = 5; a.len = 4
 
 var a: [i32; 4]
 

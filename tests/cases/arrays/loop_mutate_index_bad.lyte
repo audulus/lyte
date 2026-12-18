@@ -5,9 +5,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/loop_mutate_index_bad.lyte:18:5: couldn't prove index is less than array length
+// ❌ ../tests/cases/arrays/loop_mutate_index_bad.lyte:19:5: couldn't prove index is less than array length
 //         a[i] = 42
 //         ^
+//    known: i ∈ [0, ∞]; a.len = 5
 
 main {
     var a: [i32; 5]

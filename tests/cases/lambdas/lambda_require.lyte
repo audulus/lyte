@@ -2,12 +2,14 @@
 //
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/lambdas/lambda_require.lyte:19:18: couldn't prove require clause `idx >= 0` for call to `wm`
+// ❌ ../tests/cases/lambdas/lambda_require.lyte:21:18: couldn't prove require clause `idx >= 0` for call to `wm`
 //         var g = (|i| wm(arr, i, 5))
 //                      ^
-// ❌ ../tests/cases/lambdas/lambda_require.lyte:19:18: couldn't prove require clause `idx < buf.len` for call to `wm`
+//    known: clause `i >= 0`; i: no bounds known
+// ❌ ../tests/cases/lambdas/lambda_require.lyte:21:18: couldn't prove require clause `idx < buf.len` for call to `wm`
 //         var g = (|i| wm(arr, i, 5))
 //                      ^
+//    known: clause `i < arr.len`; i: no bounds known; arr.len = 4
 
 wm(buf: [i32], idx: i32, v: i32)
 require idx >= 0

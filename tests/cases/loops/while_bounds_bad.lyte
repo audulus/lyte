@@ -4,9 +4,10 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/loops/while_bounds_bad.lyte:15:9: couldn't prove index is less than array length
+// ❌ ../tests/cases/loops/while_bounds_bad.lyte:16:9: couldn't prove index is less than array length
 //             a[i] = 1
 //             ^
+//    known: i ∈ [0, 19]; a.len = 10
 
 var a: [i32; 10]
 main {

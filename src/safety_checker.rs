@@ -420,6 +420,69 @@ fn static_len(expr: ExprID, decl: &FuncDecl, decls: &DeclTable) -> Option<i64> {
 pub struct SafetyError {
     pub location: Loc,
     pub message: String,
+    /// What the checker knew at the error about the values involved, such
+    /// as `i ∈ [0, 100]` or `a.len = 5`, for the `known:` line under it.
+    pub known: Vec<String>,
+}
+
+impl SafetyError {
+    /// The `known:` line printed under the error, if there are any facts.
+    pub fn known_line(&self) -> Option<String> {
+        (!self.known.is_empty()).then(|| format!("   known: {}", self.known.join("; ")))
+    }
+}
+
+/// `label` lying in `iv`, with an unbounded side as `-∞` or `∞`. `ty` is
+/// the value's type: a bound at or past the range of an integer type is as
+/// good as none.
+fn interval_fact(label: &str, iv: IndexInterval, ty: Option<TypeID>) -> String {
+    let (lo, hi) = ty
+        .and_then(|ty| int_type_bounds(&ty))
+        .unwrap_or((i64::MIN, i64::MAX));
+    let lo_open = iv.min <= lo;
+    let hi_open = iv.max >= hi;
+    let bound = |b: i64| {
+        if b <= lo {
+            "-∞".to_string()
+        } else if b >= hi {
+            "∞".to_string()
+        } else {
+            b.to_string()
+        }
+    };
+    if lo_open && hi_open {
+        format!("{label}: no bounds known")
+    } else if iv.min == iv.max {
+        format!("{label} = {}", iv.min)
+    } else {
+        format!("{label} ∈ [{}, {}]", bound(iv.min), bound(iv.max))
+    }
+}
+
+/// The names (`x`, `x.field`) of the values an expression reads, in order,
+/// leaving out the arrays it indexes and the functions it calls, and without
+/// looking into lambdas.
+fn collect_names(id: ExprID, arena: &ExprArena, out: &mut Vec<(Name, ExprID)>) {
+    if let Some(name) = expr_constraint_name(id, arena) {
+        if !out.iter().any(|(n, _)| *n == name) {
+            out.push((name, id));
+        }
+        return;
+    }
+    match &arena[id] {
+        Expr::Lambda { .. } => (),
+        Expr::ArrayIndex(_, index) => collect_names(*index, arena, out),
+        Expr::Call(_, args) => {
+            for arg in args {
+                collect_names(*arg, arena, out);
+            }
+        }
+        e => {
+            for sub in e.subexprs() {
+                collect_names(sub, arena, out);
+            }
+        }
+    }
 }
 
 /// What the constraints recorded for one name say together: the greatest
@@ -1453,11 +1516,20 @@ impl SafetyChecker {
                 self.check_expr(*array_expr, decl, decls);
                 let lhs_ty = decl.types[*array_expr];
                 let rhs_r = self.check_expr(*index_expr, decl, decls);
+                // Built only for an error that will be kept.
+                let index_facts = |s: &mut Self| s.expr_facts(*index_expr, rhs_r, decl, decls);
+                let len_known = |s: &mut Self| {
+                    let mut facts = s.expr_facts(*index_expr, rhs_r, decl, decls);
+                    facts.extend(s.len_facts(*array_expr, decl, decls));
+                    facts
+                };
 
                 if rhs_r.min < 0 {
+                    let known = index_facts(self);
                     self.push_error(SafetyError {
                         location: decl.arena.locs[expr],
                         message: format!("couldn't prove index is >= 0"),
+                        known,
                     });
                 }
 
@@ -1485,9 +1557,11 @@ impl SafetyChecker {
                             _ => false,
                         };
                         if !interval_ok && !len_bound_ok {
+                            let known = len_known(self);
                             self.push_error(SafetyError {
                                 location: decl.arena.locs[expr],
                                 message: format!("couldn't prove index is less than array length"),
+                                known,
                             });
                         }
                     } else if let ArraySize::Var(size_name) = n {
@@ -1521,9 +1595,11 @@ impl SafetyChecker {
                             false
                         };
                         if !has_len_bound && !has_var_bound {
+                            let known = len_known(self);
                             self.push_error(SafetyError {
                                 location: decl.arena.locs[expr],
                                 message: format!("couldn't prove index is less than array length"),
+                                known,
                             });
                         }
                     }
@@ -1557,18 +1633,22 @@ impl SafetyChecker {
                         false
                     };
                     if !has_len_bound && !has_min_len_bound {
+                        let known = len_known(self);
                         self.push_error(SafetyError {
                             location: decl.arena.locs[expr],
                             message: format!("couldn't prove index is less than slice length"),
+                            known,
                         });
                     }
                 } else if let Type::Float32x4 = *lhs_ty {
                     // An f32x4 is four lanes wide and has no `.len` to bound an
                     // index against, so the interval has to prove it on its own.
                     if rhs_r.max >= F32X4_LANES {
+                        let known = index_facts(self);
                         self.push_error(SafetyError {
                             location: decl.arena.locs[expr],
                             message: format!("couldn't prove index is less than 4"),
+                            known,
                         });
                     }
                 }
@@ -1651,9 +1731,15 @@ impl SafetyChecker {
                         let is_int =
                             matches!(*ty, Type::Int32 | Type::UInt32 | Type::Int8 | Type::UInt8);
                         if is_int && !rhs_range.excludes_zero() {
+                            let mut known = self.expr_facts(*rhs, rhs_range, decl, decls);
+                            if !known.is_empty() {
+                                let label = decl.arena[*rhs].pretty_print(&decl.arena, 0);
+                                known.push(format!("{label} not known to be non-zero"));
+                            }
                             self.push_error(SafetyError {
                                 location: decl.arena.locs[expr],
                                 message: format!("couldn't prove divisor is non-zero"),
+                                known,
                             });
                         }
                     }
@@ -2132,6 +2218,103 @@ impl SafetyChecker {
     /// What the constraints say about `name`, as an `Expr::Id` lookup sees it.
     fn interval_of(&self, name: Name) -> IndexInterval {
         self.constraints.interval_of(name)
+    }
+
+    /// The facts behind a failed check on `expr`, whose interval is `iv`:
+    /// that interval, and for a name the symbolic bounds recorded for it, or
+    /// for a compound expression the interval of each name it reads.
+    ///
+    /// Empty during a dry run, whose errors are thrown away.
+    fn expr_facts(
+        &mut self,
+        expr: ExprID,
+        iv: IndexInterval,
+        decl: &FuncDecl,
+        decls: &DeclTable,
+    ) -> Vec<String> {
+        if self.dry_run {
+            return vec![];
+        }
+        let arena = &decl.arena;
+        let ty_of = |e: ExprID| decl.types.get(e).copied();
+        let mut facts = vec![];
+        let mut names = vec![];
+        collect_names(expr, arena, &mut names);
+        // A constant's value is right there in the source.
+        if !(names.is_empty() && iv.min == iv.max) {
+            facts.push(interval_fact(&arena[expr].pretty_print(arena, 0), iv, ty_of(expr)));
+        }
+        if let Some(name) = expr_constraint_name(expr, arena) {
+            for b in self.len_bounds.iter().filter(|b| b.index == name) {
+                facts.push(format!("{} < {}.len", name, b.array));
+            }
+            for b in self.var_bounds.iter().filter(|b| b.lo == name) {
+                facts.push(format!("{} < {}", name, b.hi));
+            }
+        } else {
+            for (name, e) in names {
+                // As the check saw it: `a.len` of a sized array is its length.
+                let iv = self.eval_pure(e, decl, decls);
+                facts.push(interval_fact(&name, iv, ty_of(e)));
+            }
+        }
+        facts
+    }
+
+    /// The interval of `expr`, leaving the checker's state as it was: an
+    /// assignment or call in it isn't applied a second time.
+    fn eval_pure(&mut self, expr: ExprID, decl: &FuncDecl, decls: &DeclTable) -> IndexInterval {
+        let constraints = self.constraints.clone();
+        let len_bounds = self.len_bounds.clone();
+        let leq_len_bounds = self.leq_len_bounds.clone();
+        let min_len_bounds = self.min_len_bounds.clone();
+        let var_bounds = self.var_bounds.clone();
+        let observed = self.observed.clone();
+        let (vars, errors) = (self.vars.len(), self.errors.len());
+        let r = self.check_expr(expr, decl, decls);
+        self.constraints = constraints;
+        self.len_bounds = len_bounds;
+        self.leq_len_bounds = leq_len_bounds;
+        self.min_len_bounds = min_len_bounds;
+        self.var_bounds = var_bounds;
+        self.observed = observed;
+        self.vars.truncate(vars);
+        self.errors.truncate(errors);
+        r
+    }
+
+    /// What is known about the length of the array or slice `array_expr`.
+    fn len_facts(&self, array_expr: ExprID, decl: &FuncDecl, decls: &DeclTable) -> Vec<String> {
+        if self.dry_run {
+            return vec![];
+        }
+        let label = decl.arena[array_expr].pretty_print(&decl.arena, 0);
+        if let Some(n) = static_len(array_expr, decl, decls) {
+            return vec![format!("{label}.len = {n}")];
+        }
+        let ty = (array_expr < decl.types.len()).then(|| decl.types[array_expr]);
+        match ty.as_deref() {
+            Some(Type::Array(_, ArraySize::Var(size))) => {
+                vec![
+                    format!("{label}.len = {size}"),
+                    interval_fact(&size, self.interval_of(*size), Some(mk_type(Type::Int32))),
+                ]
+            }
+            Some(Type::Slice(_)) => {
+                let name = expr_constraint_name(array_expr, &decl.arena);
+                let min_len = self
+                    .min_len_bounds
+                    .iter()
+                    .filter(|b| Some(b.array) == name)
+                    .map(|b| b.min_len)
+                    .max();
+                match min_len {
+                    Some(k) => vec![format!("{label}.len >= {k}")],
+                    None => vec![format!("{label}.len: no bounds known")],
+                }
+            }
+            _ => vec![],
+        }
     }
 
     /// Whether the facts contradict each other for some variable in scope (a
@@ -2726,12 +2909,94 @@ impl SafetyChecker {
                     callee.arena.exprs[req].pretty_print(&callee.arena, 0),
                     *callee.name
                 );
+                let known = self.require_facts(req, callee, caller, &subst, &size_subst, decls);
                 self.push_error(SafetyError {
                     location: caller.arena.locs[call_expr],
                     message: msg,
+                    known,
                 });
             }
         }
+    }
+
+    /// The facts behind a `require` clause that couldn't be proved at a call:
+    /// the clause with the caller's arguments in place of the parameters,
+    /// then what is known about each argument it mentions.
+    fn require_facts(
+        &mut self,
+        req: ExprID,
+        callee: &FuncDecl,
+        caller: &FuncDecl,
+        subst: &[(Name, ExprID)],
+        size_subst: &[(Name, i64)],
+        decls: &DeclTable,
+    ) -> Vec<String> {
+        if self.dry_run {
+            return vec![];
+        }
+        let mut names = vec![];
+        collect_names(req, &callee.arena, &mut names);
+        let mut params: Vec<Name> = vec![];
+        let mut sizes: Vec<String> = vec![];
+        for (name, _) in names {
+            if let Some((_, n)) = size_subst.iter().find(|(s, _)| *s == name) {
+                sizes.push(format!("{name} = {n}"));
+                continue;
+            }
+            let root = match name.split_once('.') {
+                Some((root, _)) => Name::str(root),
+                None => name,
+            };
+            if subst.iter().any(|(p, _)| *p == root) && !params.contains(&root) {
+                params.push(root);
+            }
+        }
+        if params.is_empty() && sizes.is_empty() {
+            return vec![];
+        }
+
+        // Print the clause from a copy of the callee's arena in which each
+        // parameter is renamed to the source of its argument.
+        let mut arena = callee.arena.clone();
+        for e in arena.exprs.iter_mut() {
+            if let Expr::Id(name) = e {
+                if let Some((_, arg)) = subst.iter().find(|(p, _)| p == name) {
+                    let arg_expr = &caller.arena[*arg];
+                    let text = arg_expr.pretty_print(&caller.arena, 0);
+                    let atomic = matches!(
+                        arg_expr,
+                        Expr::Id(_)
+                            | Expr::Int(..)
+                            | Expr::Field(..)
+                            | Expr::Call(..)
+                            | Expr::ArrayIndex(..)
+                    );
+                    let text = if atomic { text } else { format!("({text})") };
+                    *e = Expr::Id(Name::new(text.into()));
+                }
+            }
+        }
+        let mut facts = vec![format!("clause `{}`", arena[req].pretty_print(&arena, 0))];
+        facts.extend(sizes);
+
+        for param in params {
+            let Some((_, arg)) = subst.iter().find(|(p, _)| *p == param) else {
+                continue;
+            };
+            let arg = *arg;
+            let ty = (arg < caller.types.len()).then(|| caller.types[arg]);
+            match ty.as_deref() {
+                Some(Type::Array(..) | Type::Slice(_)) => {
+                    facts.extend(self.len_facts(arg, caller, decls));
+                }
+                Some(Type::Int32 | Type::UInt32 | Type::Int8 | Type::UInt8) => {
+                    let iv = self.eval_pure(arg, caller, decls);
+                    facts.extend(self.expr_facts(arg, iv, caller, decls));
+                }
+                _ => (),
+            }
+        }
+        facts
     }
 
     /// Try to prove that the require expression `req` (in callee's arena)
@@ -3406,6 +3671,7 @@ impl SafetyChecker {
                 self.push_error(SafetyError {
                     location: loc,
                     message: format!("--no-recursion: {} is recursive", desc),
+                    known: vec![],
                 });
             } else {
                 let descs: Vec<String> = scc.iter().map(|&n| describe(n).1).collect();
@@ -3418,6 +3684,7 @@ impl SafetyChecker {
                             "--no-recursion: {} participates in a recursive cycle [{}]",
                             desc, cycle_desc
                         ),
+                        known: vec![],
                     });
                 }
             }
@@ -3427,6 +3694,9 @@ impl SafetyChecker {
     pub fn print_errors(&self) {
         for err in &self.errors {
             print_error_with_context(err.location, &err.message);
+            if let Some(line) = err.known_line() {
+                println!("{line}");
+            }
         }
     }
 }
@@ -4959,5 +5229,65 @@ mod tests {
         assert!(checker.errors.is_empty());
         // About 30ms now, and 1.8s before the fix.
         assert!(elapsed.as_secs_f64() < 0.5, "took {:?}", elapsed);
+    }
+    #[test]
+    fn interval_fact_formats_unbounded_sides() {
+        let iv = |min, max| IndexInterval::new(min, max);
+        let i32_ty = Some(mk_type(Type::Int32));
+        let u32_ty = Some(mk_type(Type::UInt32));
+        let u8_ty = Some(mk_type(Type::UInt8));
+        assert_eq!(interval_fact("i", iv(0, 100), i32_ty), "i ∈ [0, 100]");
+        assert_eq!(interval_fact("i", iv(0, i64::MAX), i32_ty), "i ∈ [0, ∞]");
+        assert_eq!(interval_fact("i", iv(i32::MIN as i64, 7), i32_ty), "i ∈ [-∞, 7]");
+        assert_eq!(interval_fact("i", iv(3, 3), i32_ty), "i = 3");
+        assert_eq!(interval_fact("i", IndexInterval::default(), None), "i: no bounds known");
+        assert_eq!(
+            interval_fact("i", iv(i32::MIN as i64, i32::MAX as i64), i32_ty),
+            "i: no bounds known"
+        );
+        // A u32 bound past i32::MAX is still a bound.
+        assert_eq!(
+            interval_fact("x", iv(3_000_000_000, 4_000_000_000), u32_ty),
+            "x ∈ [3000000000, 4000000000]"
+        );
+        assert_eq!(interval_fact("x", iv(0, i64::MAX), u32_ty), "x: no bounds known");
+        assert_eq!(interval_fact("b", iv(0, 255), u8_ty), "b: no bounds known");
+    }
+
+    #[test]
+    fn errors_carry_known_facts() {
+        // A sized array's `.len` in a compound index is its length.
+        let errors = check(
+            "
+        f(k: i32) {
+            var a: [i32; 8]
+            a[a.len - k] = 0
+        }
+        ",
+        );
+        assert_eq!(
+            errors[0].known_line().unwrap(),
+            "   known: a.len - k: no bounds known; a.len = 8; k: no bounds known"
+        );
+
+        let errors = check(
+            "
+        f(i: i32, d: i32) {
+            var a: [i32; 5]
+            if i >= 0 && i < 10 {
+                a[i + 1] = 0
+            }
+            var x = 10 / d
+        }
+        ",
+        );
+        let known: Vec<String> = errors.iter().filter_map(|e| e.known_line()).collect();
+        assert_eq!(
+            known,
+            vec![
+                "   known: i + 1 ∈ [1, 10]; i ∈ [0, 9]; a.len = 5",
+                "   known: d: no bounds known; d not known to be non-zero",
+            ]
+        );
     }
 }

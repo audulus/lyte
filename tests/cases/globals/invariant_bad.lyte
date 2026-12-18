@@ -5,30 +5,38 @@
 
 // args: --check --host-global frames,host_owned
 // expected stdout:
-// ❌ ../tests/cases/globals/invariant_bad.lyte:104:21: couldn't prove index is >= 0
+// ❌ ../tests/cases/globals/invariant_bad.lyte:112:21: couldn't prove index is >= 0
 //         if N > g_call { a[g_call] = 1 }
 //                         ^
-// ❌ ../tests/cases/globals/invariant_bad.lyte:105:21: couldn't prove index is >= 0
+//    known: g_call ∈ [-1, 0]
+// ❌ ../tests/cases/globals/invariant_bad.lyte:113:21: couldn't prove index is >= 0
 //         if N > g_loop { a[g_loop] = 1 }
 //                         ^
-// ❌ ../tests/cases/globals/invariant_bad.lyte:106:23: couldn't prove index is >= 0
+//    known: g_loop ∈ [-∞, 0]
+// ❌ ../tests/cases/globals/invariant_bad.lyte:114:23: couldn't prove index is >= 0
 //         if N > g_shadow { a[g_shadow] = 1 }
 //                           ^
-// ❌ ../tests/cases/globals/invariant_bad.lyte:107:20: couldn't prove index is >= 0
+//    known: g_shadow ∈ [-1, 0]
+// ❌ ../tests/cases/globals/invariant_bad.lyte:115:20: couldn't prove index is >= 0
 //         if N > g_ref { a[g_ref] = 1 }
 //                        ^
-// ❌ ../tests/cases/globals/invariant_bad.lyte:108:22: couldn't prove index is >= 0
+//    known: g_ref ∈ [-∞, 7]
+// ❌ ../tests/cases/globals/invariant_bad.lyte:116:22: couldn't prove index is >= 0
 //         if N > g_break { a[g_break] = 1 }
 //                          ^
-// ❌ ../tests/cases/globals/invariant_bad.lyte:109:23: couldn't prove index is >= 0
+//    known: g_break ∈ [-∞, 7]
+// ❌ ../tests/cases/globals/invariant_bad.lyte:117:23: couldn't prove index is >= 0
 //         if N > g_lambda { a[g_lambda] = 1 }
 //                           ^
-// ❌ ../tests/cases/globals/invariant_bad.lyte:110:23: couldn't prove index is >= 0
+//    known: g_lambda ∈ [-∞, 7]
+// ❌ ../tests/cases/globals/invariant_bad.lyte:118:23: couldn't prove index is >= 0
 //         if N > g_return { a[g_return] = 1 }
 //                           ^
-// ❌ ../tests/cases/globals/invariant_bad.lyte:111:25: couldn't prove index is >= 0
+//    known: g_return ∈ [-1, 0]
+// ❌ ../tests/cases/globals/invariant_bad.lyte:119:25: couldn't prove index is >= 0
 //         if N > host_owned { a[host_owned] = 1 }
 //                             ^
+//    known: host_owned ∈ [-∞, 7]
 
 const N = 8
 var frames: i32

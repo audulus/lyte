@@ -1,0 +1,39 @@
+// When the safety checker can't prove a check it prints what it did know
+// about the values involved on a `known:` line under the caret: the
+// interval of the expression, the interval of each name in it, the array's
+// length, and for a `require` clause the clause with the arguments put in
+// for the parameters. See issue #144.
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/safety_known_facts.lyte:32:9: couldn't prove index is less than array length
+//             a[j + 1] = j
+//             ^
+//    known: j + 1 ∈ [1, 8]; j ∈ [0, 7]; a.len = 8
+// ❌ ../tests/cases/checker/safety_known_facts.lyte:34:15: couldn't prove require clause `i >= 0 && i < a.len` for call to `get`
+//             print(get(a, j + 1))
+//                   ^
+//    known: clause `(j + 1) >= 0 && (j + 1) < a.len`; j + 1 ∈ [1, 8]; j ∈ [0, 7]; a.len = 8
+// ❌ ../tests/cases/checker/safety_known_facts.lyte:38:14: couldn't prove divisor is non-zero
+//         print(10 / a[0])
+//                  ^
+//    known: a[0]: no bounds known; a[0] not known to be non-zero
+
+get(a: [i32; 8], i: i32) -> i32
+require i >= 0 && i < a.len
+{
+    a[i]
+}
+
+main {
+    var a: [i32; 8]
+    var j = 0
+    while j < 8 {
+        // j + 1 reaches 8.
+        a[j + 1] = j
+        // The clause is checked with `j + 1` for `i`.
+        print(get(a, j + 1))
+        j = j + 1
+    }
+    // Nothing is known about an array element.
+    print(10 / a[0])
+}

@@ -2,18 +2,22 @@
 // off by one, or missing entirely, is still rejected. See issue #36.
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/arrays/nested_fixed_len_bad.lyte:43:13: couldn't prove index is less than array length
+// ❌ ../tests/cases/arrays/nested_fixed_len_bad.lyte:47:13: couldn't prove index is less than array length
 //                 buffers[outer_idx][inner_idx] = value
 //                 ^
-// ❌ ../tests/cases/arrays/nested_fixed_len_bad.lyte:34:13: couldn't prove require clause `idx < buf.len` for call to `write_mem`
+//    known: inner_idx ∈ [0, 8]; buffers[outer_idx].len = 8
+// ❌ ../tests/cases/arrays/nested_fixed_len_bad.lyte:38:13: couldn't prove require clause `idx < buf.len` for call to `write_mem`
 //                 write_mem(buffers[outer_idx], inner_idx, value)
 //                 ^
-// ❌ ../tests/cases/arrays/nested_fixed_len_bad.lyte:51:9: couldn't prove index is >= 0
+//    known: clause `inner_idx < buffers[outer_idx].len`; inner_idx ∈ [0, 8]; buffers[outer_idx].len = 8
+// ❌ ../tests/cases/arrays/nested_fixed_len_bad.lyte:55:9: couldn't prove index is >= 0
 //             buffers[outer_idx][inner_idx] = value
 //             ^
-// ❌ ../tests/cases/arrays/nested_fixed_len_bad.lyte:51:9: couldn't prove index is less than array length
+//    known: outer_idx: no bounds known
+// ❌ ../tests/cases/arrays/nested_fixed_len_bad.lyte:55:9: couldn't prove index is less than array length
 //             buffers[outer_idx][inner_idx] = value
 //             ^
+//    known: outer_idx: no bounds known; buffers.len = 4
 
 const OUTER_LEN = 4
 const INNER_LEN = 8

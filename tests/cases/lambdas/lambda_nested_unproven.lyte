@@ -2,12 +2,14 @@
 //
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/lambdas/lambda_nested_unproven.lyte:14:23: couldn't prove index is >= 0
+// ❌ ../tests/cases/lambdas/lambda_nested_unproven.lyte:16:23: couldn't prove index is >= 0
 //         var g = (|i| (|j| arr[j])(i))
 //                           ^
-// ❌ ../tests/cases/lambdas/lambda_nested_unproven.lyte:14:23: couldn't prove index is less than array length
+//    known: j: no bounds known
+// ❌ ../tests/cases/lambdas/lambda_nested_unproven.lyte:16:23: couldn't prove index is less than array length
 //         var g = (|i| (|j| arr[j])(i))
 //                           ^
+//    known: j: no bounds known; arr.len = 4
 
 main {
     var arr: [i32; 4]

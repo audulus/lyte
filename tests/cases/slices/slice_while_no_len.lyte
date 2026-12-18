@@ -1,8 +1,9 @@
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/slices/slice_while_no_len.lyte:11:9: couldn't prove index is less than slice length
+// ❌ ../tests/cases/slices/slice_while_no_len.lyte:12:9: couldn't prove index is less than slice length
 //             s[i]
 //             ^
+//    known: i ∈ [0, 99]; s.len: no bounds known
 
 // While loop with numeric bound (not .len) should fail for slices
 f(s: [i32]) {
