@@ -1,0 +1,47 @@
+// Every index in an `if` condition is checked, not only those in the `<`,
+// `<=`, `>`, `>=` comparisons used to narrow the branches. These all read
+// past the end of `hit`.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:39:8: couldn't prove index is less than array length
+//         if hit[10] == 1 { k = 1 }
+//            ^
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:40:8: couldn't prove index is less than array length
+//         if hit[11] != 1 { k = 2 }
+//            ^
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:41:17: couldn't prove index is less than array length
+//         if positive(hit[12]) { k = 3 }
+//                     ^
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:42:10: couldn't prove index is less than array length
+//         if !(hit[13] == 1) { k = 4 }
+//              ^
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:43:8: couldn't prove index is less than array length
+//         if flags[14] { k = 5 }
+//            ^
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:44:8: couldn't prove index is less than array length
+//         if hit[15] == 1 || k > 0 { k = 6 }
+//            ^
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:45:17: couldn't prove index is less than array length
+//         if k > 0 && hit[16] == 1 { k = 7 }
+//                     ^
+// ❌ ../tests/cases/checker/if_condition_checked_bad.lyte:46:10: couldn't prove divisor is non-zero
+//         if k / (k - k) > 0 { k = 8 }
+//              ^
+
+var hit: [i32; 4]
+var flags: [bool; 4]
+
+positive(x: i32) -> bool { x > 0 }
+
+main {
+    var k = 0
+    if hit[10] == 1 { k = 1 }
+    if hit[11] != 1 { k = 2 }
+    if positive(hit[12]) { k = 3 }
+    if !(hit[13] == 1) { k = 4 }
+    if flags[14] { k = 5 }
+    if hit[15] == 1 || k > 0 { k = 6 }
+    if k > 0 && hit[16] == 1 { k = 7 }
+    if k / (k - k) > 0 { k = 8 }
+}

@@ -1240,6 +1240,9 @@ impl SafetyChecker {
                 // just forget what it assigns.
                 let mut cond_assigned = Vec::new();
                 self.collect_may_assign(*cond, decl, &mut cond_assigned);
+                // Every index in the condition runs, whatever the branch: not
+                // only those `match_expr` looks at to narrow the branches.
+                self.check_expr(*cond, decl, decls);
                 self.forget_all(&cond_assigned);
 
                 let saved_constraints = self.constraints.clone();
@@ -1602,6 +1605,35 @@ impl SafetyChecker {
                         }
                     }
 
+                    return IndexInterval::default();
+                }
+
+                // `a && b` evaluates `b` only once `a` is true, and `a || b`
+                // only once `a` is false: so `j > 1 && px[j - 1] < x` is
+                // safe. Check `b` with what `a` says, then go back to the
+                // state before, minus anything `b` can assign.
+                if *op == Binop::And || *op == Binop::Or {
+                    self.check_expr(*lhs, decl, decls);
+                    let saved_constraints = self.constraints.clone();
+                    let saved_len_bounds = self.len_bounds.clone();
+                    let saved_leq_len_bounds = self.leq_len_bounds.clone();
+                    let saved_min_len_bounds = self.min_len_bounds.clone();
+                    let saved_var_bounds = self.var_bounds.clone();
+                    if *op == Binop::And {
+                        self.match_expr(*lhs, decl, decls);
+                    } else {
+                        self.match_negated(*lhs, decl, decls);
+                    }
+                    self.propagate_len_bounds();
+                    self.check_expr(*rhs, decl, decls);
+                    self.constraints = saved_constraints;
+                    self.len_bounds = saved_len_bounds;
+                    self.leq_len_bounds = saved_leq_len_bounds;
+                    self.min_len_bounds = saved_min_len_bounds;
+                    self.var_bounds = saved_var_bounds;
+                    let mut rhs_assigned = Vec::new();
+                    self.collect_may_assign(*rhs, decl, &mut rhs_assigned);
+                    self.forget_all(&rhs_assigned);
                     return IndexInterval::default();
                 }
 

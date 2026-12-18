@@ -1,0 +1,41 @@
+// Facts the left side of `&&` or `||` gives the right side don't outlive
+// it, and what the right side assigns is forgotten afterwards.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/short_circuit_assigns_bad.lyte:34:5: couldn't prove index is less than array length
+//         a[x + 10] = 1
+//         ^
+// ❌ ../tests/cases/checker/short_circuit_assigns_bad.lyte:38:5: couldn't prove index is >= 0
+//         a[g] = 1
+//         ^
+// ❌ ../tests/cases/checker/short_circuit_assigns_bad.lyte:38:5: couldn't prove index is less than array length
+//         a[g] = 1
+//         ^
+// ❌ ../tests/cases/checker/short_circuit_assigns_bad.lyte:40:5: couldn't prove index is >= 0
+//         a[g] = 1
+//         ^
+// ❌ ../tests/cases/checker/short_circuit_assigns_bad.lyte:40:5: couldn't prove index is less than array length
+//         a[g] = 1
+//         ^
+
+var a: [i32; 4]
+var g: i32
+
+set_g() -> bool {
+    g = 100
+    true
+}
+
+main {
+    var x = 0
+    if x > 0 && a[x] > 0 { x = 1 }
+    let ok = x == 0 && x < 4
+    a[x + 10] = 1
+
+    g = 0
+    let changed = x == 0 && set_g()
+    a[g] = 1
+    let changed2 = x != 0 || set_g()
+    a[g] = 1
+}
