@@ -1909,23 +1909,18 @@ impl SafetyChecker {
                     // Backends don't agree on whether the target's index
                     // (`a[i] = ...`) is evaluated before or after the right
                     // side, and the right side can change `i` (through a
-                    // call, say). So check the target with what holds at
-                    // both points: the facts from before the right side,
-                    // minus anything it can assign. Then go on from the
-                    // state after the right side, minus anything the
-                    // target's own evaluation can assign.
+                    // call, say). So check the target at both points: with
+                    // the facts from before the right side, and with those
+                    // after it (which include the invariants of globals its
+                    // calls assign). `push_error` keeps one error per spot.
+                    // Then go on from the state after both.
                     let before = self.narrowing_state();
                     let rhs_range = self.check_expr(*rhs, decl, decls);
                     let after_rhs = self.narrowing_state();
-                    let mut rhs_assigned = Vec::new();
-                    self.collect_may_assign(*rhs, decl, &mut rhs_assigned);
                     self.set_narrowing_state(before);
-                    self.forget_all(&rhs_assigned);
                     self.check_expr(*lhs, decl, decls);
                     self.set_narrowing_state(after_rhs);
-                    let mut lhs_assigned = Vec::new();
-                    self.collect_may_assign(*lhs, decl, &mut lhs_assigned);
-                    self.forget_all(&lhs_assigned);
+                    self.check_expr(*lhs, decl, decls);
 
                     if let Some(name) = expr_constraint_name(*lhs, &decl.arena) {
                         // The old value's facts, including relational ones

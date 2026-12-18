@@ -6,30 +6,22 @@
 
 // args: --check --host-global none
 // expected stdout:
-// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:49:9: couldn't prove index is >= 0
+// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:41:9: couldn't prove index is less than array length
 //             buf[g] = set_g()
 //             ^
-//    known: g: no bounds known
-// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:49:9: couldn't prove index is less than array length
-//             buf[g] = set_g()
-//             ^
-//    known: g: no bounds known; buf.len = 2
-// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:52:5: couldn't prove index is >= 0
+//    known: g ∈ [0, 5]; buf.len = 2
+// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:44:5: couldn't prove index is >= 0
 //         buf[i] = set(i, 9)
 //         ^
 //    known: i: no bounds known
-// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:52:5: couldn't prove index is less than array length
+// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:44:5: couldn't prove index is less than array length
 //         buf[i] = set(i, 9)
 //         ^
 //    known: i: no bounds known; buf.len = 2
-// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:54:5: couldn't prove index is >= 0
+// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:46:5: couldn't prove index is less than array length
 //         buf[j] = { j = 4
 //         ^
-//    known: j: no bounds known
-// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:54:5: couldn't prove index is less than array length
-//         buf[j] = { j = 4
-//         ^
-//    known: j: no bounds known; buf.len = 2
+//    known: j = 4; buf.len = 2
 
 var g: i32
 var buf: [i32; 2]

@@ -1,0 +1,27 @@
+// A right side that writes the target's index global, but keeps it inside
+// the global's inferred invariant, leaves the index proved: it's in range
+// whether the index is evaluated before the right side (the guard) or
+// after it (the invariant).
+
+// args: --check --entry init,process --host-global frames,input
+
+var frames: i32
+var input: [f32]
+var buf: [f32; 16]
+var count: i32
+
+init {
+    count = 5
+}
+
+reconfigure() -> f32 {
+    if count < 0 { count = 0 }
+    if count > 8 { count = 8 }
+    1.0
+}
+
+process {
+    if count >= 0 && count < buf.len {
+        buf[count] = reconfigure()
+    }
+}
