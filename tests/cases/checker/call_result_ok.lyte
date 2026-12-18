@@ -1,0 +1,56 @@
+// A call to a function returning an integer has the interval of what the
+// callee can return, given its arguments' intervals: each `return` and the
+// body's value, if the body can finish.
+// args: --check --host-global active,n
+// expected stdout:
+
+const VOICES = 10
+
+var notes: [i32; VOICES]
+var active: i32
+var n: i32
+
+find(note: i32) -> i32 {
+    for i in 0 .. VOICES {
+        if notes[i] == note { return i }
+    }
+    -1
+}
+
+clampi(x: i32, lo: i32, hi: i32) -> i32 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    x
+}
+
+// The value of an `if` is the value of a branch that gets past it.
+sign(x: i32) -> i32 {
+    if x < 0 { return -1 } else if x == 0 { 0 } else { 1 }
+}
+
+// A lambda's `return` returns from the lambda, not from here.
+lambda_inside() -> i32 {
+    let f = |x: i32| { return x + 100 }
+    f(1)
+    3
+}
+
+// Calls through other calls are followed too.
+twice_clamped(x: i32) -> i32 { clampi(x, 0, 4) * 2 }
+
+main {
+    let slot = find(n)
+    if slot >= 0 {
+        notes[slot] = 0
+    }
+    if slot < 0 || notes[slot] != 7 {
+        notes[0] = 1
+    }
+
+    let count = clampi(active, 1, VOICES)
+    notes[count - 1] = 0
+
+    notes[sign(n) + 1] = 0
+    notes[lambda_inside()] = 0
+    notes[twice_clamped(n)] = 0
+}

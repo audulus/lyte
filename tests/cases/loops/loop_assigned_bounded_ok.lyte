@@ -1,0 +1,40 @@
+// A variable a loop sets from something bounded keeps that bound after the
+// loop, even when some path through the body leaves it alone: its first
+// growth is taken as is rather than widened, and a widened bound is
+// narrowed back when a pass shows the loop stays inside the narrower one.
+// args: --check --host-global active
+// expected stdout:
+
+const VOICES = 10
+
+var age: [i32; VOICES]
+var active: i32
+
+main {
+    var count = active
+    if count < 1 { count = 1 }
+    if count > VOICES { count = VOICES }
+
+    // Set from the loop variable, on some iterations.
+    var oldest = 0
+    for v in 1 .. count {
+        if age[v] > age[oldest] { oldest = v }
+    }
+    age[oldest] = 0
+
+    // Set from a counter the `while` condition bounds.
+    var free = -1
+    var v = 0
+    while v < count && free < 0 {
+        if age[v] == 0 { free = v }
+        v = v + 1
+    }
+    if free >= 0 { age[free] = 1 }
+
+    // Set to a constant.
+    var last = 0
+    for i in 0 .. VOICES {
+        if age[i] > 3 { last = 9 }
+    }
+    age[last] = 2
+}

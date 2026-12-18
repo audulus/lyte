@@ -1,0 +1,49 @@
+// What a loop leaves in a variable it keeps moving is still unbounded, and a
+// variable set one past the loop variable can be out of bounds.
+// args: --check --host-global active
+// expected stdout:
+// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:32:5: couldn't prove index is >= 0
+//         age[total] = 0
+//         ^
+// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:32:5: couldn't prove index is less than array length
+//         age[total] = 0
+//         ^
+// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:39:5: couldn't prove index is less than array length
+//         age[next] = 0
+//         ^
+// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:48:5: couldn't prove index is >= 0
+//         age[run] = 0
+//         ^
+// ❌ ../tests/cases/loops/loop_assigned_bounded_bad.lyte:48:5: couldn't prove index is less than array length
+//         age[run] = 0
+//         ^
+
+const VOICES = 10
+
+var age: [i32; VOICES]
+var active: i32
+
+main {
+    // Grows every iteration.
+    var total = 0
+    for i in 0 .. VOICES {
+        if age[i] > 0 { total = total + 2 }
+    }
+    age[total] = 0
+
+    // One past the last slot on the last iteration.
+    var next = 0
+    for i in 0 .. VOICES {
+        if age[i] > 0 { next = i + 1 }
+    }
+    age[next] = 0
+
+    // Reset only on some iterations, but otherwise counting up.
+    var run = 0
+    var j = 0
+    while j < active {
+        if age[0] > 0 { run = 0 } else { run = run + 1 }
+        j = j + 1
+    }
+    age[run] = 0
+}

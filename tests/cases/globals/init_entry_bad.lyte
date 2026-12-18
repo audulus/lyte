@@ -1,0 +1,28 @@
+// The init entry starts from zeroed globals, so a function it calls before
+// setting `skip` sees zero. Every function assumes the same invariant on
+// entry, so that call puts zero in `skip`'s invariant, and `process` can't
+// rely on it either.
+
+// args: --check --entry init,process --host-global frames --init-entry init
+// expected stdout:
+// ❌ ../tests/cases/globals/init_entry_bad.lyte:19:26: couldn't prove divisor is non-zero
+//     every(n: i32) -> i32 { n % skip }
+//                              ^
+// ❌ ../tests/cases/globals/init_entry_bad.lyte:27:20: couldn't prove divisor is non-zero
+//         count = frames % skip
+//                        ^
+
+var frames: i32
+var skip: i32
+var count: i32
+
+every(n: i32) -> i32 { n % skip }
+
+init {
+    count = every(3)
+    skip = 2
+}
+
+process {
+    count = frames % skip
+}
