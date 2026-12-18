@@ -52,6 +52,20 @@ jobs:
         cat benchmark_output.txt >> $GITHUB_STEP_SUMMARY
         echo '```' >> $GITHUB_STEP_SUMMARY
 
+  # macOS work is split across three jobs that run in parallel. Run serially
+  # in one job it took ~16.5 minutes, over half of it the xcframework's four
+  # back-to-back release builds; split, the wall time is the xcframework job
+  # alone.
+  #
+  # LLVM cache: the test and benchmark jobs need only the arm64 prefix, so
+  # they cache it under their own key. The xcframework job needs both arches
+  # and shares release.yml's key. Were they to share one key, whichever job
+  # missed and saved first would win, and an arm64-only save would leave the
+  # xcframework job rebuilding the x86_64 prefix on every run.
+  #
+  # Rust cache: dependencies only (rust-cache drops the workspace crates),
+  # saved from main and restored on every branch.
+
   build-macos:
 
     runs-on: macos-15
@@ -59,11 +73,14 @@ jobs:
     steps:
     - uses: actions/checkout@v5
     - name: Cache LLVM
-      # See the same step in release.yml.
       uses: actions/cache@v4
       with:
-        path: ~/Library/Caches/lyte/llvm/*-native-*
-        key: llvm-native-${{ runner.os }}-${{ hashFiles('ci/prepare-llvm.sh') }}
+        path: ~/Library/Caches/lyte/llvm/*-ARM64-native-*
+        key: llvm-native-arm64-${{ runner.os }}-${{ hashFiles('ci/prepare-llvm.sh') }}
+    - name: Cache Rust dependencies
+      uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Prepare LLVM 19 (official release binaries)
       run: echo "LLVM_SYS_191_PREFIX=$(ci/prepare-llvm.sh arm64)" >> "$GITHUB_ENV"
     - name: Build
@@ -74,6 +91,24 @@ jobs:
       run: cargo build -p lyte -p lyte-cli --features llvm --verbose
     - name: Run tests with LLVM
       run: cargo test -p lyte -p lyte-cli --features llvm --verbose
+
+  bench-macos:
+
+    runs-on: macos-15
+
+    steps:
+    - uses: actions/checkout@v5
+    - name: Cache LLVM
+      uses: actions/cache@v4
+      with:
+        path: ~/Library/Caches/lyte/llvm/*-ARM64-native-*
+        key: llvm-native-arm64-${{ runner.os }}-${{ hashFiles('ci/prepare-llvm.sh') }}
+    - name: Cache Rust dependencies
+      uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Install Lua and LuaJIT
+      run: brew install lua luajit
     - name: Run freeverb FFI benchmark
       run: |
         ./benchmark/run-freeverb.sh 3 10000 | tee freeverb_output.txt
@@ -84,10 +119,6 @@ jobs:
         echo '```' >> $GITHUB_STEP_SUMMARY
         cat freeverb_output.txt >> $GITHUB_STEP_SUMMARY
         echo '```' >> $GITHUB_STEP_SUMMARY
-    - name: Build xcframework
-      run: ./build-xcframework.sh
-    - name: Install Lua and LuaJIT
-      run: brew install lua luajit
     - name: Run benchmarks
       run: |
         ./benchmark/run.sh 3 | tee benchmark_output.txt
@@ -98,6 +129,27 @@ jobs:
         echo '```' >> $GITHUB_STEP_SUMMARY
         cat benchmark_output.txt >> $GITHUB_STEP_SUMMARY
         echo '```' >> $GITHUB_STEP_SUMMARY
+
+  xcframework-macos:
+
+    runs-on: macos-15
+
+    steps:
+    - uses: actions/checkout@v5
+    - name: Cache LLVM
+      # Same key as release.yml: both need the arm64 and x86_64 prefixes.
+      uses: actions/cache@v4
+      with:
+        path: ~/Library/Caches/lyte/llvm/*-native-*
+        key: llvm-native-${{ runner.os }}-${{ hashFiles('ci/prepare-llvm.sh') }}
+    - name: Cache Rust dependencies
+      uses: Swatinem/rust-cache@v2
+      with:
+        # build-xcframework.sh builds into its own target dir.
+        workspaces: ". -> /tmp/lyte-build"
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Build xcframework
+      run: ./build-xcframework.sh
 
   fuzz:
 
