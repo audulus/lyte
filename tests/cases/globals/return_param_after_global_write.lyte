@@ -1,0 +1,28 @@
+// A function that writes a global and then returns its parameter unchanged
+// must not reuse the parameter's register before returning (#149).
+
+var calls: i32
+
+id2(r: i32) -> i32 {
+    calls = calls + 1
+    r
+}
+
+id_bool(b: bool) -> bool {
+    calls = calls + 1
+    b
+}
+
+main {
+    print(id2(5))
+    print(id2(-7))
+    assert(id_bool(true))
+    print(calls)
+}
+
+// expected stdout:
+// compilation successful
+// 5
+// -7
+// assert(true)
+// 3

@@ -688,6 +688,19 @@ fn compute_live_ranges(code: &[Opcode]) -> (Vec<u32>, Vec<u32>, Vec<bool>) {
                 def_point[u] = 0;
             }
         });
+        // A scalar return's epilogue, `RestoreRegs { start_reg: 1 }` then
+        // `Return`, implicitly reads r0: it skips r0 because r0 carries the
+        // result. Without this, a function whose result is its first
+        // parameter, already in r0, has no visible read of r0 after entry,
+        // and r0 gets handed to another register before the return (#149).
+        // Pointer returns restore from r0, so r0 isn't live there.
+        if matches!(op, Opcode::RestoreRegs { start_reg: 1, .. }) {
+            last_use[0] = last_use[0].max(i);
+            is_used[0] = true;
+            if def_point[0] == u32::MAX {
+                def_point[0] = 0;
+            }
+        }
     }
 
     // Extend live ranges through loops (backward jumps).
