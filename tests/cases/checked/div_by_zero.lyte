@@ -1,0 +1,18 @@
+// Checked mode traps on integer division by zero.
+//
+// args: --allow-assume --checked
+// expected stdout:
+// compilation successful
+// 1
+//
+// expected stderr:
+// trap: division by zero
+
+var n: i32
+assume n >= 5 && n < 8
+
+main {
+    print(1)
+    print(10 / n)
+    print(2)
+}

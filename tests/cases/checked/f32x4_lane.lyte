@@ -1,0 +1,19 @@
+// Checked mode traps on an f32x4 lane index outside 0..4.
+//
+// args: --allow-assume --checked
+// expected stdout:
+// compilation successful
+// 1
+//
+// expected stderr:
+// trap: index out of bounds
+
+var n: i32
+assume n >= 5 && n < 8
+
+main {
+    let v = f32x4(1.0, 2.0, 3.0, 4.0)
+    print(1)
+    print(v[n - 5] as i32)
+    print(2)
+}

@@ -222,6 +222,14 @@ impl VM {
     /// dispatch loop that pins VM state in callee-saved registers.
     pub fn run_asm(&mut self, program: &VMProgram) -> i64 {
         let linked = LinkedProgram::from_program(program);
+        debug_assert!(
+            !program.functions.iter().flat_map(|f| &f.code).any(|op| matches!(
+                op,
+                crate::opcode::Opcode::CheckIndex { .. }
+                    | crate::opcode::Opcode::CheckNonZero { .. }
+            )),
+            "the ARM64 interpreter can't run checked-mode programs: use VM::run"
+        );
 
         // Initialize VM state
         self.current_func = program.entry;

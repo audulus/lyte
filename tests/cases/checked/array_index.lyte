@@ -1,0 +1,21 @@
+// Checked mode traps on an array index the safety checker accepted but is
+// out of bounds at run time. Here the checker is lied to with `assume`
+// (n is 0 when main runs), standing in for an unsound proof.
+//
+// args: --allow-assume --checked
+// expected stdout:
+// compilation successful
+// 1
+//
+// expected stderr:
+// trap: index out of bounds
+
+var n: i32
+assume n >= 5 && n < 8
+
+main {
+    var a: [i32; 3]
+    print(1)
+    print(a[n - 5])
+    print(2)
+}

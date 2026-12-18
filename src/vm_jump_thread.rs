@@ -93,6 +93,8 @@ fn writes_no_register(op: &Opcode) -> bool {
             | Opcode::PrintF32 { .. }
             | Opcode::Assert { .. }
             | Opcode::Putc { .. }
+            | Opcode::CheckIndex { .. }
+            | Opcode::CheckNonZero { .. }
             | Opcode::Jump { .. }
             | Opcode::JumpIfZero { .. }
             | Opcode::JumpIfNotZero { .. }

@@ -1,0 +1,18 @@
+// Checked mode traps on an out-of-bounds store through a slice.
+//
+// args: --allow-assume --checked
+// expected stdout:
+// compilation successful
+// 1
+//
+// expected stderr:
+// trap: index out of bounds
+
+var g: [i32]
+assume g.len == 8
+
+main {
+    print(1)
+    g[3] = 7
+    print(2)
+}

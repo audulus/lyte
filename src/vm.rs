@@ -335,6 +335,10 @@ pub(crate) mod tags {
     pub const PTR_ADD: u8 = 187;
     pub const PTR_MUL: u8 = 188;
     pub const PTR_ADD_IMM: u8 = 189; // ABC: A=dst, B=src, C=imm (i8)
+    // Checked mode only (see `Opcode::CheckIndex`). The ARM64 interpreter
+    // has no handlers for these: run checked programs on `VM::run`.
+    pub const CHECK_INDEX: u8 = 190; // AB: A=idx, B=len
+    pub const CHECK_NON_ZERO: u8 = 191; // A: A=src
 }
 
 /// Maximum number of C-level arguments for an extern function (including context).
@@ -1038,6 +1042,10 @@ impl LinkedProgram {
             Opcode::PrintF32 { src } => PackedOp::abc(tags::PRINT_F32, r(src), 0, 0),
             Opcode::Assert { src } => PackedOp::abc(tags::ASSERT, r(src), 0, 0),
             Opcode::Putc { src } => PackedOp::abc(tags::PUTC, r(src), 0, 0),
+            Opcode::CheckIndex { idx, len } => {
+                PackedOp::abc(tags::CHECK_INDEX, r(idx), r(len), 0)
+            }
+            Opcode::CheckNonZero { src } => PackedOp::abc(tags::CHECK_NON_ZERO, r(src), 0, 0),
             // Math builtins — unary f32
             Opcode::SinF32 { dst, src } => PackedOp::abc(tags::SIN_F32, r(dst), r(src), 0),
             Opcode::CosF32 { dst, src } => PackedOp::abc(tags::COS_F32, r(dst), r(src), 0),
@@ -2526,6 +2534,20 @@ impl VM {
                         println_output(&format!("assert({})", val));
                         if !val {
                             self.trap = Some("assertion failed");
+                            return 0;
+                        }
+                    }
+                    tags::CHECK_INDEX => {
+                        let idx = r!(op.a()) as i64;
+                        let len = r!(op.b()) as i64;
+                        if idx < 0 || idx >= len {
+                            self.trap = Some("index out of bounds");
+                            return 0;
+                        }
+                    }
+                    tags::CHECK_NON_ZERO => {
+                        if r!(op.a()) == 0 {
+                            self.trap = Some("division by zero");
                             return 0;
                         }
                     }

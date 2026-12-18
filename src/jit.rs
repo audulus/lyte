@@ -2632,15 +2632,48 @@ impl<'a> FunctionTranslator<'a> {
                     _ => unreachable!("type {:?} not supported for this binary op", t),
                 }
             }
-            Binop::And => {
+            // A right operand that can't trap or have effects is evaluated
+            // eagerly: cheaper, and indistinguishable.
+            Binop::And if decl.arena.is_speculatable(&decl.types, rhs_id) => {
                 let lhs = self.translate_expr(lhs_id, decl, decls);
                 let rhs = self.translate_expr(rhs_id, decl, decls);
                 self.builder.ins().band(lhs, rhs)
             }
-            Binop::Or => {
+            Binop::Or if decl.arena.is_speculatable(&decl.types, rhs_id) => {
                 let lhs = self.translate_expr(lhs_id, decl, decls);
                 let rhs = self.translate_expr(rhs_id, decl, decls);
                 self.builder.ins().bor(lhs, rhs)
+            }
+            // Otherwise `a && b` evaluates `b` only if `a` is true, and
+            // `a || b` only if `a` is false; the safety checker relies on it.
+            Binop::And | Binop::Or => {
+                let lhs = self.translate_expr(lhs_id, decl, decls);
+                let ty = self.builder.func.dfg.value_type(lhs);
+                let rhs_block = self.builder.create_block();
+                let merge_block = self.builder.create_block();
+                self.builder.append_block_param(merge_block, ty);
+                let done = [codegen::ir::BlockArg::Value(lhs)];
+                if binop == Binop::And {
+                    self.builder
+                        .ins()
+                        .brif(lhs, rhs_block, &[], merge_block, &done);
+                } else {
+                    self.builder
+                        .ins()
+                        .brif(lhs, merge_block, &done, rhs_block, &[]);
+                }
+                self.builder.switch_to_block(rhs_block);
+                self.builder.seal_block(rhs_block);
+                let rhs = self.translate_expr(rhs_id, decl, decls);
+                if !self.builder.is_unreachable() {
+                    self.check_merge_arg(rhs, ty, "&&/|| right operand");
+                    self.builder
+                        .ins()
+                        .jump(merge_block, &[codegen::ir::BlockArg::Value(rhs)]);
+                }
+                self.builder.switch_to_block(merge_block);
+                self.builder.seal_block(merge_block);
+                self.builder.block_params(merge_block)[0]
             }
             _ => {
                 panic!("JIT: unimplemented binary operation: {:?}", binop);

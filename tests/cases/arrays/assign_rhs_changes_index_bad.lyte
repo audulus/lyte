@@ -1,0 +1,56 @@
+// The right side of `a[i] = rhs` runs before the target's index on some
+// backends and after on others, so a right side that can change `i`
+// leaves the index unproved, whatever the guard around the assignment
+// says: here through a call that writes a global, a reference argument,
+// and an assignment inside the right side.
+
+// args: --check --host-global none
+// expected stdout:
+// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:49:9: couldn't prove index is >= 0
+//             buf[g] = set_g()
+//             ^
+//    known: g: no bounds known
+// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:49:9: couldn't prove index is less than array length
+//             buf[g] = set_g()
+//             ^
+//    known: g: no bounds known; buf.len = 2
+// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:52:5: couldn't prove index is >= 0
+//         buf[i] = set(i, 9)
+//         ^
+//    known: i: no bounds known
+// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:52:5: couldn't prove index is less than array length
+//         buf[i] = set(i, 9)
+//         ^
+//    known: i: no bounds known; buf.len = 2
+// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:54:5: couldn't prove index is >= 0
+//         buf[j] = { j = 4
+//         ^
+//    known: j: no bounds known
+// ❌ ../tests/cases/arrays/assign_rhs_changes_index_bad.lyte:54:5: couldn't prove index is less than array length
+//         buf[j] = { j = 4
+//         ^
+//    known: j: no bounds known; buf.len = 2
+
+var g: i32
+var buf: [i32; 2]
+
+set_g() -> i32 {
+    g = 5
+    7
+}
+
+set(x: &i32, v: i32) -> i32 {
+    x = v
+    v
+}
+
+main {
+    if g >= 0 && g < buf.len {
+        buf[g] = set_g()
+    }
+    var i = 0
+    buf[i] = set(i, 9)
+    var j = 1
+    buf[j] = { j = 4
+        3 }
+}

@@ -1487,6 +1487,39 @@ impl<'a> FunctionTranslator<'a> {
             return;
         }
 
+        // `a && b` evaluates `b` only if `a` is true, and `a || b` only if
+        // `a` is false; the safety checker relies on it. Both paths push
+        // one value:
+        //   a && b:  a, JumpIfZero(f), b, Jump(end), f: 0, end:
+        //   a || b:  a, JumpIfZero(r), 1, Jump(end), r: b, end:
+        // A `b` that can't trap or have effects is evaluated eagerly
+        // instead, which is cheaper and lets compare chains fuse.
+        if (op == Binop::And || op == Binop::Or)
+            && !self.decl.arena.is_speculatable(&self.decl.types, rhs_id)
+        {
+            self.translate_expr(lhs_id, func);
+            let jump_if_false = func.pos();
+            func.emit(StackOp::JumpIfZero(0));
+            let saved_has_returned = self.has_returned;
+            if op == Binop::And {
+                self.translate_expr(rhs_id, func);
+            } else {
+                func.emit(StackOp::I64Const(1));
+            }
+            let jump_to_end = func.pos();
+            func.emit(StackOp::Jump(0));
+            func.patch_jump(jump_if_false);
+            if op == Binop::And {
+                func.emit(StackOp::I64Const(0));
+            } else {
+                self.translate_expr(rhs_id, func);
+            }
+            func.patch_jump(jump_to_end);
+            // A return in `b` may not run.
+            self.has_returned = saved_has_returned;
+            return;
+        }
+
         let ty = self.expr_type(lhs_id);
 
         // f32x4 SIMD ops — one vector instruction, result in a fresh
@@ -1638,6 +1671,7 @@ impl<'a> FunctionTranslator<'a> {
                 }
                 _ => func.emit(StackOp::IGe),
             },
+            // Only a speculatable right operand reaches here.
             Binop::And => func.emit(StackOp::And),
             Binop::Or => func.emit(StackOp::Or),
             Binop::Assign => unreachable!(),

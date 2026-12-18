@@ -58,6 +58,12 @@ pub struct VMCodegen {
 
     /// Counter for generating unique lambda names.
     lambda_counter: usize,
+
+    /// Checked mode: emit `CheckIndex` before every indexed access and
+    /// `CheckNonZero` before every integer division, so running the program
+    /// traps on what the safety checker claims to rule out. For testing the
+    /// checker's soundness only; see `new_checked`.
+    checked: bool,
 }
 
 impl Default for VMCodegen {
@@ -77,6 +83,18 @@ impl VMCodegen {
             pending_func_loads: Vec::new(),
             globals: HashMap::new(),
             lambda_counter: 0,
+            checked: false,
+        }
+    }
+
+    /// A codegen for checked mode: the program traps with "index out of
+    /// bounds" or "division by zero" instead of performing an access or
+    /// division the safety checker should have ruled out. Run the result
+    /// on `VM::run`; the ARM64 interpreter doesn't implement the checks.
+    pub fn new_checked() -> Self {
+        Self {
+            checked: true,
+            ..Self::new()
         }
     }
 
@@ -207,6 +225,7 @@ impl VMCodegen {
             &mut self.lambda_counter,
             &self.globals,
         );
+        translator.checked = self.checked;
         translator.translate(&mut func);
 
         // Extract debug info: register and slot names for disassembly.
@@ -474,6 +493,9 @@ struct FunctionTranslator<'a> {
 
     /// Extern function info collected during translation.
     extern_funcs: Vec<crate::vm::ExternFuncInfo>,
+
+    /// Checked mode (see `VMCodegen::checked`).
+    checked: bool,
 }
 
 /// Convert a Lyte type to ExternTypes for FFI marshalling.
@@ -539,6 +561,43 @@ impl<'a> FunctionTranslator<'a> {
             captured_vars: HashSet::new(),
             loop_stack: Vec::new(),
             extern_funcs: Vec::new(),
+            checked: false,
+        }
+    }
+
+    /// In checked mode, trap unless `idx` is a valid index into a value of
+    /// type `arr_ty` held in `arr` (for a slice, the fat pointer's address).
+    fn emit_index_check(&mut self, arr_ty: TypeID, arr: Reg, idx: Reg, func: &mut VMFunction) {
+        if !self.checked {
+            return;
+        }
+        let len = self.alloc_reg();
+        match &*arr_ty {
+            Type::Float32x4 => {
+                func.emit(Opcode::LoadImm { dst: len, value: 4 });
+            }
+            Type::Array(_, n) => {
+                func.emit(Opcode::LoadImm {
+                    dst: len,
+                    value: n.known() as i64,
+                });
+            }
+            Type::Slice(_) => {
+                func.emit(Opcode::Load32Off {
+                    dst: len,
+                    base: arr,
+                    offset: 8,
+                });
+            }
+            _ => return,
+        }
+        func.emit(Opcode::CheckIndex { idx, len });
+    }
+
+    /// In checked mode, trap if the integer divisor `b` is zero.
+    fn emit_divisor_check(&mut self, b: Reg, func: &mut VMFunction) {
+        if self.checked {
+            func.emit(Opcode::CheckNonZero { src: b });
         }
     }
 
@@ -1695,6 +1754,31 @@ impl<'a> FunctionTranslator<'a> {
             return self.translate_assign(lhs_id, rhs_id, func);
         }
 
+        // `a && b` evaluates `b` only if `a` is true, and `a || b` only if
+        // `a` is false. The safety checker relies on this: in
+        // `i > 0 && a[i - 1] < x` the index is proved only where `i > 0`.
+        // A `b` that can't trap or have effects is evaluated eagerly
+        // instead, which is cheaper and indistinguishable.
+        if (op == Binop::And || op == Binop::Or)
+            && !self.decl.arena.is_speculatable(&self.decl.types, rhs_id)
+        {
+            let dst = self.alloc_reg();
+            let lhs = self.translate_expr(lhs_id, func);
+            func.emit(Opcode::Move { dst, src: lhs });
+            let skip_rhs = if op == Binop::And {
+                func.emit(Opcode::JumpIfZero { cond: dst, offset: 0 })
+            } else {
+                func.emit(Opcode::JumpIfNotZero { cond: dst, offset: 0 })
+            };
+            // Like a single-branch `if`: a return in `b` may not run.
+            let saved_has_returned = self.has_returned;
+            let rhs = self.translate_expr(rhs_id, func);
+            func.emit(Opcode::Move { dst, src: rhs });
+            self.has_returned = saved_has_returned;
+            func.patch_jump(skip_rhs);
+            return dst;
+        }
+
         // FMA: emit FMulAdd/FMulSub directly from the expression tree.
         if op == Binop::Plus || op == Binop::Minus {
             let ty = self.expr_type(lhs_id);
@@ -1853,6 +1937,7 @@ impl<'a> FunctionTranslator<'a> {
 
             Binop::Div => match &*ty {
                 Type::Int32 | Type::Int8 => {
+                    self.emit_divisor_check(rhs, func);
                     func.emit(Opcode::IDiv {
                         dst,
                         a: lhs,
@@ -1860,6 +1945,7 @@ impl<'a> FunctionTranslator<'a> {
                     });
                 }
                 Type::UInt32 | Type::UInt8 => {
+                    self.emit_divisor_check(rhs, func);
                     func.emit(Opcode::UDiv {
                         dst,
                         a: lhs,
@@ -1881,6 +1967,7 @@ impl<'a> FunctionTranslator<'a> {
                     });
                 }
                 _ => {
+                    self.emit_divisor_check(rhs, func);
                     func.emit(Opcode::IDiv {
                         dst,
                         a: lhs,
@@ -1896,6 +1983,7 @@ impl<'a> FunctionTranslator<'a> {
                     unreachable!("type {:?} not supported for modulo", ty)
                 }
                 _ => {
+                    self.emit_divisor_check(rhs, func);
                     func.emit(Opcode::IRem {
                         dst,
                         a: lhs,
@@ -2147,6 +2235,7 @@ impl<'a> FunctionTranslator<'a> {
                 }
             },
 
+            // Only a speculatable right operand reaches here.
             Binop::And => {
                 func.emit(Opcode::And {
                     dst,
@@ -2247,6 +2336,7 @@ impl<'a> FunctionTranslator<'a> {
                     let rhs = self.translate_expr(rhs_id, func);
                     let slice = self.translate_expr(*arr_id, func);
                     let idx = self.translate_expr(*idx_id, func);
+                    self.emit_index_check(arr_ty, slice, idx, func);
                     func.emit(Opcode::SliceStore32 {
                         slice,
                         index: idx,
@@ -2362,6 +2452,7 @@ impl<'a> FunctionTranslator<'a> {
                 let arr_addr = self.translate_lvalue(*arr_id, func);
                 let idx = self.translate_expr(*idx_id, func);
                 let arr_ty = self.representation_type(*arr_id);
+                self.emit_index_check(arr_ty, arr_addr, idx, func);
 
                 // f32x4 lane store: the lane address is base + idx * 4.
                 // The lane index is in 0..4: the safety checker proves it.
@@ -3479,6 +3570,7 @@ impl<'a> FunctionTranslator<'a> {
         let arr = self.translate_expr(arr_id, func);
         let idx = self.translate_expr(idx_id, func);
         let arr_ty = self.representation_type(arr_id);
+        self.emit_index_check(arr_ty, arr, idx, func);
 
         // f32x4 element extraction: base[idx] where base is a ptr to 4 f32s
         if matches!(&*arr_ty, Type::Float32x4) {

@@ -1,0 +1,62 @@
+// `a && b` evaluates `b` only if `a` is true, and `a || b` only if `a` is
+// false, on every backend. The safety checker relies on it: it proves
+// `px[j - 1]` in `j > 1 && px[j - 1] < x` only where `j > 1`.
+//
+// expected stdout:
+// compilation successful
+// 1
+// 2
+// 3
+// 4
+// 5
+// 6
+// 7
+// 8
+// 9
+
+var calls: i32
+
+// Not `{ calls = calls + 1; r }`: the VM returns garbage from a function
+// that writes a global and then returns its parameter unchanged.
+touch(r: bool) -> bool {
+    calls = calls + 1
+    if r { true } else { false }
+}
+
+main {
+    let f = 1 == 2
+    let t = 1 == 1
+
+    // Skipped right operands.
+    if f && touch(true) { print(0) }
+    if t || touch(true) { calls = calls + 0 }
+    if calls == 0 { print(1) }
+
+    // Evaluated right operands.
+    if t && touch(true) { print(2) }
+    if f || touch(true) { print(3) }
+    if calls == 2 { print(4) }
+
+    // As values, nested.
+    let b = (f && touch(true)) || (t && touch(false)) || touch(true)
+    if b && calls == 4 { print(5) }
+
+    // A guard on the left keeps the access on the right in bounds.
+    var px: [i32; 4]
+    var j = 0
+    if j > 1 && px[j - 1] < 5 { print(0) }
+    if j < 1 || px[j - 1] < 5 { print(6) }
+
+    // In a loop condition.
+    var i = 0
+    while i < 4 && px[i] == 0 {
+        i = i + 1
+    }
+    if i == 4 { print(7) }
+
+    // A divisor guarded on the left.
+    var d = 0
+    if d != 0 && 10 / d > 1 { print(0) }
+    if d < 1 || 10 / d > 1 { print(8) }
+    if !(d != 0 && 10 % d == 0) { print(9) }
+}
