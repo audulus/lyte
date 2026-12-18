@@ -208,6 +208,44 @@ pub unsafe extern "C" fn lyte_compiler_add_prelude(
     })
 }
 
+/// Declare that the host writes the global named `name`: a port, `frames`,
+/// `sampleRate` and the like. Once any is declared, every other global is
+/// the program's own, written only by the program. If none is declared,
+/// every global is treated as host-written. A name the program doesn't
+/// declare is ignored. Call before lyte_compiler_check or
+/// lyte_compiler_compile. Returns true on success.
+///
+/// Safety checks rely on this. Once any global is declared, the host must:
+/// - run the program only on a globals buffer from lyte_globals_alloc,
+///   which starts zeroed, and never reuse it for another program;
+/// - never write a global it didn't declare, directly, through an extern
+///   function's context, or by copying values into it (such as carrying
+///   state over when a script is recompiled).
+/// Otherwise an array index the checker proved in bounds may not be, and
+/// is accessed without a runtime check.
+#[no_mangle]
+pub unsafe extern "C" fn lyte_compiler_add_host_global(
+    ptr: *mut LyteCompiler,
+    name: *const c_char,
+) -> bool {
+    if ptr.is_null() || name.is_null() {
+        return false;
+    }
+    let name_ptr = name;
+    catch_panic(ptr, |c| {
+        let name = match CStr::from_ptr(name_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => {
+                c.set_error("invalid UTF-8 in host global name");
+                return false;
+            }
+        };
+        c.last_error = None;
+        c.compiler.add_host_global(name);
+        true
+    })
+}
+
 /// Parse and type-check (including safety checks) all added source,
 /// without specializing or invoking any backend.
 /// Returns true if the program is well-typed and safe; false otherwise.
@@ -790,6 +828,25 @@ mod tests {
         let msg = CStr::from_ptr(err).to_str().unwrap().to_string();
         lyte_compiler_free(c);
         msg
+    }
+
+    #[test]
+    fn add_host_global_accepts_names_and_rejects_null() {
+        unsafe {
+            let c = lyte_compiler_new(ptr::null(), 0);
+            let name = CString::new("frames").unwrap();
+            assert!(!lyte_compiler_add_host_global(ptr::null_mut(), name.as_ptr()));
+            assert!(!lyte_compiler_add_host_global(c, ptr::null()));
+            assert!(lyte_compiler_add_host_global(c, name.as_ptr()));
+            // Naming globals doesn't change what compiles.
+            let src = CString::new("var frames: i32\nvar x: i32\nmain { x = frames }\n").unwrap();
+            let fname = CString::new("test.lyte").unwrap();
+            assert!(lyte_compiler_add_source(c, src.as_ptr(), fname.as_ptr()));
+            let prog = lyte_compiler_compile(c);
+            assert!(!prog.is_null());
+            lyte_program_free(prog);
+            lyte_compiler_free(c);
+        }
     }
 
     #[test]

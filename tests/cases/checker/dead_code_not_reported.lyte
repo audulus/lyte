@@ -1,0 +1,22 @@
+// Code the facts show can't run isn't reported, but code that can still is.
+
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/dead_code_not_reported.lyte:20:9: couldn't prove index is less than array length
+//             a[x + 10] = 1
+//             ^
+
+var a: [i32; 4]
+
+main {
+    let x = 5
+    if x < 3 {
+        a[x + 10] = 1
+    }
+    for i in 0 .. 0 {
+        a[i + 10] = 1
+    }
+    if x > 3 {
+        a[x + 10] = 1
+    }
+}

@@ -50,6 +50,23 @@ bool lyte_compiler_add_source(LyteCompiler* compiler, const char* source, const 
 /// Call before lyte_compiler_add_source. Returns true on success.
 bool lyte_compiler_add_prelude(LyteCompiler* compiler, const char* source);
 
+/// Declare that the host writes the global named `name`: a port, `frames`,
+/// `sampleRate` and the like. Once any is declared, every other global is
+/// the program's own, written only by the program. If none is declared,
+/// every global is treated as host-written. A name the program doesn't
+/// declare is ignored. Call before lyte_compiler_check or
+/// lyte_compiler_compile. Returns true on success.
+///
+/// Safety checks rely on this. Once any global is declared, the host must:
+/// - run the program only on a globals buffer from lyte_globals_alloc,
+///   which starts zeroed, and never reuse it for another program;
+/// - never write a global it didn't declare, directly, through an extern
+///   function's context, or by copying values into it (such as carrying
+///   state over when a script is recompiled).
+/// Otherwise an array index the checker proved in bounds may not be, and
+/// is accessed without a runtime check.
+bool lyte_compiler_add_host_global(LyteCompiler* compiler, const char* name);
+
 /// Parse and type-check (including safety checks) all added source,
 /// without specializing or invoking any backend. Useful for fast
 /// validation in editors. Returns true on success; on failure, the

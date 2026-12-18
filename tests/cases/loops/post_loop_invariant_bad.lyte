@@ -1,0 +1,44 @@
+// After a loop, a variable keeps the loop head's invariant only if the loop
+// can't be left any other way: not what a `while` condition assigns on its
+// last check (here `bump` leaves the global `g` at 9), and nothing a
+// `break` leaves.
+
+// args: --check --host-global none
+// expected stdout:
+// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:34:5: couldn't prove index is >= 0
+//         a[g] = 1
+//         ^
+// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:34:5: couldn't prove index is less than array length
+//         a[g] = 1
+//         ^
+// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:43:5: couldn't prove index is >= 0
+//         a[b] = 1
+//         ^
+// ❌ ../tests/cases/loops/post_loop_invariant_bad.lyte:43:5: couldn't prove index is less than array length
+//         a[b] = 1
+//         ^
+
+var g: i32
+var a: [i32; 4]
+
+bump() -> bool {
+    g = 9
+    false
+}
+
+main {
+    g = 0
+    while bump() {
+        g = 0
+    }
+    a[g] = 1
+
+    var b = 0
+    for i in 0 .. 3 {
+        if i == 1 {
+            b = 20
+            break
+        }
+    }
+    a[b] = 1
+}

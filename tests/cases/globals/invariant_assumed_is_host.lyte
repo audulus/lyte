@@ -1,0 +1,19 @@
+// A global an `assume` constrains is the host's even when the host leaves
+// it off its list, so `frames` isn't inferred to be always 0 (which would
+// make the loop body dead and its errors disappear).
+
+// args: --check --allow-assume --entry process --host-global inL
+// expected stdout:
+// ❌ <prelude>:17:9: couldn't prove index is less than array length
+
+const MAX_FRAMES = 64
+var frames: i32
+var inL: [f32]
+assume frames >= 0 && frames <= MAX_FRAMES
+var a: [f32; 8]
+
+process {
+    for i in 0 .. frames {
+        a[i] = 0.0
+    }
+}

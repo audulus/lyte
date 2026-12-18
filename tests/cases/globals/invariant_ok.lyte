@@ -1,0 +1,40 @@
+// With the host's globals named, a global only the program writes keeps
+// an invariant the checker infers: here from every assignment, including
+// one that's clamped before anything else can see it, and a circular write
+// index that wraps.
+
+// args: --check --entry init,process --host-global frames,input
+
+const N = 16
+var frames: i32
+var input: [f32]
+var buf: [f32; N]
+var count: i32
+var len: i32
+var write: i32
+
+init {
+    count = 5
+    len = frames * 2
+    if len > N { len = N }
+    write = 0
+}
+
+reconfigure() {
+    if count < 0 { count = 0 }
+    if count > 8 { count = 8 }
+}
+
+process {
+    reconfigure()
+    buf[count] = 1.0
+    for i in 0 .. frames {
+        var w = write
+        if w >= len { w = 0 }
+        buf[w] = 0.5
+        w = w + 1
+        if w >= len { w = 0 }
+        write = w
+    }
+    if write < len { buf[write] = 0.25 }
+}

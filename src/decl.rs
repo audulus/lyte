@@ -413,6 +413,13 @@ pub enum Decl {
         ty: TypeID,
         /// Location of the declaration in source code.
         loc: Loc,
+        /// Whether the host can write this global between (or during) calls
+        /// into the program, as it does for ports, `frames` and `sampleRate`.
+        /// Nothing the program does to a host-written global can be relied
+        /// on to hold the next time it runs. The host names the globals it
+        /// writes with `Compiler::add_host_global`; if it names none, every
+        /// global is assumed host-written.
+        host_written: bool,
     },
     Interface(Interface),
     Const {
@@ -773,6 +780,7 @@ mod tests {
             typevars: vec![],
             ty: mk_type(Type::Int32),
             loc: test_loc(),
+            host_written: true,
         };
 
         let output = decl.pretty_print();
