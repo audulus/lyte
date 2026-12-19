@@ -1,6 +1,4 @@
-// args: --dynamic-checks --keep-proven-checks --allow-assume
-// (The `assume` below makes the safety checker count the bad index as
-// proven; --keep-proven-checks keeps its runtime check anyway.)
+// args: --dynamic-checks
 // A negative index traps: the check compares unsigned.
 //
 // expected stdout:
@@ -12,7 +10,6 @@
 
 get(i: i32) -> i32 {
     let a = [1, 2, 3]
-    assume i >= 0 && i < 3
     a[i]
 }
 

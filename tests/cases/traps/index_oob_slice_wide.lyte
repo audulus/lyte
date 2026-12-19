@@ -1,6 +1,4 @@
-// args: --dynamic-checks --keep-proven-checks --allow-assume
-// (The `assume` below makes the safety checker count the bad index as
-// proven; --keep-proven-checks keeps its runtime check anyway.)
+// args: --dynamic-checks
 // Slices of elements wider than 32 bits take the general indexing path,
 // which is checked too: for reads and for writes.
 //
@@ -14,12 +12,10 @@
 struct P { x: i32, y: i32 }
 
 get(s: [P], i: i32) -> i32 {
-    assume i >= 0 && i < s.len
     s[i].y
 }
 
 put(s: [P], i: i32, v: i32) {
-    assume i >= 0 && i < s.len
     s[i].y = v
 }
 

@@ -1,9 +1,7 @@
-// args: --dynamic-checks --keep-proven-checks --allow-assume
-// (The `assume` below makes the safety checker count the bad index as
-// proven; --keep-proven-checks keeps its runtime check anyway.)
+// args: --dynamic-checks
 // With dynamic checks, reading a slice past its end traps instead of
-// reading out of bounds. `assume` hides the bad index from the safety
-// checker, which would otherwise reject the program.
+// reading out of bounds. The safety checker can't prove the index, which
+// with dynamic checks is fine: the index gets a runtime check.
 //
 // expected stdout:
 // compilation successful
@@ -13,7 +11,6 @@
 // trap: index out of bounds
 
 get(s: [i32], i: i32) -> i32 {
-    assume i >= 0 && i < s.len
     s[i]
 }
 

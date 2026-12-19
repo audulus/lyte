@@ -1,6 +1,4 @@
-// args: --dynamic-checks --keep-proven-checks --allow-assume
-// (The `assume` below makes the safety checker count the bad index as
-// proven; --keep-proven-checks keeps its runtime check anyway.)
+// args: --dynamic-checks
 // Like index_oob_store_order, for a slice of 32-bit elements (which the VMs
 // store with a fused slice op).
 //
@@ -17,7 +15,6 @@ val() -> i32 {
 }
 
 put(s: [i32], i: i32) {
-    assume i >= 0 && i < s.len
     s[i] = val()
 }
 

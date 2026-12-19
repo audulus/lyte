@@ -184,7 +184,8 @@ prefer a per-script pragma over a host-only setting.
    "Step 2 as built" below).
 3. The side table: the checker records proven sites, and the backends
    skip their checks. **Done** (see "Step 3 as built" below).
-4. In dynamic mode, downgrade bounds errors to hints.
+4. In dynamic mode, downgrade bounds errors to hints. **Done** (see
+   "Step 4 as built" below).
 5. `require` becomes a call-site `Assert` when unproven in dynamic mode.
 6. Trap locations (which index failed).
 7. `--verify-proofs` and the fuzzer changes.
@@ -269,14 +270,36 @@ these back to the default mode's times.
 - **What a proof trusts.** The same things the default mode does: `assume`
   statements, `require` clauses (proven at every call site, until step 5),
   and the host's promises about the globals it writes and the init entry.
-- **`--keep-proven-checks`** (hidden) keeps the checks at proven sites. The
-  trap tests need it: their bad indices get past the checker through
-  `assume`, which now counts as proof. It's also most of step 7's
-  `--verify-proofs`.
+- **`--keep-proven-checks`** (hidden) keeps the checks at proven sites, so
+  an index an `assume` lied about still traps
+  (`tests/cases/traps/index_oob_keep_proven.lyte`). It's also most of
+  step 7's `--verify-proofs`.
 - **Results.** With `--dynamic-checks` forced on, every golden test gives
   the same output as without it, including the ones that print bytecode and
   stack IR: every program in the suite compiles to exactly its default-mode
   code. fft and sort run at default-mode speed on all five backends.
+
+## Step 4 as built
+
+- **The split.** The checker marks each error from an index site as a
+  bounds error (`SafetyError::bounds`). In dynamic mode,
+  `Compiler::report_safety_errors` moves those to `last_safety_hints`
+  instead of failing the compile. Everything else stays an error: unproven
+  divisors, unproven `require` clauses at call sites (until step 5), and
+  recursion with `--no-recursion`. f32x4 lane indices also stay errors,
+  since they never get runtime checks.
+- **Output.** The CLI doesn't print hints. The LSP shows them as hints
+  ("checked at runtime: ..."), but it never turns dynamic mode on yet, so
+  it shows none until there's a per-script setting (see the open
+  questions).
+- **Tests.** The trap tests now use plain unproven indices, with no
+  `assume`: they compile only in dynamic mode, and each bad index traps. A
+  unit test checks that an unproven index is a hint in dynamic mode and an
+  error otherwise, and that an unproven divisor is an error either way.
+- **What it means for the pro patches.** A guard around a direct `buf[i]`
+  can now be deleted in a script that opts in. A guard around a call to a
+  helper like `read_mem(buf, idx) require idx < buf.len` can't, until
+  step 5 turns an unproven `require` into a check at the call.
 
 ## Open questions
 

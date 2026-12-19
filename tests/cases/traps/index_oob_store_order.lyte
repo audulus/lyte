@@ -1,6 +1,4 @@
-// args: --dynamic-checks --keep-proven-checks --allow-assume
-// (The `assume` below makes the safety checker count the bad index as
-// proven; --keep-proven-checks keeps its runtime check anyway.)
+// args: --dynamic-checks
 // A failed bounds check on the target of an assignment fires after the
 // value is evaluated, on every backend: `val` prints before the trap, for
 // a slice and for an array.
@@ -20,7 +18,6 @@ val() -> i32 {
 }
 
 put(i: i32) {
-    assume i >= 0 && i < 4
     g[i] = val()
 }
 

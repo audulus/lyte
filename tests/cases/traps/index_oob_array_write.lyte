@@ -1,6 +1,4 @@
-// args: --dynamic-checks --keep-proven-checks --allow-assume
-// (The `assume` below makes the safety checker count the bad index as
-// proven; --keep-proven-checks keeps its runtime check anyway.)
+// args: --dynamic-checks
 // With dynamic checks, writing a global array past its end traps.
 //
 // expected stdout:
@@ -13,7 +11,6 @@
 var g: [i32; 4]
 
 put(i: i32) {
-    assume i >= 0 && i < 4
     g[i] = 7
 }
 

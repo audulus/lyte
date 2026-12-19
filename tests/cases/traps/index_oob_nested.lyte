@@ -1,6 +1,4 @@
-// args: --dynamic-checks --keep-proven-checks --allow-assume
-// (The `assume` below makes the safety checker count the bad index as
-// proven; --keep-proven-checks keeps its runtime check anyway.)
+// args: --dynamic-checks
 // Each index of a nested array is checked: here the inner one is out of
 // bounds while the outer one is fine.
 //
@@ -14,8 +12,6 @@
 var grid: [[i32; 3]; 2]
 
 set(i: i32, j: i32, v: i32) {
-    assume i >= 0 && i < 2
-    assume j >= 0 && j < 3
     grid[i][j] = v
 }
 

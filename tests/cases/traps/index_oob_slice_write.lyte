@@ -1,6 +1,4 @@
-// args: --dynamic-checks --keep-proven-checks --allow-assume
-// (The `assume` below makes the safety checker count the bad index as
-// proven; --keep-proven-checks keeps its runtime check anyway.)
+// args: --dynamic-checks
 // With dynamic checks, writing a slice past its end traps.
 //
 // expected stdout:
@@ -11,7 +9,6 @@
 // trap: index out of bounds
 
 put(s: [i32], i: i32, v: i32) {
-    assume i >= 0 && i < s.len
     s[i] = v
 }
 

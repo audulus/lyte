@@ -830,6 +830,9 @@ pub struct Compiler {
     pub last_type_errors: Vec<TypeError>,
     /// Structured safety errors from the last check operation.
     pub last_safety_errors: Vec<SafetyError>,
+    /// With dynamic checks, the indices the last check couldn't prove in
+    /// bounds. They aren't errors: each gets a runtime bounds check.
+    pub last_safety_hints: Vec<SafetyError>,
     /// When true, suppress all stdout output (for LSP usage).
     pub quiet: bool,
     /// When true, continue checking all declarations even after errors (for LSP).
@@ -837,11 +840,11 @@ pub struct Compiler {
     /// When true, reject recursive functions (direct or mutual) in the safety
     /// checker and tell the native backends to skip call-depth runtime checks.
     pub no_recursion: bool,
-    /// When true, an array index the safety checker can't prove in bounds
-    /// is meant to get a runtime bounds check instead of being a compile
-    /// error (see docs/CHECKED_INDEXING.md). In progress: every backend
-    /// except AOT checks every index, proven or not, but an index the checker
-    /// can't prove is still an error.
+    /// When true, an array or slice index the safety checker can't prove in
+    /// bounds gets a runtime bounds check instead of being a compile error
+    /// (it's listed in `last_safety_hints`), and proven ones get none (see
+    /// docs/CHECKED_INDEXING.md). Other safety errors, such as an unproven
+    /// divisor or `require` clause, are still errors. Not supported by AOT.
     pub dynamic_checks: bool,
     /// With dynamic checks, keep the runtime check at indices the safety
     /// checker proved too. For testing: an `assume` can get a bad index
@@ -892,6 +895,7 @@ impl Compiler {
             last_parse_errors: Vec::new(),
             last_type_errors: Vec::new(),
             last_safety_errors: Vec::new(),
+            last_safety_hints: Vec::new(),
             quiet: false,
             check_all: false,
             no_recursion: false,
@@ -1048,6 +1052,7 @@ impl Compiler {
             self.last_errors.clear();
             self.last_type_errors.clear();
             self.last_safety_errors.clear();
+            self.last_safety_hints.clear();
             let mut decls = builtin_decls();
             for tree in &self.ast {
                 decls.append(&mut tree.decls.clone());
@@ -1203,16 +1208,7 @@ impl Compiler {
             }
             safety_checker.check(&self.decls);
             self.global_invariants = safety_checker.global_invariants();
-            if !self.quiet {
-                safety_checker.print_errors();
-            }
-            for err in &safety_checker.errors {
-                self.last_errors
-                    .push(safety_error_text(err));
-            }
-            self.last_safety_errors
-                .extend(safety_checker.errors.iter().cloned());
-            if !safety_checker.errors.is_empty() {
+            if !self.report_safety_errors(safety_checker.errors) {
                 has_errors = true;
             }
     
@@ -1288,16 +1284,9 @@ impl Compiler {
                         }
                     }
                 }
-                if !self.quiet {
-                    sc.print_errors();
-                }
-                for err in &sc.errors {
-                    self.last_errors
-                        .push(safety_error_text(err));
-                }
-                self.last_safety_errors.extend(sc.errors.iter().cloned());
-                if !sc.errors.is_empty() {
-                    return Err(format!("safety check failed for {} call(s)", sc.errors.len()));
+                let count = sc.errors.len();
+                if !self.report_safety_errors(sc.errors) {
+                    return Err(format!("safety check failed for {} call(s)", count));
                 }
             }
     
@@ -1324,6 +1313,27 @@ impl Compiler {
     
             Ok(())
         })
+    }
+
+    /// Records and prints the safety checker's `errors`; returns false if any
+    /// is an error. With dynamic checks, an unproven array or slice index
+    /// isn't one: it goes to `last_safety_hints`, unprinted, since its index
+    /// gets a runtime check.
+    fn report_safety_errors(&mut self, errors: Vec<SafetyError>) -> bool {
+        let mut ok = true;
+        for err in errors {
+            if self.dynamic_checks && err.bounds {
+                self.last_safety_hints.push(err);
+                continue;
+            }
+            if !self.quiet {
+                err.print();
+            }
+            self.last_errors.push(safety_error_text(&err));
+            self.last_safety_errors.push(err);
+            ok = false;
+        }
+        ok
     }
 
     /// Run the safety checker over the current declarations and store in
@@ -2256,6 +2266,48 @@ mod tests {
         let mut vm = VM::new();
         vm.run(&checked);
         assert_eq!(vm.trap, None);
+    }
+
+    /// With dynamic checks, an index the checker can't prove is a hint, not
+    /// an error, and keeps its runtime check; other safety errors stay.
+    #[test]
+    fn dynamic_checks_turn_unproven_indices_into_hints() {
+        let check = |code: &str, dynamic: bool| {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.dynamic_checks = dynamic;
+            compiler.parse(code, "hints.lyte");
+            let ok = compiler.check();
+            (ok, compiler)
+        };
+        let index = "get(s: [i32], i: i32) -> i32 { s[i] }\nmain { var a: [i32; 2]\n print(get(a, 1)) }\n";
+
+        let (ok, compiler) = check(index, false);
+        assert!(!ok);
+        assert_eq!(compiler.last_safety_errors.len(), 2); // >= 0 and < length
+        assert!(compiler.last_safety_hints.is_empty());
+
+        let (ok, mut compiler) = check(index, true);
+        assert!(ok, "{:?}", compiler.last_errors);
+        assert!(compiler.last_safety_errors.is_empty());
+        assert_eq!(compiler.last_safety_hints.len(), 2);
+        assert!(compiler.last_safety_hints.iter().all(|h| h.bounds));
+        compiler.specialize().expect("specialize failed");
+        let vm = compiler.compile_vm().expect("VM compile failed");
+        assert_eq!(count_checks(&vm), (1, 0));
+
+        let divide = "f(a: i32, b: i32) -> i32 { a / b }\nmain { print(f(1, 1)) }\n";
+        let (ok, compiler) = check(divide, true);
+        assert!(!ok);
+        assert_eq!(compiler.last_safety_errors.len(), 1);
+        assert!(compiler.last_safety_hints.is_empty());
+
+        // No backend checks an f32x4 lane at runtime, so it stays an error.
+        let lane = "lane(i: i32) -> f32 { let v = f32x4(1.0, 2.0, 3.0, 4.0)\n v[i] }\nmain { print(lane(1) as i32) }\n";
+        let (ok, compiler) = check(lane, true);
+        assert!(!ok);
+        assert_eq!(compiler.last_safety_errors.len(), 2); // >= 0 and < 4
+        assert!(compiler.last_safety_hints.is_empty());
     }
 
     /// Counts the stack VM's bounds-checked ops.
