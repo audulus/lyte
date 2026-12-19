@@ -829,6 +829,11 @@ pub struct Compiler {
     /// When true, reject recursive functions (direct or mutual) in the safety
     /// checker and tell the native backends to skip call-depth runtime checks.
     pub no_recursion: bool,
+    /// When true, an array index the safety checker can't prove in bounds
+    /// is meant to get a runtime bounds check instead of being a compile
+    /// error (see docs/CHECKED_INDEXING.md). In progress: nothing reads it
+    /// yet, so for now it changes nothing.
+    pub dynamic_checks: bool,
     /// The globals the host writes (see `add_host_global`), or `None` if the
     /// host hasn't said, in which case every global is host-written.
     host_globals: Option<HashSet<Name>>,
@@ -877,6 +882,7 @@ impl Compiler {
             quiet: false,
             check_all: false,
             no_recursion: false,
+            dynamic_checks: false,
             host_globals: None,
             init_entry: None,
             global_invariants: HashMap::new(),

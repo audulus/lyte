@@ -69,6 +69,12 @@ struct Args {
     #[clap(long)]
     no_recursion: bool,
 
+    /// Give array indices the safety checker can't prove in bounds a
+    /// runtime bounds check instead of rejecting them (see
+    /// docs/CHECKED_INDEXING.md). In progress: currently has no effect.
+    #[clap(long)]
+    dynamic_checks: bool,
+
     /// Entry point function name(s), comma-separated. Defaults to "main".
     #[clap(long)]
     entry: Option<String>,
@@ -164,6 +170,7 @@ fn run(args: Args) -> i32 {
 
     let mut compiler = lyte::Compiler::new();
     compiler.no_recursion = args.no_recursion;
+    compiler.dynamic_checks = args.dynamic_checks;
     for name in &args.host_globals {
         compiler.add_host_global(name);
     }

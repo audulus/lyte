@@ -284,6 +284,26 @@ pub unsafe extern "C" fn lyte_compiler_set_init_entry(
     })
 }
 
+/// Choose whether an array index the safety checker can't prove in bounds
+/// gets a runtime bounds check (`enabled`) or is a compile error (the
+/// default). See docs/CHECKED_INDEXING.md. In progress: the setting is
+/// stored but currently has no effect. Call before lyte_compiler_check or
+/// lyte_compiler_compile. Returns true on success.
+#[no_mangle]
+pub unsafe extern "C" fn lyte_compiler_set_dynamic_checks(
+    ptr: *mut LyteCompiler,
+    enabled: bool,
+) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    catch_panic(ptr, |c| {
+        c.last_error = None;
+        c.compiler.dynamic_checks = enabled;
+        true
+    })
+}
+
 /// Parse and type-check (including safety checks) all added source,
 /// without specializing or invoking any backend.
 /// Returns true if the program is well-typed and safe; false otherwise.
@@ -898,6 +918,20 @@ mod tests {
             // process might run first.
             assert!(!check(false));
             assert!(check(true));
+        }
+    }
+
+    #[test]
+    fn set_dynamic_checks_is_stored_and_rejects_null() {
+        unsafe {
+            assert!(!lyte_compiler_set_dynamic_checks(ptr::null_mut(), true));
+            let c = lyte_compiler_new(ptr::null(), 0);
+            assert!(!(*c).compiler.dynamic_checks);
+            assert!(lyte_compiler_set_dynamic_checks(c, true));
+            assert!((*c).compiler.dynamic_checks);
+            assert!(lyte_compiler_set_dynamic_checks(c, false));
+            assert!(!(*c).compiler.dynamic_checks);
+            lyte_compiler_free(c);
         }
     }
 

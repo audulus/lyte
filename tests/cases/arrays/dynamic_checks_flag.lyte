@@ -1,0 +1,13 @@
+// args: --dynamic-checks
+// expected stdout:
+// compilation successful
+// assert(true)
+
+// --dynamic-checks is accepted. Proven indices compile and run as before.
+main {
+    var a: [i32; 4]
+    for i in 0 .. 4 {
+        a[i] = i
+    }
+    assert(a[3] == 3)
+}

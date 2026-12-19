@@ -84,6 +84,13 @@ bool lyte_compiler_add_host_global(LyteCompiler* compiler, const char* name);
 /// check.
 bool lyte_compiler_set_init_entry(LyteCompiler* compiler, const char* name);
 
+/// Choose whether an array index the safety checker can't prove in bounds
+/// gets a runtime bounds check (`enabled`) or is a compile error (the
+/// default). In progress: the setting is stored but currently has no
+/// effect. Call before lyte_compiler_check or lyte_compiler_compile.
+/// Returns true on success.
+bool lyte_compiler_set_dynamic_checks(LyteCompiler* compiler, bool enabled);
+
 /// Parse and type-check (including safety checks) all added source,
 /// without specializing or invoking any backend. Useful for fast
 /// validation in editors. Returns true on success; on failure, the
