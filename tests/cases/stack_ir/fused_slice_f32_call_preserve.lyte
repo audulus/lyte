@@ -1,0 +1,83 @@
+// fw.fused.addr_get_sload32 touches only the float window, so the int
+// operand (k * 10) stays counted below the call: preserve=1.
+// args: --stack-ir
+// expected stdout:
+// fn main (params: 0, locals: 2, memory: 48 bytes):
+//      0: local.addr 4
+//      1: fw.f32.const 1
+//      2: fw.f32.store offset=0
+//      3: local.addr 4
+//      4: fw.f32.const 2
+//      5: fw.f32.store offset=4
+//      6: local.addr 4
+//      7: fw.f32.const 3
+//      8: fw.f32.store offset=8
+//      9: local.addr 4
+//     10: local.set 0
+//     11: local.addr 2
+//     12: local.get 0
+//     13: memory.copy 12
+//     14: local.addr 2
+//     15: local.set 1
+//     16: local.addr 6
+//     17: local.get 1
+//     18: i64.store
+//     19: local.addr 6
+//     20: i64.const 3
+//     21: i32.store offset=8
+//     22: local.addr 6
+//     23: i64.const 5
+//     24: call func=1 args=2 preserve=0
+//     25: debug.print_i32
+//     26: return_void
+// 
+// fn h (params: 2, locals: 5, memory: 16 bytes):
+//      0: fused.get_set 0 2
+//      1: local.addr 5
+//      2: local.get 2
+//      3: memory.copy 12
+//      4: fused.const_set 2 3
+//      5: local.get 3
+//      6: fused.addr_load32off 5 8
+//      7: i64.lt_s
+//      8: jump_if_zero 10
+//      9: fw.f32.const 4
+//     10: fw.fused.tee_sstore32 4 5 3
+//     11: local.get 1
+//     12: i64.const 10
+//     13: i32.mul
+//     14: fw.fused.addr_get_sload32 5 3
+//     15: fw.to_bits
+//     16: call func=2 args=1 preserve=1
+//     17: i32.add
+//     18: jump 1
+//     19: i64.const 0
+//     20: return
+// 
+// fn g (params: 1, locals: 1, memory: 0 bytes):
+//      0: fw.fused.get_f32const_fgt_jiz 0 1.5 2
+//      1: i64.const 100
+//      2: jump 1
+//      3: i64.const 7
+//      4: return
+// 
+
+g(x: f32) -> i32 {
+    if x > 1.5 { 100 } else { 7 }
+}
+
+h(a: [f32], k: i32) -> i32 {
+    var s = a
+    var i = 2
+    if i < s.len {
+        s[i] = 4.0
+        k * 10 + g(s[i])
+    } else {
+        0
+    }
+}
+
+main {
+    var data = [1.0, 2.0, 3.0]
+    print(h(data, 5))
+}
