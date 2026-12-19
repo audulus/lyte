@@ -1,0 +1,21 @@
+// args: --dynamic-checks --allow-assume
+// A negative index traps: the check compares unsigned.
+//
+// expected stdout:
+// compilation successful
+// 1
+//
+// expected stderr:
+// trap: index out of bounds
+
+get(i: i32) -> i32 {
+    let a = [1, 2, 3]
+    assume i >= 0 && i < 3
+    a[i]
+}
+
+main {
+    print(get(0))
+    print(get(0 - 1))
+    print(99)
+}

@@ -1317,6 +1317,188 @@ HANDLER(op_assert) {
     NEXT();
 }
 
+// --- Bounds-checked indexing (emitted only with dynamic checks) ---
+//
+// Each handler does what its unchecked twin does, after trapping with
+// "index out of bounds" unless the index is below the length. The compare
+// is unsigned, so a negative (sign-extended) index traps too.
+
+#define INDEX_TRAP_UNLESS_BELOW(idx, len) do { \
+    if (__builtin_expect((uint64_t)(idx) >= (uint64_t)(len), 0)) { \
+        ctx->error = "index out of bounds"; \
+        ctx->trap_reason = STACK_TRAP_INDEX_OUT_OF_BOUNDS; \
+        ctx->done = 1; \
+        return; /* Break the tail-call chain back to stack_interp_run. */ \
+    } \
+} while (0)
+
+// A slice's fat pointer is the data pointer, then a u32 length at +8.
+static inline uint32_t slice_len(const uint8_t* fat) {
+    uint32_t n;
+    memcpy(&n, fat + 8, sizeof n);
+    return n;
+}
+
+HANDLER(op_checked_slice_load32) {
+    // binary: pop idx=t0, pop fat=t1, push result
+    uint8_t* fat = (uint8_t*)t1;
+    INDEX_TRAP_UNLESS_BELOW(t0, slice_len(fat));
+    uint8_t* data = load_ptr_unaligned(fat);
+    t0 = (uint64_t)(int64_t)load_i32_unaligned(data + (int64_t)t0 * 4);
+    BINOP_SHIFT();
+    NEXT();
+}
+
+HANDLER(op_checked_slice_store32) {
+    // pop val=t0, pop idx=t1, pop fat=t2
+    uint8_t* fat = (uint8_t*)t2;
+    INDEX_TRAP_UNLESS_BELOW(t1, slice_len(fat));
+    uint8_t* data = load_ptr_unaligned(fat);
+    store_i32_unaligned(data + (int64_t)t1 * 4, (int32_t)t0);
+    DROP3();
+    NEXT();
+}
+
+HANDLER(op_checked_slice_load32_f) {
+    // pop idx=t0, pop fat=t1, push f32 to float window
+    uint8_t* fat = (uint8_t*)t1;
+    INDEX_TRAP_UNLESS_BELOW(t0, slice_len(fat));
+    uint8_t* data = load_ptr_unaligned(fat);
+    float v = load_f32_unaligned(data + (int64_t)t0 * 4);
+    DROP2();
+    FPUSH(v);
+    NEXT();
+}
+
+HANDLER(op_checked_slice_store32_f) {
+    // pop f0 (value), pop idx=t0, pop fat=t1
+    uint8_t* fat = (uint8_t*)t1;
+    INDEX_TRAP_UNLESS_BELOW(t0, slice_len(fat));
+    uint8_t* data = load_ptr_unaligned(fat);
+    store_f32_unaligned(data + (int64_t)t0 * 4, f0);
+    DROP2();
+    FDROP1();
+    NEXT();
+}
+
+HANDLER(op_checked_fused_addr_get_sload32) {
+    uint8_t* fat = (uint8_t*)(locals + pc->imm[0]);
+    uint64_t idx = locals[pc->imm[1]];
+    INDEX_TRAP_UNLESS_BELOW(idx, slice_len(fat));
+    uint8_t* data = load_ptr_unaligned(fat);
+    PUSH((uint64_t)(int64_t)load_i32_unaligned(data + (int64_t)idx * 4));
+    NEXT();
+}
+
+HANDLER(op_checked_fused_addr_get_sstore32) {
+    uint8_t* fat = (uint8_t*)(locals + pc->imm[0]);
+    uint64_t idx = locals[pc->imm[1]];
+    INDEX_TRAP_UNLESS_BELOW(idx, slice_len(fat));
+    uint8_t* data = load_ptr_unaligned(fat);
+    store_i32_unaligned(data + (int64_t)idx * 4, (int32_t)t0);
+    DROP1();
+    NEXT();
+}
+
+HANDLER(op_checked_fused_addr_get_sload32_f) {
+    uint8_t* fat = (uint8_t*)(locals + pc->imm[0]);
+    uint64_t idx = locals[pc->imm[1]];
+    INDEX_TRAP_UNLESS_BELOW(idx, slice_len(fat));
+    uint8_t* data = load_ptr_unaligned(fat);
+    float v = load_f32_unaligned(data + (int64_t)idx * 4);
+    FPUSH(v);
+    NEXT();
+}
+
+HANDLER(op_checked_fused_addr_get_sstore32_f) {
+    uint8_t* fat = (uint8_t*)(locals + pc->imm[0]);
+    uint64_t idx = locals[pc->imm[1]];
+    INDEX_TRAP_UNLESS_BELOW(idx, slice_len(fat));
+    uint8_t* data = load_ptr_unaligned(fat);
+    store_f32_unaligned(data + (int64_t)idx * 4, f0);
+    FDROP1();
+    NEXT();
+}
+
+// imm[0] = tee local, imm[1] = slice slot, imm[2] = index local.
+HANDLER(op_checked_fused_tee_sstore32) {
+    uint8_t* fat = (uint8_t*)(locals + pc->imm[1]);
+    uint64_t idx = locals[pc->imm[2]];
+    INDEX_TRAP_UNLESS_BELOW(idx, slice_len(fat));
+    locals[pc->imm[0]] = t0;
+    uint8_t* data = load_ptr_unaligned(fat);
+    store_i32_unaligned(data + (int64_t)idx * 4, (int32_t)t0);
+    DROP1();
+    NEXT();
+}
+
+// imm[0] = tee target as a *byte offset* into locals[] (see
+// op_fused_tee_sstore32_f), imm[1] = slice slot, imm[2] = index local.
+HANDLER(op_checked_fused_tee_sstore32_f) {
+    uint8_t* fat = (uint8_t*)(locals + pc->imm[1]);
+    uint64_t idx = locals[pc->imm[2]];
+    INDEX_TRAP_UNLESS_BELOW(idx, slice_len(fat));
+    *(float*)((uint8_t*)locals + pc->imm[0]) = f0;
+    uint8_t* data = load_ptr_unaligned(fat);
+    store_f32_unaligned(data + (int64_t)idx * 4, f0);
+    FDROP1();
+    NEXT();
+}
+
+// imm[0] = array slot, imm[1] = index local, imm[2] = array length.
+HANDLER(op_checked_fused_local_array_load32) {
+    uint8_t* base = (uint8_t*)(locals + pc->imm[0]);
+    uint64_t idx = locals[pc->imm[1]];
+    INDEX_TRAP_UNLESS_BELOW(idx, pc->imm[2]);
+    PUSH((uint64_t)(int64_t)*(int32_t*)(base + (int64_t)idx * 4));
+    NEXT();
+}
+
+HANDLER(op_checked_fused_local_array_store32) {
+    uint8_t* base = (uint8_t*)(locals + pc->imm[0]);
+    uint64_t idx = locals[pc->imm[1]];
+    INDEX_TRAP_UNLESS_BELOW(idx, pc->imm[2]);
+    *(int32_t*)(base + (int64_t)idx * 4) = (int32_t)t0;
+    DROP1();
+    NEXT();
+}
+
+HANDLER(op_checked_fused_local_array_load32_f) {
+    uint8_t* base = (uint8_t*)(locals + pc->imm[0]);
+    uint64_t idx = locals[pc->imm[1]];
+    INDEX_TRAP_UNLESS_BELOW(idx, pc->imm[2]);
+    float v = *(float*)(base + (int64_t)idx * 4);
+    FPUSH(v);
+    NEXT();
+}
+
+HANDLER(op_checked_fused_local_array_store32_f) {
+    uint8_t* base = (uint8_t*)(locals + pc->imm[0]);
+    uint64_t idx = locals[pc->imm[1]];
+    INDEX_TRAP_UNLESS_BELOW(idx, pc->imm[2]);
+    *(float*)(base + (int64_t)idx * 4) = f0;
+    FDROP1();
+    NEXT();
+}
+
+// pop idx=t0, pop fat=t1, push data + idx * imm[0]
+HANDLER(op_checked_slice_index_addr) {
+    uint8_t* fat = (uint8_t*)t1;
+    INDEX_TRAP_UNLESS_BELOW(t0, slice_len(fat));
+    uint8_t* data = load_ptr_unaligned(fat);
+    t0 = (uint64_t)(data + (int64_t)t0 * (int64_t)pc->imm[0]);
+    BINOP_SHIFT();
+    NEXT();
+}
+
+// pop idx=t0, pop base=t1, push base + idx * imm[1]; imm[0] = length
+HANDLER(op_checked_array_index_addr) {
+    INDEX_TRAP_UNLESS_BELOW(t0, pc->imm[0]);
+    t0 = t1 + (uint64_t)((int64_t)t0 * (int64_t)pc->imm[1]);
+    BINOP_SHIFT();
+    NEXT();
+}
+
 HANDLER(op_get_closure_ptr) {
     PUSH(ctx->closure_ptr);
     NEXT();

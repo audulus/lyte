@@ -118,6 +118,7 @@ pub mod trap {
     pub const CALL_STACK_OVERFLOW: u64 = 1;
     pub const STACK_OVERFLOW: u64 = 2;
     pub const ASSERTION_FAILED: u64 = 3;
+    pub const INDEX_OUT_OF_BOUNDS: u64 = 4;
 }
 
 // ============ Assembly entry point ============
@@ -222,11 +223,12 @@ impl VM {
     /// dispatch loop that pins VM state in callee-saved registers.
     pub fn run_asm(&mut self, program: &VMProgram) -> i64 {
         let linked = LinkedProgram::from_program(program);
+        // CHECK_INDEX has a handler; CHECK_NON_ZERO (checked mode only)
+        // doesn't.
         debug_assert!(
             !program.functions.iter().flat_map(|f| &f.code).any(|op| matches!(
                 op,
-                crate::opcode::Opcode::CheckIndex { .. }
-                    | crate::opcode::Opcode::CheckNonZero { .. }
+                crate::opcode::Opcode::CheckNonZero { .. }
             )),
             "the ARM64 interpreter can't run checked-mode programs: use VM::run"
         );
@@ -300,6 +302,7 @@ impl VM {
             trap::CALL_STACK_OVERFLOW => Some("call stack overflow"),
             trap::STACK_OVERFLOW => Some("stack overflow"),
             trap::ASSERTION_FAILED => Some("assertion failed"),
+            trap::INDEX_OUT_OF_BOUNDS => Some("index out of bounds"),
             _ => Some("unknown trap"),
         };
 
@@ -377,6 +380,7 @@ impl VM {
             trap::CALL_STACK_OVERFLOW => Some("call stack overflow"),
             trap::STACK_OVERFLOW => Some("stack overflow"),
             trap::ASSERTION_FAILED => Some("assertion failed"),
+            trap::INDEX_OUT_OF_BOUNDS => Some("index out of bounds"),
             _ => Some("unknown trap"),
         };
 

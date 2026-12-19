@@ -1,0 +1,48 @@
+// args: --dynamic-checks --allow-assume
+// Indexing a local array with a local index uses the stack VM's fused
+// ops; with dynamic checks they are checked too, for i32 and f32
+// elements, loads and stores. Each `assume` hides an index from the
+// safety checker.
+//
+// expected stdout:
+// compilation successful
+// 3
+// 5
+//
+// expected stderr:
+// trap: index out of bounds
+
+get(n: i32) -> i32 {
+    var a: [i32; 4]
+    var i = 0
+    while i < 4 {
+        a[i] = i
+        i = i + 1
+    }
+    var k = n
+    assume k >= 0 && k < 4
+    a[k]
+}
+
+getf(n: i32) -> f32 {
+    var a: [f32; 2]
+    a[1] = 2.5
+    var k = n
+    assume k >= 0 && k < 2
+    a[k]
+}
+
+put(n: i32) {
+    var a: [i32; 4]
+    var k = n
+    assume k >= 0 && k < 4
+    a[k] = 1
+}
+
+main {
+    print(get(3))
+    print((getf(1) * 2.0) as i32)
+    put(3)
+    put(4)
+    print(99)
+}

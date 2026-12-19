@@ -64,6 +64,11 @@ pub struct VMCodegen {
     /// traps on what the safety checker claims to rule out. For testing the
     /// checker's soundness only; see `new_checked`.
     checked: bool,
+
+    /// Emit a runtime bounds check at every array and slice index
+    /// (`Compiler::dynamic_checks`). Unlike checked mode, f32x4 lanes and
+    /// divisors stay unchecked.
+    pub dynamic_checks: bool,
 }
 
 impl Default for VMCodegen {
@@ -84,6 +89,7 @@ impl VMCodegen {
             globals: HashMap::new(),
             lambda_counter: 0,
             checked: false,
+            dynamic_checks: false,
         }
     }
 
@@ -226,6 +232,7 @@ impl VMCodegen {
             &self.globals,
         );
         translator.checked = self.checked;
+        translator.dynamic_checks = self.dynamic_checks;
         translator.translate(&mut func);
 
         // Extract debug info: register and slot names for disassembly.
@@ -496,6 +503,9 @@ struct FunctionTranslator<'a> {
 
     /// Checked mode (see `VMCodegen::checked`).
     checked: bool,
+
+    /// Dynamic bounds checks (see `VMCodegen::dynamic_checks`).
+    dynamic_checks: bool,
 }
 
 /// Convert a Lyte type to ExternTypes for FFI marshalling.
@@ -562,13 +572,16 @@ impl<'a> FunctionTranslator<'a> {
             loop_stack: Vec::new(),
             extern_funcs: Vec::new(),
             checked: false,
+            dynamic_checks: false,
         }
     }
 
-    /// In checked mode, trap unless `idx` is a valid index into a value of
-    /// type `arr_ty` held in `arr` (for a slice, the fat pointer's address).
+    /// In checked mode, or with dynamic checks for an array or slice, trap
+    /// unless `idx` is a valid index into a value of type `arr_ty` held in
+    /// `arr` (for a slice, the fat pointer's address).
     fn emit_index_check(&mut self, arr_ty: TypeID, arr: Reg, idx: Reg, func: &mut VMFunction) {
-        if !self.checked {
+        let dynamic = self.dynamic_checks && matches!(&*arr_ty, Type::Array(..) | Type::Slice(_));
+        if !self.checked && !dynamic {
             return;
         }
         let len = self.alloc_reg();

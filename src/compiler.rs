@@ -831,8 +831,9 @@ pub struct Compiler {
     pub no_recursion: bool,
     /// When true, an array index the safety checker can't prove in bounds
     /// is meant to get a runtime bounds check instead of being a compile
-    /// error (see docs/CHECKED_INDEXING.md). In progress: nothing reads it
-    /// yet, so for now it changes nothing.
+    /// error (see docs/CHECKED_INDEXING.md). In progress: every backend
+    /// except AOT checks every index, proven or not, but an index the checker
+    /// can't prove is still an error.
     pub dynamic_checks: bool,
     /// The globals the host writes (see `add_host_global`), or `None` if the
     /// host hasn't said, in which case every global is host-written.
@@ -1362,6 +1363,7 @@ impl Compiler {
             let mut jit = LLVMJIT::new();
             jit.print_ir = self.print_ir;
             jit.no_recursion = self.no_recursion;
+            jit.dynamic_checks = self.dynamic_checks;
             let entry_points = self.effective_entry_points();
             match jit.compile_and_run_multi(&self.decls, &entry_points) {
                 Ok((trap_reason, compile_time, exec_time)) => {
@@ -1403,6 +1405,12 @@ impl Compiler {
                         .into(),
                 );
             }
+            if self.dynamic_checks {
+                return Err(
+                    "--aot doesn't support --dynamic-checks yet (the bounds-check trap is unavailable at link time)"
+                        .into(),
+                );
+            }
             let entry_points = self.effective_entry_points();
             crate::llvm_aot::compile_aot(
                 &self.decls,
@@ -1423,6 +1431,7 @@ impl Compiler {
             jit.print_ir = true;
             jit.ir_only = true;
             jit.no_recursion = self.no_recursion;
+            jit.dynamic_checks = self.dynamic_checks;
             let entry_points = self.effective_entry_points();
             match jit.compile_and_run_multi(&self.decls, &entry_points) {
                 Ok(_) => {}
@@ -1442,6 +1451,7 @@ impl Compiler {
             let mut jit = JIT::default();
             jit.print_ir = self.print_ir;
             jit.no_recursion = self.no_recursion;
+            jit.dynamic_checks = self.dynamic_checks;
             if self.decls.decls.is_empty() {
                 return Err(String::from("No declarations to compile"));
             }
@@ -1465,6 +1475,7 @@ impl Compiler {
             let mut jit = JIT::default();
             jit.print_ir = self.print_ir;
             jit.no_recursion = self.no_recursion;
+            jit.dynamic_checks = self.dynamic_checks;
             if self.decls.decls.is_empty() {
                 return Err(String::from("No declarations to compile"));
             }
@@ -1518,6 +1529,7 @@ impl Compiler {
                 return Err(String::from("No declarations to compile"));
             }
             let mut codegen = VMCodegen::new();
+            codegen.dynamic_checks = self.dynamic_checks;
             let entry_points = self.effective_entry_points();
             codegen.compile_multi(&self.decls, &entry_points)
         })
@@ -1545,6 +1557,7 @@ impl Compiler {
                 return Err(String::from("No declarations to compile"));
             }
             let mut codegen = crate::stack_codegen::StackCodegen::new();
+            codegen.dynamic_checks = self.dynamic_checks;
             let entry_points = self.effective_entry_points();
             let mut program = codegen.compile_multi(&self.decls, &entry_points)?;
             // Inline trivial leaf functions (like cmp(a, b) -> a - b) so their
@@ -1584,6 +1597,7 @@ impl Compiler {
                 return Err(String::from("No declarations to compile"));
             }
             let mut codegen = crate::stack_codegen::StackCodegen::new();
+            codegen.dynamic_checks = self.dynamic_checks;
             let entry_points = self.effective_entry_points();
             codegen.compile_multi(&self.decls, &entry_points)
         })
@@ -1639,6 +1653,7 @@ impl Compiler {
                 let mut jit = crate::llvm_jit::LLVMJIT::new();
                 jit.print_ir = self.print_ir;
                 jit.no_recursion = self.no_recursion;
+                jit.dynamic_checks = self.dynamic_checks;
                 let llvm_prog = jit.compile_only(&self.decls, &entry_points)?;
                 return Ok(CompiledProgram::Llvm(llvm_prog));
             }
@@ -1646,6 +1661,7 @@ impl Compiler {
             #[cfg(not(feature = "llvm"))]
             {
                 let mut codegen = VMCodegen::new();
+                codegen.dynamic_checks = self.dynamic_checks;
                 let program = codegen.compile_multi(&self.decls, &entry_points)?;
                 let linked = LinkedProgram::from_program(&program);
                 let vm = VM::new();

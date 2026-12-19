@@ -363,6 +363,24 @@ pub fn stack_delta(op: &StackOp) -> i32 {
         | StackOp::Atan2F64D
         | StackOp::PrintF64D => 0,
 
+        // Bounds-checked indexing. The F fused variants read their operands
+        // from locals and push or pop only the float window.
+        StackOp::CheckedFusedAddrGetSliceLoad32F(_, _)
+        | StackOp::CheckedFusedAddrGetSliceStore32F(_, _)
+        | StackOp::CheckedFusedTeeSliceStore32F(_, _, _)
+        | StackOp::CheckedFusedLocalArrayLoad32F(_, _, _)
+        | StackOp::CheckedFusedLocalArrayStore32F(_, _, _) => 0,
+        StackOp::CheckedSliceLoad32
+        | StackOp::CheckedSliceIndexAddr(_)
+        | StackOp::CheckedArrayIndexAddr(_, _) => -1,
+        StackOp::CheckedSliceStore32 => -3,
+        StackOp::CheckedSliceLoad32F | StackOp::CheckedSliceStore32F => -2,
+        StackOp::CheckedFusedAddrGetSliceLoad32(_, _)
+        | StackOp::CheckedFusedLocalArrayLoad32(_, _, _) => 1,
+        StackOp::CheckedFusedAddrGetSliceStore32(_, _)
+        | StackOp::CheckedFusedTeeSliceStore32(_, _, _)
+        | StackOp::CheckedFusedLocalArrayStore32(_, _, _) => -1,
+
         // d-window → int window: push 1 to the int window.
         StackOp::DEqD
         | StackOp::DNeD
@@ -557,7 +575,10 @@ pub fn float_stack_delta(op: &StackOp) -> i32 {
         | StackOp::FusedGetGetFMulSum8F(_, _)
         | StackOp::FusedAddrLoad32OffF(_, _)
         | StackOp::FusedAddrGetSliceLoad32F(_, _)
-        | StackOp::FusedLocalArrayLoad32F(_, _) => 1,
+        | StackOp::FusedLocalArrayLoad32F(_, _)
+        | StackOp::CheckedSliceLoad32F
+        | StackOp::CheckedFusedAddrGetSliceLoad32F(_, _)
+        | StackOp::CheckedFusedLocalArrayLoad32F(_, _, _) => 1,
 
         // Pops
         StackOp::LocalSetF(_)
@@ -567,6 +588,10 @@ pub fn float_stack_delta(op: &StackOp) -> i32 {
         | StackOp::FusedAddrGetSliceStore32F(_, _)
         | StackOp::FusedTeeSliceStore32F(_, _, _)
         | StackOp::FusedLocalArrayStore32F(_, _)
+        | StackOp::CheckedSliceStore32F
+        | StackOp::CheckedFusedAddrGetSliceStore32F(_, _)
+        | StackOp::CheckedFusedTeeSliceStore32F(_, _, _)
+        | StackOp::CheckedFusedLocalArrayStore32F(_, _, _)
         | StackOp::FusedF32ConstFGtJumpIfZeroF(_, _) => -1,
 
         // Direct local compare/jump doesn't touch the float window.

@@ -175,6 +175,22 @@ extern "C" {
     fn op_print_i32();
     fn op_putc();
     fn op_assert();
+    fn op_checked_slice_load32();
+    fn op_checked_slice_store32();
+    fn op_checked_slice_load32_f();
+    fn op_checked_slice_store32_f();
+    fn op_checked_fused_addr_get_sload32();
+    fn op_checked_fused_addr_get_sstore32();
+    fn op_checked_fused_addr_get_sload32_f();
+    fn op_checked_fused_addr_get_sstore32_f();
+    fn op_checked_fused_tee_sstore32();
+    fn op_checked_fused_tee_sstore32_f();
+    fn op_checked_fused_local_array_load32();
+    fn op_checked_fused_local_array_store32();
+    fn op_checked_fused_local_array_load32_f();
+    fn op_checked_fused_local_array_store32_f();
+    fn op_checked_slice_index_addr();
+    fn op_checked_array_index_addr();
     fn op_get_closure_ptr();
     fn op_fused_get_get_fadd_set();
     fn op_fused_get_get_fsub_set();
@@ -508,6 +524,38 @@ fn handler_for(op: &StackOp) -> *const () {
         StackOp::PrintI32 => op_print_i32 as *const (),
         StackOp::Putc => op_putc as *const (),
         StackOp::Assert => op_assert as *const (),
+        StackOp::CheckedSliceLoad32 => op_checked_slice_load32 as *const (),
+        StackOp::CheckedSliceStore32 => op_checked_slice_store32 as *const (),
+        StackOp::CheckedSliceLoad32F => op_checked_slice_load32_f as *const (),
+        StackOp::CheckedSliceStore32F => op_checked_slice_store32_f as *const (),
+        StackOp::CheckedFusedAddrGetSliceLoad32(_, _) => op_checked_fused_addr_get_sload32 as *const (),
+        StackOp::CheckedFusedAddrGetSliceStore32(_, _) => {
+            op_checked_fused_addr_get_sstore32 as *const ()
+        }
+        StackOp::CheckedFusedAddrGetSliceLoad32F(_, _) => {
+            op_checked_fused_addr_get_sload32_f as *const ()
+        }
+        StackOp::CheckedFusedAddrGetSliceStore32F(_, _) => {
+            op_checked_fused_addr_get_sstore32_f as *const ()
+        }
+        StackOp::CheckedFusedTeeSliceStore32(_, _, _) => op_checked_fused_tee_sstore32 as *const (),
+        StackOp::CheckedFusedTeeSliceStore32F(_, _, _) => {
+            op_checked_fused_tee_sstore32_f as *const ()
+        }
+        StackOp::CheckedFusedLocalArrayLoad32(_, _, _) => {
+            op_checked_fused_local_array_load32 as *const ()
+        }
+        StackOp::CheckedFusedLocalArrayStore32(_, _, _) => {
+            op_checked_fused_local_array_store32 as *const ()
+        }
+        StackOp::CheckedFusedLocalArrayLoad32F(_, _, _) => {
+            op_checked_fused_local_array_load32_f as *const ()
+        }
+        StackOp::CheckedFusedLocalArrayStore32F(_, _, _) => {
+            op_checked_fused_local_array_store32_f as *const ()
+        }
+        StackOp::CheckedSliceIndexAddr(_) => op_checked_slice_index_addr as *const (),
+        StackOp::CheckedArrayIndexAddr(_, _) => op_checked_array_index_addr as *const (),
         StackOp::GetClosurePtr => op_get_closure_ptr as *const (),
         StackOp::FusedGetGetFAddSet(_, _, _) => op_fused_get_get_fadd_set as *const (),
         StackOp::FusedGetGetFSubSet(_, _, _) => op_fused_get_get_fsub_set as *const (),
@@ -773,6 +821,19 @@ fn encode_imm(op: &StackOp, func_idx: u32) -> [u64; 3] {
             [*n as u64, 0, 0]
         }
         StackOp::SliceEq(n) | StackOp::SliceNe(n) => [*n as u64, 0, 0],
+        StackOp::CheckedFusedAddrGetSliceLoad32(a, b)
+        | StackOp::CheckedFusedAddrGetSliceStore32(a, b)
+        | StackOp::CheckedFusedAddrGetSliceLoad32F(a, b)
+        | StackOp::CheckedFusedAddrGetSliceStore32F(a, b) => [*a as u64, *b as u64, 0],
+        StackOp::CheckedFusedTeeSliceStore32(n, s, i) => [*n as u64, *s as u64, *i as u64],
+        // The F tee target is a byte offset, as for FusedTeeSliceStore32F.
+        StackOp::CheckedFusedTeeSliceStore32F(n, s, i) => [(*n as u64) * 8, *s as u64, *i as u64],
+        StackOp::CheckedFusedLocalArrayLoad32(s, i, n)
+        | StackOp::CheckedFusedLocalArrayStore32(s, i, n)
+        | StackOp::CheckedFusedLocalArrayLoad32F(s, i, n)
+        | StackOp::CheckedFusedLocalArrayStore32F(s, i, n) => [*s as u64, *i as u64, *n as u64],
+        StackOp::CheckedSliceIndexAddr(size) => [*size as u64, 0, 0],
+        StackOp::CheckedArrayIndexAddr(n, size) => [*n as u64, *size as u64, 0],
         StackOp::Jump(off) | StackOp::JumpIfZero(off) | StackOp::JumpIfNotZero(off) => {
             [*off as i64 as u64, 0, 0]
         }

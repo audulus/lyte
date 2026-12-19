@@ -42,6 +42,14 @@ unsafe extern "C" fn llvm_lyte_assert_trap(globals: *mut u8) {
     longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
 }
 
+/// Called when a runtime bounds check fails (only emitted with dynamic
+/// checks). Same trap path as the assert helper.
+unsafe extern "C" fn llvm_lyte_index_trap(globals: *mut u8) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_INDEX_OUT_OF_BOUNDS;
+    longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
+}
+
 /// Called when the call-depth counter goes negative — i.e. recursion
 /// has exceeded MAX_CALL_DEPTH. Same trap path as the assert helper.
 unsafe extern "C" fn llvm_lyte_stack_overflow_trap(globals: *mut u8) {
@@ -438,6 +446,9 @@ pub struct LLVMJIT {
     /// When true, skip emission of call-depth prologue/epilogue. Requires
     /// the safety checker to have rejected recursion.
     pub no_recursion: bool,
+    /// Emit a runtime bounds check at every array and slice index
+    /// (`Compiler::dynamic_checks`).
+    pub dynamic_checks: bool,
 }
 
 /// Compile entry points and prepare the LLVM module (shared by compile_and_run and compile-only).
@@ -448,9 +459,17 @@ fn compile_with_context<'ctx>(
     entry_points: &[Name],
     print_ir: bool,
     no_recursion: bool,
+    dynamic_checks: bool,
 ) -> Result<(LLVMJITState<'ctx>, Duration), String> {
-    let (state, build_elapsed) =
-        build_module(context, decls, entry_points, print_ir, no_recursion, None)?;
+    let (state, build_elapsed) = build_module(
+        context,
+        decls,
+        entry_points,
+        print_ir,
+        no_recursion,
+        dynamic_checks,
+        None,
+    )?;
     let opt_start = Instant::now();
     let machine = make_host_target_machine(CodeModel::JITDefault)?;
     run_default_passes(&state.module, &machine)?;
@@ -469,6 +488,7 @@ pub(crate) fn build_module<'ctx>(
     entry_points: &[Name],
     print_ir: bool,
     no_recursion: bool,
+    dynamic_checks: bool,
     aot: Option<AotConfig>,
 ) -> Result<(LLVMJITState<'ctx>, Duration), String> {
     let mut state = LLVMJITState {
@@ -481,6 +501,7 @@ pub(crate) fn build_module<'ctx>(
         lambda_counter: 0,
         print_ir,
         no_recursion,
+        dynamic_checks,
         extern_fns: Vec::new(),
         aot,
     };
@@ -599,9 +620,16 @@ fn compile_and_run_with_context(
     print_ir: bool,
     ir_only: bool,
     no_recursion: bool,
+    dynamic_checks: bool,
 ) -> Result<(u32, Duration, Duration), String> {
-    let (state, compile_elapsed) =
-        compile_with_context(context, decls, entry_points, print_ir, no_recursion)?;
+    let (state, compile_elapsed) = compile_with_context(
+        context,
+        decls,
+        entry_points,
+        print_ir,
+        no_recursion,
+        dynamic_checks,
+    )?;
 
     if ir_only {
         return Ok((crate::cancel::TRAP_NONE, compile_elapsed, Duration::ZERO));
@@ -692,6 +720,7 @@ impl LLVMJIT {
             print_ir: false,
             ir_only: false,
             no_recursion: false,
+            dynamic_checks: false,
         }
     }
 
@@ -716,6 +745,7 @@ impl LLVMJIT {
             entry_points,
             self.print_ir,
             self.no_recursion,
+            self.dynamic_checks,
         )?;
 
         let ee = state
@@ -778,6 +808,7 @@ impl LLVMJIT {
             self.print_ir,
             self.ir_only,
             self.no_recursion,
+            self.dynamic_checks,
         )
     }
 }
@@ -803,6 +834,8 @@ pub(crate) struct LLVMJITState<'ctx> {
     pub(crate) print_ir: bool,
     /// When true, skip emission of call-depth prologue/epilogue.
     pub(crate) no_recursion: bool,
+    /// When true, emit a runtime bounds check at every array and slice index.
+    pub(crate) dynamic_checks: bool,
     /// External function names and addresses, to be mapped after EE creation.
     /// We store names (not FunctionValues) because LLVM optimization passes may
     /// delete unused declarations, invalidating FunctionValue pointers.
@@ -1479,6 +1512,61 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
         self.builder().position_at_end(cont_bb);
     }
 
+    /// With dynamic checks on, call llvm_lyte_index_trap (which longjmps out)
+    /// unless `idx` is below the length of `arr`: the array's static length,
+    /// or the length field of the slice whose fat pointer `arr` is. The
+    /// compare is unsigned, so a negative i32 index traps too.
+    fn emit_index_check(&mut self, arr: PointerValue<'ctx>, idx: IntValue<'ctx>, arr_ty: TypeID) {
+        if !self.state.dynamic_checks {
+            return;
+        }
+        let len = match &*arr_ty {
+            crate::Type::Array(_, size) => self.i32_ty().const_int(size.known() as u64, false),
+            crate::Type::Slice(_) => {
+                let len_ptr = self.ptr_at_offset(arr, 8);
+                self.builder()
+                    .build_load(self.i32_ty(), len_ptr, "slice_len")
+                    .unwrap()
+                    .into_int_value()
+            }
+            _ => return,
+        };
+        let out_of_bounds = self
+            .builder()
+            .build_int_compare(IntPredicate::UGE, idx, len, "index_oob")
+            .unwrap();
+        let trap_bb = self.append_bb("index_trap");
+        let cont_bb = self.append_bb("index_ok");
+        self.builder()
+            .build_conditional_branch(out_of_bounds, trap_bb, cont_bb)
+            .unwrap();
+
+        self.builder().position_at_end(trap_bb);
+        let trap_ty = self
+            .ctx()
+            .void_type()
+            .fn_type(&[self.ptr_ty().into()], false);
+        let trap_fn = self.state.get_or_declare_extern(
+            "__llvm_lyte_index_trap",
+            trap_ty,
+            llvm_lyte_index_trap as *const () as usize,
+        );
+        // Lets LLVM lay the trap path out of line.
+        for attr in ["cold", "noreturn"] {
+            let kind = inkwell::attributes::Attribute::get_named_enum_kind_id(attr);
+            trap_fn.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.ctx().create_enum_attribute(kind, 0),
+            );
+        }
+        self.builder()
+            .build_call(trap_fn, &[self.globals_base.into()], "")
+            .unwrap();
+        self.builder().build_unreachable().unwrap();
+
+        self.builder().position_at_end(cont_bb);
+    }
+
     /// Give this function's cost back to the call-depth budget before
     /// returning so it reflects current recursion (not total call count).
     fn emit_call_depth_release(&mut self) {
@@ -1893,6 +1981,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 let lhs_ty = decl.types[*lhs_id];
                 let lhs_ptr = self.translate_lvalue(*lhs_id, decl);
                 let idx_val = self.translate_expr(*idx_id, decl).into_int_value();
+                self.emit_index_check(lhs_ptr, idx_val, lhs_ty);
                 self.compute_array_elem_ptr(lhs_ptr, lhs_ty, idx_val)
             }
             _ => self.translate_expr(expr, decl).into_pointer_value(),
@@ -2238,6 +2327,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
 
                 let lhs_val = self.translate_expr(lhs_id, decl).into_pointer_value();
                 let rhs_val = self.translate_expr(rhs_id, decl).into_int_value();
+                self.emit_index_check(lhs_val, rhs_val, lhs_ty);
                 let elem_ptr = self.compute_array_elem_ptr(lhs_val, lhs_ty, rhs_val);
                 let result_ty = decl.types[expr];
                 if is_indirect(result_ty) {
@@ -2981,8 +3071,11 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                         decl.arena[lhs_id]
                     );
                 }
-                let lhs_addr = self.translate_lvalue(lhs_id, decl);
+                // The value is evaluated before the place it goes, as in the
+                // VM backends, so side effects (and a failed bounds check on
+                // the place) happen in the same order on every backend.
                 let rhs_val = self.translate_expr(rhs_id, decl);
+                let lhs_addr = self.translate_lvalue(lhs_id, decl);
                 let rhs_val = self.wrap_for_expected_slice(rhs_val, t, rhs_id, decl);
                 self.gen_copy(t, lhs_addr, rhs_val);
                 rhs_val

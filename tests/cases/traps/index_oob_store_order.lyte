@@ -1,0 +1,28 @@
+// args: --dynamic-checks --allow-assume
+// A failed bounds check on the target of an assignment fires after the
+// value is evaluated, on every backend: `val` prints before the trap, for
+// a slice and for an array.
+//
+// expected stdout:
+// compilation successful
+// 2
+//
+// expected stderr:
+// trap: index out of bounds
+
+var g: [i32; 4]
+
+val() -> i32 {
+    print(2)
+    5
+}
+
+put(i: i32) {
+    assume i >= 0 && i < 4
+    g[i] = val()
+}
+
+main {
+    put(4)
+    print(99)
+}

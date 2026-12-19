@@ -1,0 +1,23 @@
+// args: --dynamic-checks --allow-assume
+// With dynamic checks, writing a global array past its end traps.
+//
+// expected stdout:
+// compilation successful
+// 7
+//
+// expected stderr:
+// trap: index out of bounds
+
+var g: [i32; 4]
+
+put(i: i32) {
+    assume i >= 0 && i < 4
+    g[i] = 7
+}
+
+main {
+    put(3)
+    print(g[3])
+    put(4)
+    print(99)
+}

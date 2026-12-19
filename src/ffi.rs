@@ -286,8 +286,10 @@ pub unsafe extern "C" fn lyte_compiler_set_init_entry(
 
 /// Choose whether an array index the safety checker can't prove in bounds
 /// gets a runtime bounds check (`enabled`) or is a compile error (the
-/// default). See docs/CHECKED_INDEXING.md. In progress: the setting is
-/// stored but currently has no effect. Call before lyte_compiler_check or
+/// default). See docs/CHECKED_INDEXING.md. In progress: with it on, every
+/// index is checked at runtime (a failed check stops the call like a failed
+/// assert, with TRAP_INDEX_OUT_OF_BOUNDS), but an index the checker can't prove is still
+/// a compile error. Call before lyte_compiler_check or
 /// lyte_compiler_compile. Returns true on success.
 #[no_mangle]
 pub unsafe extern "C" fn lyte_compiler_set_dynamic_checks(

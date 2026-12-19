@@ -60,6 +60,7 @@
 .set TRAP_CALL_STACK_OVERFLOW, 1
 .set TRAP_STACK_OVERFLOW,      2
 .set TRAP_ASSERTION_FAILED,    3
+.set TRAP_INDEX_OUT_OF_BOUNDS, 4
 
 // Maximum call stack depth (must match MAX_CALL_DEPTH in vm_arm64.rs).
 .set MAX_CALL_DEPTH,      4096
@@ -1575,6 +1576,25 @@ Lassert_fail:
     b       Lexit
 
 // =============================================================================
+// 190: CHECK_INDEX — trap unless regs[A] < regs[B] (unsigned)
+// ABC: A=index, B=len
+// =============================================================================
+Lop_check_index:
+    extract_a w0
+    extract_b w1
+    ldr     x2, [x20, x0, lsl #3]      // index
+    ldr     x3, [x20, x1, lsl #3]      // len
+    cmp     x2, x3
+    b.hs    Lindex_out_of_bounds        // unsigned: a negative index traps too
+    next
+Lindex_out_of_bounds:
+    // Decoded by run_asm into vm.trap = "index out of bounds".
+    mov     x0, #TRAP_INDEX_OUT_OF_BOUNDS
+    str     x0, [x24, #CTX_TRAP_REASON]
+    mov     x0, #0
+    b       Lexit
+
+// =============================================================================
 // 84: PUTC
 // =============================================================================
 Lop_putc:
@@ -2446,8 +2466,9 @@ Ljump_table:
     .quad Lop_ptr_add           // 187: PTR_ADD
     .quad Lop_ptr_mul           // 188: PTR_MUL
     .quad Lop_ptr_add_imm       // 189: PTR_ADD_IMM
-    // 190-255: invalid
-    .fill 66, 8, 0             // will be Lop_invalid pointers
+    .quad Lop_check_index       // 190: CHECK_INDEX
+    // 191-255: invalid
+    .fill 65, 8, 0             // will be Lop_invalid pointers
     // Actually we need the address of Lop_invalid, but .fill with a symbol
-    // isn't possible. We handle this by checking tag < 190 in dispatch,
+    // isn't possible. We handle this by checking tag < 191 in dispatch,
     // or just let the zero address fault (which is fine for invalid opcodes).

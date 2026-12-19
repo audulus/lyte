@@ -258,6 +258,49 @@ pub enum StackOp {
     /// Pop, panic if zero.
     Assert,
 
+    // === Bounds-checked indexing (emitted only with dynamic checks) ===
+    //
+    // Each does what the op without `Checked` in its name does, after
+    // trapping with "index out of bounds" unless the index is below the
+    // length: the slice's length field, or the immediate `n` for a local
+    // array. The compare is unsigned, so a negative index traps too.
+    /// Checked `SliceLoad32`.
+    CheckedSliceLoad32,
+    /// Checked `SliceStore32`.
+    CheckedSliceStore32,
+    /// Checked `SliceLoad32F`.
+    CheckedSliceLoad32F,
+    /// Checked `SliceStore32F`.
+    CheckedSliceStore32F,
+    /// Checked `FusedAddrGetSliceLoad32(slot, idx_local)`.
+    CheckedFusedAddrGetSliceLoad32(u32, u32),
+    /// Checked `FusedAddrGetSliceStore32(slot, idx_local)`.
+    CheckedFusedAddrGetSliceStore32(u32, u32),
+    /// Checked `FusedAddrGetSliceLoad32F(slot, idx_local)`.
+    CheckedFusedAddrGetSliceLoad32F(u32, u32),
+    /// Checked `FusedAddrGetSliceStore32F(slot, idx_local)`.
+    CheckedFusedAddrGetSliceStore32F(u32, u32),
+    /// Checked `FusedTeeSliceStore32(tee_local, slot, idx_local)`.
+    CheckedFusedTeeSliceStore32(u32, u32, u32),
+    /// Checked `FusedTeeSliceStore32F(tee_local, slot, idx_local)`.
+    CheckedFusedTeeSliceStore32F(u32, u32, u32),
+    /// Checked `FusedLocalArrayLoad32(slot, idx_local)`; the third
+    /// immediate is the array's length.
+    CheckedFusedLocalArrayLoad32(u32, u32, u32),
+    /// Checked `FusedLocalArrayStore32(slot, idx_local)`, with length.
+    CheckedFusedLocalArrayStore32(u32, u32, u32),
+    /// Checked `FusedLocalArrayLoad32F(slot, idx_local)`, with length.
+    CheckedFusedLocalArrayLoad32F(u32, u32, u32),
+    /// Checked `FusedLocalArrayStore32F(slot, idx_local)`, with length.
+    CheckedFusedLocalArrayStore32F(u32, u32, u32),
+    /// Pop index, pop a slice's fat pointer, push the address of element
+    /// `index` (data + index * elem_size), checked against the slice's
+    /// length.
+    CheckedSliceIndexAddr(u32),
+    /// Pop index, pop an array's base address, push base + index *
+    /// elem_size, checked against the length. Immediates: (len, elem_size).
+    CheckedArrayIndexAddr(u32, u32),
+
     /// Push the closure pointer set by the most recent CallClosure.
     GetClosurePtr,
 
@@ -919,6 +962,44 @@ impl fmt::Display for StackOp {
             StackOp::PrintI32 => write!(f, "debug.print_i32"),
             StackOp::Putc => write!(f, "debug.putc"),
             StackOp::Assert => write!(f, "debug.assert"),
+            StackOp::CheckedSliceLoad32 => write!(f, "checked.slice.load32"),
+            StackOp::CheckedSliceStore32 => write!(f, "checked.slice.store32"),
+            StackOp::CheckedSliceLoad32F => write!(f, "fw.checked.slice.load32"),
+            StackOp::CheckedSliceStore32F => write!(f, "fw.checked.slice.store32"),
+            StackOp::CheckedFusedAddrGetSliceLoad32(s, i) => {
+                write!(f, "checked.fused.addr_get_sload32 {} {}", s, i)
+            }
+            StackOp::CheckedFusedAddrGetSliceStore32(s, i) => {
+                write!(f, "checked.fused.addr_get_sstore32 {} {}", s, i)
+            }
+            StackOp::CheckedFusedAddrGetSliceLoad32F(s, i) => {
+                write!(f, "fw.checked.fused.addr_get_sload32 {} {}", s, i)
+            }
+            StackOp::CheckedFusedAddrGetSliceStore32F(s, i) => {
+                write!(f, "fw.checked.fused.addr_get_sstore32 {} {}", s, i)
+            }
+            StackOp::CheckedFusedTeeSliceStore32(n, s, i) => {
+                write!(f, "checked.fused.tee_sstore32 {} {} {}", n, s, i)
+            }
+            StackOp::CheckedFusedTeeSliceStore32F(n, s, i) => {
+                write!(f, "fw.checked.fused.tee_sstore32 {} {} {}", n, s, i)
+            }
+            StackOp::CheckedFusedLocalArrayLoad32(s, i, n) => {
+                write!(f, "checked.fused.local_array_load32 {} {} {}", s, i, n)
+            }
+            StackOp::CheckedFusedLocalArrayStore32(s, i, n) => {
+                write!(f, "checked.fused.local_array_store32 {} {} {}", s, i, n)
+            }
+            StackOp::CheckedFusedLocalArrayLoad32F(s, i, n) => {
+                write!(f, "fw.checked.fused.local_array_load32 {} {} {}", s, i, n)
+            }
+            StackOp::CheckedFusedLocalArrayStore32F(s, i, n) => {
+                write!(f, "fw.checked.fused.local_array_store32 {} {} {}", s, i, n)
+            }
+            StackOp::CheckedSliceIndexAddr(size) => write!(f, "checked.slice.index_addr {}", size),
+            StackOp::CheckedArrayIndexAddr(n, size) => {
+                write!(f, "checked.array.index_addr {} {}", n, size)
+            }
             StackOp::GetClosurePtr => write!(f, "get_closure_ptr"),
             StackOp::FusedGetGetIAdd(a, b) => write!(f, "fused.get_get_iadd {} {}", a, b),
             StackOp::FusedGetGetILt(a, b) => write!(f, "fused.get_get_ilt {} {}", a, b),

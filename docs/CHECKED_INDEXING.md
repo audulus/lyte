@@ -33,13 +33,23 @@ than a built-in one in two ways:
    If `delay > len`, the tap reads silence and nothing reports it.
    `write_delay` drops out-of-range writes the same way.
 
-2. **They are slower.** In the register VM, the guard
-   `i >= 0 && i < len && i < b.len` takes 7 dispatched instructions
-   (`LoadImm, ILe, ILt, And, Load32Off, ILt, And, JumpIfZero`) before the
-   `SliceLoad32`. A checked `SliceLoad32` would be one unsigned compare inside
-   the handler, with no extra dispatch.
+2. **They are slower.** On the stack VM, which Audulus runs on iOS, the
+   guard `i >= 0 && i < len && i < b.len` takes 11 dispatched instructions
+   (`local.get, i64.const, i64.ge_s, fused.get_get_ilt, i64.and, local.get,
+   local.get, i32.load, i64.lt_s, i64.and, jump_if_zero`) before the load.
+   In the register VM it takes 7. A built-in check is one unsigned compare.
 
-Today the backends emit unchecked loads and rely entirely on the static proof.
+Before this work the backends emitted unchecked loads and relied entirely on
+the static proof.
+
+## Which backends matter
+
+`build-xcframework.sh` and the `LyteProgram` variants in `src/ffi.rs` decide
+what Audulus runs: the **LLVM JIT** on macOS and the **stack VM** (the C
+interpreter in `stack_interp.c`) on iOS and the simulator. The Cranelift JIT
+and the register VM (Rust interpreter and `vm_arm64.S`) back the CLI, the
+golden tests and the FFI build with neither LLVM nor iOS. All five are
+covered, since the golden tests run every program on each of them.
 
 ## The idea
 
@@ -169,18 +179,72 @@ prefer a per-script pragma over a host-only setting.
 
 1. Add the option (CLI flag and FFI compile option), threaded through to the
    compiler and backends. With it off, nothing changes.
-2. Trap code and the location plumbing, plus checked lowering in the
-   Cranelift JIT and the register VM, with the side table set to "check
-   everything". It is safe on its own and lets you measure the worst case on
-   the benchmarks.
-3. The checker clears bits for proven sites. In dynamic mode, the
-   `--bytecode` and benchmark results should then match the default mode
-   wherever the checker already proves everything.
+2. Trap code, plus checked lowering in every backend, checking every index.
+   It is safe on its own and measures the worst case. **Done** (see
+   "Step 2 as built" below).
+3. The side table: the checker clears bits for proven sites, and the
+   backends read them. In dynamic mode, the `--bytecode` and benchmark
+   results should then match the default mode wherever the checker already
+   proves everything.
 4. In dynamic mode, downgrade bounds errors to hints.
 5. `require` becomes a call-site `Assert` when unproven in dynamic mode.
-6. The stack VM and LLVM backends.
+6. Trap locations (which index failed).
 7. `--verify-proofs` and the fuzzer changes.
 8. Division by zero, once that decision is made.
+9. AOT support: the trap needs a helper the host links in.
+
+## Step 2 as built
+
+Where it differs from the sketch above:
+
+- **No side table yet.** With dynamic checks on, every index is checked,
+  proven or not. The table only matters once the checker fills it (step 3).
+- **No trap location yet.** The trap reports only "index out of bounds",
+  like the existing assertion trap.
+- **Trap code:** `TRAP_INDEX_OUT_OF_BOUNDS = 4`, mirrored in `vm_arm64.S`,
+  `vm_arm64.rs`, `stack_interp.h`, and `trap_reason_message`.
+- **Cranelift and LLVM:** `icmp uge` against the static length or the
+  slice's length field, branching to a cold block that calls a trap helper
+  (marked `cold` and `noreturn` for LLVM).
+- **Register VM:** the `CheckIndex { idx, len }` op that checked mode
+  (`--checked`, for the soundness fuzzer) already emits, after a `LoadImm`
+  (arrays) or `Load32Off 8` (slices). Dynamic checks reuse checked mode's
+  index checks but not its divisor or f32x4 lane checks, and the ARM64
+  interpreter now implements `CheckIndex` too. The fused `SliceLoad32` /
+  `SliceStore32` still follow it, so the check costs two dispatches. Checked
+  twins of the slice ops would cost none.
+- **Stack VM:** the check is part of the indexing op, so it costs no extra
+  dispatch. Every index op has a `Checked*` twin that compares inside the
+  handler: the slice loads and stores (`checked.slice.load32` and the rest),
+  the fused slice and local-array ops (the local-array ones carry the length
+  as a third immediate), and the tee-store fusion the optimizer forms. The
+  general path (wider elements, structs) uses `checked.slice.index_addr` and
+  `checked.array.index_addr`, which replace `load64, i64.const, ptr.mul,
+  ptr.add` with one op. The Rust `StackVM`, which implements no fused ops,
+  implements only the unfused checked ones.
+- **AOT** refuses `--dynamic-checks`: the trap helper isn't available at
+  link time.
+- **Tests:** `tests/cases/traps/index_oob_*.lyte` cover slice and array
+  reads and writes, negative indices, wider elements and nested arrays, on
+  all five backends. They use `assume` to get a bad index past the checker,
+  since unproven indices are still errors until step 4. Running the whole
+  golden suite with `--dynamic-checks` forced on gave the same output on
+  every backend, except for the tests that print bytecode or IR.
+
+Worst case, every index checked (release build, best of 3, Apple Silicon;
+stack VM best of 5, after fusing its checks; before that it was +17% and
++9%):
+
+| Backend | fft | sort |
+|---|---|---|
+| LLVM | 30 → 32 ms (+7%) | 21 → 22 ms (+5%) |
+| Cranelift | 87 → 93 ms (+7%) | 38 → 38 ms (0%) |
+| Stack VM | 450 → 465 ms (+3%) | 90 → 91 ms (+1%) |
+| asm VM | 452 → 568 ms (+26%) | 66 → 85 ms (+29%) |
+| Rust VM | 681 → 1023 ms (+50%) | 87 → 136 ms (+56%) |
+
+The checker proves every index in both benchmarks, so step 3 should bring
+these back to the default mode's times.
 
 ## Open questions
 

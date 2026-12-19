@@ -71,7 +71,8 @@ struct Args {
 
     /// Give array indices the safety checker can't prove in bounds a
     /// runtime bounds check instead of rejecting them (see
-    /// docs/CHECKED_INDEXING.md). In progress: currently has no effect.
+    /// docs/CHECKED_INDEXING.md). In progress: every index is checked at
+    /// runtime, but unproven indices are still rejected.
     #[clap(long)]
     dynamic_checks: bool,
 

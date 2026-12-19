@@ -168,6 +168,8 @@ pub fn compile_aot(
         // AOT requires no_recursion: the call-depth check refers to a Rust
         // trap helper that isn't available at link time.
         /* no_recursion */ true,
+        // Dynamic checks need a trap helper too; compile_aot refuses them.
+        /* dynamic_checks */ false,
         Some(AotConfig {
             prefix: prefix.to_string(),
         }),

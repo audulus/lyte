@@ -335,8 +335,9 @@ pub(crate) mod tags {
     pub const PTR_ADD: u8 = 187;
     pub const PTR_MUL: u8 = 188;
     pub const PTR_ADD_IMM: u8 = 189; // ABC: A=dst, B=src, C=imm (i8)
-    // Checked mode only (see `Opcode::CheckIndex`). The ARM64 interpreter
-    // has no handlers for these: run checked programs on `VM::run`.
+    // Checked mode and dynamic checks only (see `Opcode::CheckIndex`). The
+    // ARM64 interpreter implements CHECK_INDEX but not CHECK_NON_ZERO: run
+    // checked-mode programs on `VM::run`.
     pub const CHECK_INDEX: u8 = 190; // AB: A=idx, B=len
     pub const CHECK_NON_ZERO: u8 = 191; // A: A=src
 }

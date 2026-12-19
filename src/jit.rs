@@ -63,6 +63,14 @@ unsafe extern "C" fn lyte_assert_trap(globals: *mut u8) {
     longjmp(globals.add(JMPBUF_OFFSET), 1);
 }
 
+/// Called from JIT-generated code when a runtime bounds check fails
+/// (only emitted with dynamic checks).
+unsafe extern "C" fn lyte_index_trap(globals: *mut u8) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_INDEX_OUT_OF_BOUNDS;
+    longjmp(globals.add(JMPBUF_OFFSET), 1);
+}
+
 /// Called from JIT-generated code to compare two slices by contents.
 /// Each slice is a fat pointer: data_ptr (8 bytes) + len (4 bytes).
 /// Returns 1 if equal, 0 if not.
@@ -107,6 +115,10 @@ pub struct JIT {
     /// the safety checker to have rejected recursion.
     pub no_recursion: bool,
 
+    /// Emit a runtime bounds check at every array and slice index
+    /// (`Compiler::dynamic_checks`).
+    pub dynamic_checks: bool,
+
     /// Counter for generating unique lambda names.
     lambda_counter: usize,
 }
@@ -146,6 +158,7 @@ impl Default for JIT {
             globals_size: 0,
             print_ir: false,
             no_recursion: false,
+            dynamic_checks: false,
             lambda_counter: 0,
         }
     }
@@ -403,6 +416,7 @@ impl JIT {
             &mut self.lambda_counter,
             self.no_recursion,
         );
+        trans.dynamic_checks = self.dynamic_checks;
 
         // Set up captured variables from the closure pointer.
         if let Some(closure_ptr_val) = closure_ptr {
@@ -613,6 +627,9 @@ struct FunctionTranslator<'a> {
     /// When true, skip emission of call-depth prologue/epilogue.
     no_recursion: bool,
 
+    /// Emit a runtime bounds check at every array and slice index.
+    dynamic_checks: bool,
+
     /// How much of the call-depth budget this function's frame takes; see
     /// `crate::cancel::call_depth_cost`. Set in `translate_fn`.
     call_depth_cost: i32,
@@ -653,6 +670,7 @@ impl<'a> FunctionTranslator<'a> {
             lambda_counter,
             loop_stack: Vec::new(),
             no_recursion,
+            dynamic_checks: false,
             call_depth_cost: 1,
             elidable_lets: HashSet::new(),
             lambda_referenced: HashSet::new(),
@@ -720,6 +738,48 @@ impl<'a> FunctionTranslator<'a> {
         // The trap helper longjmps and never returns. The jump below is
         // unreachable but keeps the IR well-formed.
         self.builder.ins().jump(continue_block, &[]);
+
+        self.builder.switch_to_block(continue_block);
+        self.builder.seal_block(continue_block);
+    }
+
+    /// With dynamic checks on, longjmp out via lyte_index_trap unless
+    /// `idx` is below the length of `arr`: the array's static length, or the
+    /// length field of the slice whose fat pointer `arr` is. The compare is
+    /// unsigned, so a negative i32 index traps too.
+    fn emit_index_check(&mut self, arr: Value, idx: Value, arr_ty: &crate::Type) {
+        if !self.dynamic_checks {
+            return;
+        }
+        let len = match arr_ty {
+            crate::Type::Array(_, size) => self.builder.ins().iconst(I32, size.known() as i64),
+            crate::Type::Slice(_) => self.builder.ins().load(I32, MemFlagsData::new(), arr, 8),
+            _ => return,
+        };
+        let out_of_bounds = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, idx, len);
+        let trap_block = self.builder.create_block();
+        let continue_block = self.builder.create_block();
+        self.builder.set_cold_block(trap_block);
+        self.builder
+            .ins()
+            .brif(out_of_bounds, trap_block, &[], continue_block, &[]);
+
+        self.builder.switch_to_block(trap_block);
+        self.builder.seal_block(trap_block);
+        let base = self.globals_base.expect("globals_base not set");
+        let fn_ptr = self
+            .builder
+            .ins()
+            .iconst(I64, lyte_index_trap as *const () as usize as i64);
+        let mut sig = self.module.make_signature();
+        sig.params.push(AbiParam::new(I64));
+        let sref = self.builder.import_signature(sig);
+        self.builder.ins().call_indirect(sref, fn_ptr, &[base]);
+        // The trap helper longjmps and never returns.
+        self.builder.ins().trap(TrapCode::user(1).unwrap());
 
         self.builder.switch_to_block(continue_block);
         self.builder.seal_block(continue_block);
@@ -879,6 +939,7 @@ impl<'a> FunctionTranslator<'a> {
                         lhs_ty
                     ),
                 };
+                self.emit_index_check(lhs_val, rhs_val, &lhs_ty);
                 let data_ptr = if is_sl {
                     self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
                 } else {
@@ -1506,6 +1567,7 @@ impl<'a> FunctionTranslator<'a> {
                         lhs_ty
                     ),
                 };
+                self.emit_index_check(lhs_val, rhs_val, &lhs_ty);
                 let data_ptr = if is_sl {
                     self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
                 } else {
@@ -2519,8 +2581,11 @@ impl<'a> FunctionTranslator<'a> {
                         decl.arena[lhs_id]
                     );
                 }
-                let lhs = self.translate_lvalue(lhs_id, decl, decls);
+                // The value is evaluated before the place it goes, as in the
+                // VM backends, so side effects (and a failed bounds check on
+                // the place) happen in the same order on every backend.
                 let rhs = self.translate_expr(rhs_id, decl, decls);
+                let lhs = self.translate_lvalue(lhs_id, decl, decls);
                 let rhs = self.wrap_for_expected_slice(rhs, t, rhs_id, decl, decls);
                 self.gen_copy(t, lhs, rhs, decls);
                 rhs
