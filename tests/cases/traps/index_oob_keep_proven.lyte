@@ -8,7 +8,7 @@
 // 0
 //
 // expected stderr:
-// trap: index out of bounds
+// trap: index out of bounds at <prelude>:15:7
 
 get(s: [i32], i: i32) -> i32 {
     assume i >= 0 && i < s.len

@@ -1324,6 +1324,7 @@ HANDLER(op_check_require) {
     if (__builtin_expect(holds == 0, 0)) {
         ctx->error = "require clause failed";
         ctx->trap_reason = STACK_TRAP_REQUIRE_FAILED;
+        ctx->trap_pc = pc;
         ctx->done = 1;
         return; // Break the tail-call chain back to stack_interp_run.
     }
@@ -1340,6 +1341,7 @@ HANDLER(op_check_require) {
     if (__builtin_expect((uint64_t)(idx) >= (uint64_t)(len), 0)) { \
         ctx->error = "index out of bounds"; \
         ctx->trap_reason = STACK_TRAP_INDEX_OUT_OF_BOUNDS; \
+        ctx->trap_pc = pc; \
         ctx->done = 1; \
         return; /* Break the tail-call chain back to stack_interp_run. */ \
     } \
@@ -2792,6 +2794,7 @@ int64_t stack_interp_run(Ctx* ctx, uint32_t entry_func) {
     ctx->result = 0;
     ctx->error = NULL;
     ctx->trap_reason = STACK_TRAP_NONE;
+    ctx->trap_pc = NULL;
     ctx->frame_stack_size = 0;
     ctx->call_depth = 0;
     ctx->cancelled = false;

@@ -422,11 +422,11 @@ fn fuse(func: &mut StackFunction) {
                 continue;
             }
             // Bounds-checked twin.
-            if let (StackOp::LocalTee(n), StackOp::CheckedFusedAddrGetSliceStore32(s, idx)) =
+            if let (StackOp::LocalTee(n), StackOp::CheckedFusedAddrGetSliceStore32(s, idx, site)) =
                 (&ops[i], &ops[i + 1])
             {
-                let (n, s, idx) = (*n, *s, *idx);
-                ops[i] = StackOp::CheckedFusedTeeSliceStore32(n, s, idx);
+                let (n, s, idx, site) = (*n, *s, *idx, *site);
+                ops[i] = StackOp::CheckedFusedTeeSliceStore32(n, s, idx, site);
                 ops[i + 1] = StackOp::Nop;
                 i += 2;
                 continue;
@@ -449,11 +449,11 @@ fn fuse(func: &mut StackFunction) {
                 continue;
             }
             // Bounds-checked twin.
-            if let (StackOp::LocalTeeF(n), StackOp::CheckedFusedAddrGetSliceStore32F(s, idx)) =
+            if let (StackOp::LocalTeeF(n), StackOp::CheckedFusedAddrGetSliceStore32F(s, idx, site)) =
                 (&ops[i], &ops[i + 1])
             {
-                let (n, s, idx) = (*n, *s, *idx);
-                ops[i] = StackOp::CheckedFusedTeeSliceStore32F(n, s, idx);
+                let (n, s, idx, site) = (*n, *s, *idx, *site);
+                ops[i] = StackOp::CheckedFusedTeeSliceStore32F(n, s, idx, site);
                 ops[i + 1] = StackOp::Nop;
                 i += 2;
                 continue;
@@ -1302,11 +1302,11 @@ fn fuse(func: &mut StackFunction) {
                 continue;
             }
             // Bounds-checked twin.
-            if let (StackOp::LocalAddr(slot), StackOp::LocalGet(idx), StackOp::CheckedSliceLoad32) =
+            if let (StackOp::LocalAddr(slot), StackOp::LocalGet(idx), StackOp::CheckedSliceLoad32(site)) =
                 (&ops[i], &ops[i + 1], &ops[i + 2])
             {
-                let (slot, idx) = (*slot, *idx);
-                ops[i] = StackOp::CheckedFusedAddrGetSliceLoad32(slot, idx);
+                let (slot, idx, site) = (*slot, *idx, *site);
+                ops[i] = StackOp::CheckedFusedAddrGetSliceLoad32(slot, idx, site);
                 ops[i + 1] = StackOp::Nop;
                 ops[i + 2] = StackOp::Nop;
                 i += 3;

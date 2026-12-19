@@ -188,7 +188,8 @@ prefer a per-script pragma over a host-only setting.
    "Step 4 as built" below).
 5. An unproven `require` is checked at runtime in dynamic mode. **Done**
    (see "Step 5 as built" below).
-6. Trap locations (which index failed).
+6. Trap locations (which index failed). **Done** (see "Step 6 as built"
+   below).
 7. `--verify-proofs` and the fuzzer changes.
 8. Division by zero, once that decision is made.
 9. AOT support: the trap needs a helper the host links in.
@@ -335,6 +336,40 @@ Where it differs from section 4's sketch:
   one call's argument intervals (`side_interval`, from #153), the index
   sites it visits are dropped with its errors: they say nothing about the
   clause in general, and a clause's index runs at the entry check.
+
+## Step 6 as built
+
+- **What's reported.** A failed bounds check reports the location of the
+  index inside the brackets (`j` in `grid[i][j]`, since both index
+  expressions share `grid`'s location); a failed `require` check reports
+  the clause. The CLI prints `trap: index out of bounds at file:line:col`.
+  Checked mode (`--checked`) reports locations too, through the same op.
+- **Site tables.** Each compiled program keeps its checks' locations in a
+  `CheckSites` table (`JIT::check_sites`, `LLVMCompiledProgram`,
+  `VMProgram`, `StackProgram`), and each check carries its index there,
+  its site. Each function's translator numbers its checks from the table's
+  current length, and they're appended when it finishes.
+- **How each backend reports the site.**
+  - JIT and LLVM: the trap helper takes the site as an argument and writes
+    1 + site to a new slot in the globals header, `TRAP_SITE_OFFSET` (28,
+    between the trap reason and the jump buffer, previously unused). Only
+    the cold trap path changes.
+  - Register VM: `CheckIndex` and `CheckRequire` take a data word after
+    the op holding the site, as `SLICE_NE` takes its element size; the
+    interpreter and the ARM64 handler skip it, and on a trap store it
+    (`VM::trap_site`, a new `trap_site` field in the asm context).
+  - Stack VM: each `Checked*` op and `CheckRequire` holds its site as a
+    last field, not encoded in the instruction, whose immediates are full
+    for some of them. The C handlers record the trapping instruction
+    (`Ctx::trap_pc`), and `StackBackend::trap_site` maps it back through a
+    per-instruction table built when the program is loaded. The optimizer's
+    fusions carry the site into the fused op.
+- **For hosts.** `lyte_program_get_trap(program, globals, &line, &column)`
+  returns the trap's message after a call returns false, or NULL, and the
+  check's location for a failed check. On the register-VM build (macOS
+  without LLVM) it reads the trap from the VM, since that build's globals
+  have no header; there, `lyte_entry_point_call` now also returns false on
+  a trap, as the other builds do. The Swift wrapper doesn't expose it yet.
 
 ## Open questions
 

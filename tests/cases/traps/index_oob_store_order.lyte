@@ -8,7 +8,7 @@
 // 2
 //
 // expected stderr:
-// trap: index out of bounds
+// trap: index out of bounds at ../tests/cases/traps/index_oob_store_order.lyte:21:7
 
 var g: [i32; 4]
 

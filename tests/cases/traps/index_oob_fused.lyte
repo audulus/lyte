@@ -9,7 +9,7 @@
 // 5
 //
 // expected stderr:
-// trap: index out of bounds
+// trap: index out of bounds at ../tests/cases/traps/index_oob_fused.lyte:35:7
 
 get(n: i32) -> i32 {
     var a: [i32; 4]

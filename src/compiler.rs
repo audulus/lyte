@@ -1462,9 +1462,9 @@ impl Compiler {
             jit.dynamic_checks = self.dynamic_checks;
             let entry_points = self.effective_entry_points();
             match jit.compile_and_run_multi(&self.decls, &entry_points) {
-                Ok((trap_reason, compile_time, exec_time)) => {
+                Ok((trap_reason, trap_loc, compile_time, exec_time)) => {
                     if let Some(msg) = crate::cancel::trap_reason_message(trap_reason) {
-                        eprintln!("trap: {}", msg);
+                        eprintln!("trap: {}", crate::cancel::trap_text(msg, trap_loc));
                     }
                     (compile_time, exec_time)
                 }
@@ -1609,7 +1609,8 @@ impl Compiler {
                     }
                 };
                 if let Some(msg) = crate::cancel::trap_reason_message(trap_reason) {
-                    eprintln!("trap: {}", msg);
+                    let site = unsafe { crate::cancel::read_trap_site(globals.as_ptr()) };
+                    eprintln!("trap: {}", crate::cancel::trap_text(msg, jit.check_sites.get(site)));
                 }
                 jit.free_memory();
             } else if let Err(e) = r {

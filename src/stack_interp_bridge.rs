@@ -53,6 +53,7 @@ struct Ctx {
     cancel_counter: i32,
     cancelled: bool,
     trap_reason: u32,
+    trap_pc: *const Instruction,
 }
 
 /// Frame stack size in u64 units (4 MB): room for a frame at the 1 MB
@@ -525,39 +526,39 @@ fn handler_for(op: &StackOp) -> *const () {
         StackOp::PrintI32 => op_print_i32 as *const (),
         StackOp::Putc => op_putc as *const (),
         StackOp::Assert => op_assert as *const (),
-        StackOp::CheckRequire => op_check_require as *const (),
-        StackOp::CheckedSliceLoad32 => op_checked_slice_load32 as *const (),
-        StackOp::CheckedSliceStore32 => op_checked_slice_store32 as *const (),
-        StackOp::CheckedSliceLoad32F => op_checked_slice_load32_f as *const (),
-        StackOp::CheckedSliceStore32F => op_checked_slice_store32_f as *const (),
-        StackOp::CheckedFusedAddrGetSliceLoad32(_, _) => op_checked_fused_addr_get_sload32 as *const (),
-        StackOp::CheckedFusedAddrGetSliceStore32(_, _) => {
+        StackOp::CheckRequire(_) => op_check_require as *const (),
+        StackOp::CheckedSliceLoad32(_) => op_checked_slice_load32 as *const (),
+        StackOp::CheckedSliceStore32(_) => op_checked_slice_store32 as *const (),
+        StackOp::CheckedSliceLoad32F(_) => op_checked_slice_load32_f as *const (),
+        StackOp::CheckedSliceStore32F(_) => op_checked_slice_store32_f as *const (),
+        StackOp::CheckedFusedAddrGetSliceLoad32(_, _, _) => op_checked_fused_addr_get_sload32 as *const (),
+        StackOp::CheckedFusedAddrGetSliceStore32(_, _, _) => {
             op_checked_fused_addr_get_sstore32 as *const ()
         }
-        StackOp::CheckedFusedAddrGetSliceLoad32F(_, _) => {
+        StackOp::CheckedFusedAddrGetSliceLoad32F(_, _, _) => {
             op_checked_fused_addr_get_sload32_f as *const ()
         }
-        StackOp::CheckedFusedAddrGetSliceStore32F(_, _) => {
+        StackOp::CheckedFusedAddrGetSliceStore32F(_, _, _) => {
             op_checked_fused_addr_get_sstore32_f as *const ()
         }
-        StackOp::CheckedFusedTeeSliceStore32(_, _, _) => op_checked_fused_tee_sstore32 as *const (),
-        StackOp::CheckedFusedTeeSliceStore32F(_, _, _) => {
+        StackOp::CheckedFusedTeeSliceStore32(_, _, _, _) => op_checked_fused_tee_sstore32 as *const (),
+        StackOp::CheckedFusedTeeSliceStore32F(_, _, _, _) => {
             op_checked_fused_tee_sstore32_f as *const ()
         }
-        StackOp::CheckedFusedLocalArrayLoad32(_, _, _) => {
+        StackOp::CheckedFusedLocalArrayLoad32(_, _, _, _) => {
             op_checked_fused_local_array_load32 as *const ()
         }
-        StackOp::CheckedFusedLocalArrayStore32(_, _, _) => {
+        StackOp::CheckedFusedLocalArrayStore32(_, _, _, _) => {
             op_checked_fused_local_array_store32 as *const ()
         }
-        StackOp::CheckedFusedLocalArrayLoad32F(_, _, _) => {
+        StackOp::CheckedFusedLocalArrayLoad32F(_, _, _, _) => {
             op_checked_fused_local_array_load32_f as *const ()
         }
-        StackOp::CheckedFusedLocalArrayStore32F(_, _, _) => {
+        StackOp::CheckedFusedLocalArrayStore32F(_, _, _, _) => {
             op_checked_fused_local_array_store32_f as *const ()
         }
-        StackOp::CheckedSliceIndexAddr(_) => op_checked_slice_index_addr as *const (),
-        StackOp::CheckedArrayIndexAddr(_, _) => op_checked_array_index_addr as *const (),
+        StackOp::CheckedSliceIndexAddr(_, _) => op_checked_slice_index_addr as *const (),
+        StackOp::CheckedArrayIndexAddr(_, _, _) => op_checked_array_index_addr as *const (),
         StackOp::GetClosurePtr => op_get_closure_ptr as *const (),
         StackOp::FusedGetGetFAddSet(_, _, _) => op_fused_get_get_fadd_set as *const (),
         StackOp::FusedGetGetFSubSet(_, _, _) => op_fused_get_get_fsub_set as *const (),
@@ -823,19 +824,19 @@ fn encode_imm(op: &StackOp, func_idx: u32) -> [u64; 3] {
             [*n as u64, 0, 0]
         }
         StackOp::SliceEq(n) | StackOp::SliceNe(n) => [*n as u64, 0, 0],
-        StackOp::CheckedFusedAddrGetSliceLoad32(a, b)
-        | StackOp::CheckedFusedAddrGetSliceStore32(a, b)
-        | StackOp::CheckedFusedAddrGetSliceLoad32F(a, b)
-        | StackOp::CheckedFusedAddrGetSliceStore32F(a, b) => [*a as u64, *b as u64, 0],
-        StackOp::CheckedFusedTeeSliceStore32(n, s, i) => [*n as u64, *s as u64, *i as u64],
+        StackOp::CheckedFusedAddrGetSliceLoad32(a, b, _)
+        | StackOp::CheckedFusedAddrGetSliceStore32(a, b, _)
+        | StackOp::CheckedFusedAddrGetSliceLoad32F(a, b, _)
+        | StackOp::CheckedFusedAddrGetSliceStore32F(a, b, _) => [*a as u64, *b as u64, 0],
+        StackOp::CheckedFusedTeeSliceStore32(n, s, i, _) => [*n as u64, *s as u64, *i as u64],
         // The F tee target is a byte offset, as for FusedTeeSliceStore32F.
-        StackOp::CheckedFusedTeeSliceStore32F(n, s, i) => [(*n as u64) * 8, *s as u64, *i as u64],
-        StackOp::CheckedFusedLocalArrayLoad32(s, i, n)
-        | StackOp::CheckedFusedLocalArrayStore32(s, i, n)
-        | StackOp::CheckedFusedLocalArrayLoad32F(s, i, n)
-        | StackOp::CheckedFusedLocalArrayStore32F(s, i, n) => [*s as u64, *i as u64, *n as u64],
-        StackOp::CheckedSliceIndexAddr(size) => [*size as u64, 0, 0],
-        StackOp::CheckedArrayIndexAddr(n, size) => [*n as u64, *size as u64, 0],
+        StackOp::CheckedFusedTeeSliceStore32F(n, s, i, _) => [(*n as u64) * 8, *s as u64, *i as u64],
+        StackOp::CheckedFusedLocalArrayLoad32(s, i, n, _)
+        | StackOp::CheckedFusedLocalArrayStore32(s, i, n, _)
+        | StackOp::CheckedFusedLocalArrayLoad32F(s, i, n, _)
+        | StackOp::CheckedFusedLocalArrayStore32F(s, i, n, _) => [*s as u64, *i as u64, *n as u64],
+        StackOp::CheckedSliceIndexAddr(size, _) => [*size as u64, 0, 0],
+        StackOp::CheckedArrayIndexAddr(n, size, _) => [*n as u64, *size as u64, 0],
         StackOp::Jump(off) | StackOp::JumpIfZero(off) | StackOp::JumpIfNotZero(off) => {
             [*off as i64 as u64, 0, 0]
         }
@@ -1080,6 +1081,9 @@ pub struct StackBackend {
     // Owned program data. The inner Vec<Instruction> never resizes after
     // construction, so the raw pointers stored in `func_metas` stay valid.
     _c_instructions: Vec<Vec<Instruction>>,
+    /// Per function, each instruction's check site (see `trap_site`).
+    op_sites: Vec<Vec<Option<u32>>>,
+    check_sites: crate::cancel::CheckSites,
     func_metas: Vec<FuncMeta>,
     call_stack: Vec<CallFrame>,
     operand_stack: Vec<u64>,
@@ -1157,10 +1161,21 @@ impl StackBackend {
             cancel_counter: crate::cancel::CANCEL_CHECK_INTERVAL,
             cancelled: false,
             trap_reason: crate::cancel::TRAP_NONE,
+            trap_pc: std::ptr::null(),
         };
+
+        // Each instruction's check site, if it's a runtime check (see
+        // `StackOp::check_site`): instruction i is op i.
+        let op_sites = program
+            .functions
+            .iter()
+            .map(|f| f.ops.iter().map(|op| op.check_site()).collect())
+            .collect();
 
         Self {
             _c_instructions: c_instructions,
+            op_sites,
+            check_sites: program.check_sites.clone(),
             func_metas,
             call_stack,
             operand_stack,
@@ -1194,6 +1209,29 @@ impl StackBackend {
         self.ctx.trap_reason
     }
 
+    /// For a failed bounds or `require` check in the most recent
+    /// `call_entry`, the check's site: its index in the program's
+    /// `check_sites`.
+    pub fn trap_site(&self) -> Option<u32> {
+        let pc = self.ctx.trap_pc;
+        if pc.is_null() {
+            return None;
+        }
+        self._c_instructions.iter().zip(&self.op_sites).find_map(|(instrs, sites)| {
+            let range = instrs.as_ptr_range();
+            if !range.contains(&pc) {
+                return None;
+            }
+            let i = (pc as usize - range.start as usize) / std::mem::size_of::<Instruction>();
+            sites.get(i).copied().flatten()
+        })
+    }
+
+    /// The program's check locations, indexed by `trap_site`.
+    pub fn check_sites(&self) -> &crate::cancel::CheckSites {
+        &self.check_sites
+    }
+
     /// Run `entry_func` with the given external globals buffer.
     /// The globals buffer must remain valid for the duration of the call.
     pub fn call_entry(&mut self, entry_func: u32, external_globals: *mut u8) -> i64 {
@@ -1201,7 +1239,8 @@ impl StackBackend {
         let result = unsafe { stack_interp_run(&mut self.ctx, entry_func) };
         if !self.ctx.error.is_null() {
             let msg = unsafe { std::ffi::CStr::from_ptr(self.ctx.error) }.to_string_lossy();
-            eprintln!("trap: {}", msg);
+            let loc = self.check_sites.get(self.trap_site());
+            eprintln!("trap: {}", crate::cancel::trap_text(&msg, loc));
         }
         // Suppress unused warnings: these fields exist to keep the
         // buffers referenced by `ctx` alive.

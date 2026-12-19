@@ -446,7 +446,8 @@ fn run(args: Args) -> i32 {
                 }
             }
             if let Some(msg) = vm.trap {
-                eprintln!("trap: {}", msg);
+                let loc = program.check_sites.get(vm.trap_site);
+                eprintln!("trap: {}", lyte::cancel::trap_text(msg, loc));
             }
         }
 

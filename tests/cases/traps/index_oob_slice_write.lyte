@@ -6,7 +6,7 @@
 // 5
 //
 // expected stderr:
-// trap: index out of bounds
+// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_write.lyte:12:7
 
 put(s: [i32], i: i32, v: i32) {
     s[i] = v

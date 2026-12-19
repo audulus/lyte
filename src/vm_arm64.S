@@ -54,6 +54,7 @@
 .set CTX_EXTERN_FUNCS_LEN, 192
 .set CTX_FN_CALL_EXTERN,  200
 .set CTX_TRAP_REASON,     208
+.set CTX_TRAP_SITE,       216
 
 // Trap reason codes (must match vm_arm64.rs::trap)
 .set TRAP_NONE,                0
@@ -1578,18 +1579,21 @@ Lassert_fail:
 
 // =============================================================================
 // 190: CHECK_INDEX — trap unless regs[A] < regs[B] (unsigned)
-// ABC: A=index, B=len
+// AB+data: A=index, B=len, next word=site
 // =============================================================================
 Lop_check_index:
     extract_a w0
     extract_b w1
     ldr     x2, [x20, x0, lsl #3]      // index
     ldr     x3, [x20, x1, lsl #3]      // len
+    ldr     w4, [x19, x21, lsl #2]      // site from next word
+    add     x21, x21, #1
     cmp     x2, x3
     b.hs    Lindex_out_of_bounds        // unsigned: a negative index traps too
     next
 Lindex_out_of_bounds:
     // Decoded by run_asm into vm.trap = "index out of bounds".
+    str     x4, [x24, #CTX_TRAP_SITE]
     mov     x0, #TRAP_INDEX_OUT_OF_BOUNDS
     str     x0, [x24, #CTX_TRAP_REASON]
     mov     x0, #0
@@ -1601,10 +1605,13 @@ Lindex_out_of_bounds:
 Lop_check_require:
     extract_a w0
     ldr     x2, [x20, x0, lsl #3]
+    ldr     w4, [x19, x21, lsl #2]      // site from next word
+    add     x21, x21, #1
     cbz     x2, Lrequire_failed
     next
 Lrequire_failed:
     // Decoded by run_asm into vm.trap = "require clause failed".
+    str     x4, [x24, #CTX_TRAP_SITE]
     mov     x0, #TRAP_REQUIRE_FAILED
     str     x0, [x24, #CTX_TRAP_REASON]
     mov     x0, #0

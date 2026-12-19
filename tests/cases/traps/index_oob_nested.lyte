@@ -7,7 +7,7 @@
 // 6
 //
 // expected stderr:
-// trap: index out of bounds
+// trap: index out of bounds at ../tests/cases/traps/index_oob_nested.lyte:15:13
 
 var grid: [[i32; 3]; 2]
 

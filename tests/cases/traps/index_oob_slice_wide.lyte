@@ -7,7 +7,7 @@
 // 7
 //
 // expected stderr:
-// trap: index out of bounds
+// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_wide.lyte:19:7
 
 struct P { x: i32, y: i32 }
 

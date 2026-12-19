@@ -9,7 +9,7 @@
 // 5
 //
 // expected stderr:
-// trap: require clause failed
+// trap: require clause failed at ../tests/cases/traps/require_unproven.lyte:16:13
 
 read(buf: [i32], idx: i32) -> i32
 require idx >= 0

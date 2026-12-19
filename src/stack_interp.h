@@ -129,6 +129,10 @@ typedef struct Ctx {
     // the TRAP_* codes in src/cancel.rs so read_trap_reason() in the
     // globals buffer can surface the same value across backends.
     uint32_t       trap_reason;
+
+    // For a failed bounds or `require` check, the instruction that trapped.
+    // The host maps it back to the check's source location. NULL otherwise.
+    Instruction*   trap_pc;
 } Ctx;
 
 // Handler function signature.

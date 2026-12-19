@@ -6,7 +6,7 @@
 // 1
 //
 // expected stderr:
-// trap: index out of bounds
+// trap: index out of bounds at ../tests/cases/traps/index_oob_negative.lyte:13:7
 
 get(i: i32) -> i32 {
     let a = [1, 2, 3]

@@ -233,7 +233,10 @@ impl VMCodegen {
         );
         translator.checked = self.checked;
         translator.dynamic_checks = self.dynamic_checks;
+        translator.site_base = self.program.check_sites.0.len() as u32;
         translator.translate(&mut func);
+        let sites = std::mem::take(&mut translator.check_sites);
+        self.program.check_sites.0.extend(sites);
 
         // Extract debug info: register and slot names for disassembly.
         for (&name, &reg) in &translator.variables {
@@ -506,6 +509,12 @@ struct FunctionTranslator<'a> {
 
     /// Dynamic bounds checks (see `VMCodegen::dynamic_checks`).
     dynamic_checks: bool,
+
+    /// The locations of the checks this function adds, which get the sites
+    /// `site_base`, `site_base + 1`, ...; appended to the program's
+    /// `check_sites`.
+    check_sites: Vec<crate::Loc>,
+    site_base: u32,
 }
 
 /// Convert a Lyte type to ExternTypes for FFI marshalling.
@@ -573,6 +582,8 @@ impl<'a> FunctionTranslator<'a> {
             extern_funcs: Vec::new(),
             checked: false,
             dynamic_checks: false,
+            check_sites: Vec::new(),
+            site_base: 0,
         }
     }
 
@@ -615,7 +626,21 @@ impl<'a> FunctionTranslator<'a> {
             }
             _ => return,
         }
-        func.emit(Opcode::CheckIndex { idx, len });
+        // Report the index inside the brackets: in `a[i][j]` both index
+        // expressions share `a`'s location.
+        let loc = match &self.decl.arena.exprs[site] {
+            Expr::ArrayIndex(_, index) => self.decl.arena.locs[*index],
+            _ => self.decl.arena.locs[site],
+        };
+        let site = self.add_check_site(loc);
+        func.emit(Opcode::CheckIndex { idx, len, site });
+    }
+
+    /// Record a runtime check at `loc` and return its site: its index in
+    /// the program's `check_sites`, which a failed check reports.
+    fn add_check_site(&mut self, loc: crate::Loc) -> u32 {
+        self.check_sites.push(loc);
+        self.site_base + self.check_sites.len() as u32 - 1
     }
 
     /// In checked mode, trap if the integer divisor `b` is zero.
@@ -751,7 +776,8 @@ impl<'a> FunctionTranslator<'a> {
         if self.decl.body.is_some() {
             for &req in &self.decl.checked_requires {
                 let holds = self.translate_expr(req, func);
-                func.emit(Opcode::CheckRequire { src: holds });
+                let site = self.add_check_site(self.decl.arena.locs[req]);
+                func.emit(Opcode::CheckRequire { src: holds, site });
             }
         }
 

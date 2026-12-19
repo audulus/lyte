@@ -238,7 +238,10 @@ impl StackCodegen {
             &self.globals,
         );
         translator.dynamic_checks = self.dynamic_checks;
+        translator.site_base = self.program.check_sites.0.len() as u32;
         translator.translate(&mut func);
+        let sites = std::mem::take(&mut translator.check_sites);
+        self.program.check_sites.0.extend(sites);
 
         let idx = self.program.add_function(func);
         self.func_indices.insert(decl.name, idx);
@@ -324,6 +327,12 @@ struct FunctionTranslator<'a> {
     /// the `Checked*` variants of the index ops.
     dynamic_checks: bool,
 
+    /// The locations of the checks this function adds, which get the sites
+    /// `site_base`, `site_base + 1`, ...; appended to the program's
+    /// `check_sites`.
+    check_sites: Vec<crate::Loc>,
+    site_base: u32,
+
     /// Declaration table for looking up types and functions.
     decls: &'a DeclTable,
 
@@ -398,6 +407,8 @@ impl<'a> FunctionTranslator<'a> {
         Self {
             decl,
             dynamic_checks: false,
+            check_sites: Vec::new(),
+            site_base: 0,
             decls,
             variables: HashMap::new(),
             variable_types: HashMap::new(),
@@ -578,7 +589,8 @@ impl<'a> FunctionTranslator<'a> {
         if self.decl.body.is_some() {
             for &req in &self.decl.checked_requires {
                 self.translate_expr(req, func);
-                func.emit(StackOp::CheckRequire);
+                let site = self.add_check_site(self.decl.arena.locs[req]);
+                func.emit(StackOp::CheckRequire(site));
             }
         }
         if let Some(body) = self.decl.body {
@@ -1779,11 +1791,11 @@ impl<'a> FunctionTranslator<'a> {
                         (self.get_memory_slot(arr_id), self.get_scalar_local(idx_id))
                     {
                         // Fused store: value is on TOS from translate_expr(rhs).
-                        let check = self.check_index(lhs_id);
+                        let site = self.index_check_site(lhs_id);
                         let store_op_int =
-                            Self::fused_store32_op(check, &arr_ty, false, arr_slot, idx_local);
+                            Self::fused_store32_op(site, &arr_ty, false, arr_slot, idx_local);
                         let store_op_float =
-                            Self::fused_store32_op(check, &arr_ty, true, arr_slot, idx_local);
+                            Self::fused_store32_op(site, &arr_ty, true, arr_slot, idx_local);
                         self.translate_expr(rhs_id, func);
                         if !self.void_ctx {
                             let val_local = self.alloc_scalar();
@@ -1814,20 +1826,18 @@ impl<'a> FunctionTranslator<'a> {
                         }
                         self.translate_expr(arr_id, func); // push fat_ptr
                         self.translate_expr(idx_id, func); // push index
-                        let checked = self.check_index(lhs_id);
+                        let site = self.index_check_site(lhs_id);
                         if elem_is_f32 {
                             func.emit(StackOp::LocalGetF(val_local));
-                            func.emit(if checked {
-                                StackOp::CheckedSliceStore32F
-                            } else {
-                                StackOp::SliceStore32F
+                            func.emit(match site {
+                                Some(site) => StackOp::CheckedSliceStore32F(site),
+                                None => StackOp::SliceStore32F,
                             });
                         } else {
                             func.emit(StackOp::LocalGet(val_local));
-                            func.emit(if checked {
-                                StackOp::CheckedSliceStore32
-                            } else {
-                                StackOp::SliceStore32
+                            func.emit(match site {
+                                Some(site) => StackOp::CheckedSliceStore32(site),
+                                None => StackOp::SliceStore32,
                             });
                         }
                         if !self.void_ctx {
@@ -2062,8 +2072,8 @@ impl<'a> FunctionTranslator<'a> {
                 // Element address: base + idx * elem_size (through the
                 // data pointer, for a slice).
                 let elem_size = elem_ty.size(self.decls);
-                let check = self.check_index(expr);
-                self.emit_element_addr(check, &arr_ty, elem_size, idx_id, func);
+                let site = self.index_check_site(expr);
+                self.emit_element_addr(site, &arr_ty, elem_size, idx_id, func);
             }
 
             _ => {
@@ -2943,31 +2953,48 @@ impl<'a> FunctionTranslator<'a> {
         // Fallback: the lhs is already on the stack.
     }
 
-    /// Whether the index expression `site` needs a runtime bounds check:
-    /// dynamic checks are on and the safety checker didn't prove it.
-    fn check_index(&self, site: ExprID) -> bool {
-        self.dynamic_checks && !self.decl.index_proven(site)
+    /// If the index expression `site` needs a runtime bounds check (dynamic
+    /// checks are on and the safety checker didn't prove it), the check's
+    /// site, at the index inside the brackets.
+    fn index_check_site(&mut self, site: ExprID) -> Option<u32> {
+        if !self.dynamic_checks || self.decl.index_proven(site) {
+            return None;
+        }
+        let loc = match &self.decl.arena.exprs[site] {
+            Expr::ArrayIndex(_, index) => self.decl.arena.locs[*index],
+            _ => self.decl.arena.locs[site],
+        };
+        Some(self.add_check_site(loc))
+    }
+
+    /// Record a runtime check at `loc` and return its site: its index in
+    /// the program's `check_sites`, which a failed check reports.
+    fn add_check_site(&mut self, loc: crate::Loc) -> u32 {
+        self.check_sites.push(loc);
+        self.site_base + self.check_sites.len() as u32 - 1
     }
 
     /// With the array's base address (or the slice's fat pointer) on TOS,
     /// push index `idx_id` and turn the pair into the element's address.
-    /// With `check` that is one checked op; otherwise the data pointer load
-    /// (for a slice) and base + idx * elem_size.
+    /// With a check `site` that is one checked op; otherwise the data
+    /// pointer load (for a slice) and base + idx * elem_size.
     fn emit_element_addr(
         &mut self,
-        check: bool,
+        site: Option<u32>,
         arr_ty: &Type,
         elem_size: i32,
         idx_id: ExprID,
         func: &mut StackFunction,
     ) {
-        let checked_op = match arr_ty {
-            Type::Slice(_) if check => {
-                Some(StackOp::CheckedSliceIndexAddr(elem_size as u32))
+        let checked_op = match (arr_ty, site) {
+            (Type::Slice(_), Some(site)) => {
+                Some(StackOp::CheckedSliceIndexAddr(elem_size as u32, site))
             }
-            Type::Array(_, size) if check => {
-                Some(StackOp::CheckedArrayIndexAddr(size.known() as u32, elem_size as u32))
-            }
+            (Type::Array(_, size), Some(site)) => Some(StackOp::CheckedArrayIndexAddr(
+                size.known() as u32,
+                elem_size as u32,
+                site,
+            )),
             _ => None,
         };
         if let Some(op) = checked_op {
@@ -2985,48 +3012,57 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// The fused 32-bit load of element `idx_local` of the slice or local
-    /// array in memory slot `slot`, checked if `check`.
-    fn fused_load32_op(check: bool, arr_ty: &Type, f32: bool, slot: u32, idx_local: u32) -> StackOp {
-        match (arr_ty, check, f32) {
-            (Type::Slice(_), false, false) => StackOp::FusedAddrGetSliceLoad32(slot, idx_local),
-            (Type::Slice(_), false, true) => StackOp::FusedAddrGetSliceLoad32F(slot, idx_local),
-            (Type::Slice(_), true, false) => StackOp::CheckedFusedAddrGetSliceLoad32(slot, idx_local),
-            (Type::Slice(_), true, true) => StackOp::CheckedFusedAddrGetSliceLoad32F(slot, idx_local),
-            (_, false, false) => StackOp::FusedLocalArrayLoad32(slot, idx_local),
-            (_, false, true) => StackOp::FusedLocalArrayLoad32F(slot, idx_local),
-            (_, true, f32) => {
-                let n = array_len(arr_ty);
-                if f32 {
-                    StackOp::CheckedFusedLocalArrayLoad32F(slot, idx_local, n)
-                } else {
-                    StackOp::CheckedFusedLocalArrayLoad32(slot, idx_local, n)
-                }
+    /// array in memory slot `slot`, checked if there's a check `site`.
+    fn fused_load32_op(
+        site: Option<u32>,
+        arr_ty: &Type,
+        f32: bool,
+        slot: u32,
+        idx_local: u32,
+    ) -> StackOp {
+        let slice = matches!(arr_ty, Type::Slice(_));
+        match (site, slice, f32) {
+            (None, true, false) => StackOp::FusedAddrGetSliceLoad32(slot, idx_local),
+            (None, true, true) => StackOp::FusedAddrGetSliceLoad32F(slot, idx_local),
+            (None, false, false) => StackOp::FusedLocalArrayLoad32(slot, idx_local),
+            (None, false, true) => StackOp::FusedLocalArrayLoad32F(slot, idx_local),
+            (Some(site), true, false) => StackOp::CheckedFusedAddrGetSliceLoad32(slot, idx_local, site),
+            (Some(site), true, true) => StackOp::CheckedFusedAddrGetSliceLoad32F(slot, idx_local, site),
+            (Some(site), false, false) => {
+                StackOp::CheckedFusedLocalArrayLoad32(slot, idx_local, array_len(arr_ty), site)
+            }
+            (Some(site), false, true) => {
+                StackOp::CheckedFusedLocalArrayLoad32F(slot, idx_local, array_len(arr_ty), site)
             }
         }
     }
 
     /// The fused 32-bit store to element `idx_local` of the slice or local
-    /// array in memory slot `slot`, checked if `check`.
-    fn fused_store32_op(check: bool, arr_ty: &Type, f32: bool, slot: u32, idx_local: u32) -> StackOp {
-        match (arr_ty, check, f32) {
-            (Type::Slice(_), false, false) => StackOp::FusedAddrGetSliceStore32(slot, idx_local),
-            (Type::Slice(_), false, true) => StackOp::FusedAddrGetSliceStore32F(slot, idx_local),
-            (Type::Slice(_), true, false) => StackOp::CheckedFusedAddrGetSliceStore32(slot, idx_local),
-            (Type::Slice(_), true, true) => StackOp::CheckedFusedAddrGetSliceStore32F(slot, idx_local),
-            (_, false, false) => StackOp::FusedLocalArrayStore32(slot, idx_local),
-            (_, false, true) => StackOp::FusedLocalArrayStore32F(slot, idx_local),
-            (_, true, f32) => {
-                let n = array_len(arr_ty);
-                if f32 {
-                    StackOp::CheckedFusedLocalArrayStore32F(slot, idx_local, n)
-                } else {
-                    StackOp::CheckedFusedLocalArrayStore32(slot, idx_local, n)
-                }
+    /// array in memory slot `slot`, checked if there's a check `site`.
+    fn fused_store32_op(
+        site: Option<u32>,
+        arr_ty: &Type,
+        f32: bool,
+        slot: u32,
+        idx_local: u32,
+    ) -> StackOp {
+        let slice = matches!(arr_ty, Type::Slice(_));
+        match (site, slice, f32) {
+            (None, true, false) => StackOp::FusedAddrGetSliceStore32(slot, idx_local),
+            (None, true, true) => StackOp::FusedAddrGetSliceStore32F(slot, idx_local),
+            (None, false, false) => StackOp::FusedLocalArrayStore32(slot, idx_local),
+            (None, false, true) => StackOp::FusedLocalArrayStore32F(slot, idx_local),
+            (Some(site), true, false) => StackOp::CheckedFusedAddrGetSliceStore32(slot, idx_local, site),
+            (Some(site), true, true) => StackOp::CheckedFusedAddrGetSliceStore32F(slot, idx_local, site),
+            (Some(site), false, false) => {
+                StackOp::CheckedFusedLocalArrayStore32(slot, idx_local, array_len(arr_ty), site)
+            }
+            (Some(site), false, true) => {
+                StackOp::CheckedFusedLocalArrayStore32F(slot, idx_local, array_len(arr_ty), site)
             }
         }
     }
 
-    /// Translate an array index.
     /// Translate the index expression `expr`, `arr_id[idx_id]`.
     fn translate_array_index(
         &mut self,
@@ -3035,7 +3071,7 @@ impl<'a> FunctionTranslator<'a> {
         idx_id: ExprID,
         func: &mut StackFunction,
     ) {
-        let check = self.check_index(expr);
+        let site = self.index_check_site(expr);
         let arr_ty = self.representation_type(arr_id);
 
         // f32x4 element extraction. Result is an f32 pushed to the float window.
@@ -3067,7 +3103,7 @@ impl<'a> FunctionTranslator<'a> {
             if let (Some(arr_slot), Some(idx_local)) =
                 (self.get_memory_slot(arr_id), self.get_scalar_local(idx_id))
             {
-                func.emit(Self::fused_load32_op(check, &arr_ty, elem_is_f32, arr_slot, idx_local));
+                func.emit(Self::fused_load32_op(site, &arr_ty, elem_is_f32, arr_slot, idx_local));
                 if elem_is_u32 {
                     func.emit(StackOp::I64ToU32);
                 }
@@ -3077,11 +3113,11 @@ impl<'a> FunctionTranslator<'a> {
                 // Fallback: generic slice load.
                 self.translate_expr(arr_id, func);
                 self.translate_expr(idx_id, func);
-                func.emit(match (check, elem_is_f32) {
-                    (false, false) => StackOp::SliceLoad32,
-                    (false, true) => StackOp::SliceLoad32F,
-                    (true, false) => StackOp::CheckedSliceLoad32,
-                    (true, true) => StackOp::CheckedSliceLoad32F,
+                func.emit(match (site, elem_is_f32) {
+                    (None, false) => StackOp::SliceLoad32,
+                    (None, true) => StackOp::SliceLoad32F,
+                    (Some(site), false) => StackOp::CheckedSliceLoad32(site),
+                    (Some(site), true) => StackOp::CheckedSliceLoad32F(site),
                 });
                 if elem_is_u32 {
                     func.emit(StackOp::I64ToU32);
@@ -3093,7 +3129,7 @@ impl<'a> FunctionTranslator<'a> {
         // Element address: base + idx * elem_size (through the data
         // pointer, for a slice).
         self.translate_expr(arr_id, func);
-        self.emit_element_addr(check, &arr_ty, elem_size, idx_id, func);
+        self.emit_element_addr(site, &arr_ty, elem_size, idx_id, func);
 
         if self.is_ptr_type(&elem_ty) {
             // Return address.

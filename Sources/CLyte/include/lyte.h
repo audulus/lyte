@@ -163,6 +163,16 @@ bool lyte_entry_point_call(LyteProgram* program, size_t entry_point, uint8_t* gl
 
 // ============ Globals helpers ============
 
+/// After lyte_entry_point_call returns false: why the last call on
+/// `globals` stopped, as a message ("cancelled", "index out of bounds",
+/// "require clause failed", ...), or NULL if it didn't trap. For a failed
+/// bounds or `require` check (with dynamic checks), *line and *column get
+/// the check's source location; otherwise they're set to 0. `line` and
+/// `column` may be NULL. The message is a static string: don't free it.
+/// Call it before calling the program again.
+const char* lyte_program_get_trap(const LyteProgram* program, const uint8_t* globals,
+                                  uint32_t* line, uint32_t* column);
+
 /// Bind an external buffer to a global slice variable.
 /// Writes the data pointer and length into the globals buffer at the given offset.
 /// The offset should come from lyte_program_get_global_offset for a slice-typed global.

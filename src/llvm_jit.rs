@@ -44,17 +44,19 @@ unsafe extern "C" fn llvm_lyte_assert_trap(globals: *mut u8) {
 
 /// Called when a runtime bounds check fails (only emitted with dynamic
 /// checks). Same trap path as the assert helper.
-unsafe extern "C" fn llvm_lyte_index_trap(globals: *mut u8) {
+unsafe extern "C" fn llvm_lyte_index_trap(globals: *mut u8, site: u32) {
     *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
         crate::cancel::TRAP_INDEX_OUT_OF_BOUNDS;
+    crate::cancel::write_trap_site(globals, Some(site));
     longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
 }
 
 /// Called when a `require` clause checked on entry is false (only emitted
 /// with dynamic checks). Same trap path as the assert helper.
-unsafe extern "C" fn llvm_lyte_require_trap(globals: *mut u8) {
+unsafe extern "C" fn llvm_lyte_require_trap(globals: *mut u8, site: u32) {
     *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
         crate::cancel::TRAP_REQUIRE_FAILED;
+    crate::cancel::write_trap_site(globals, Some(site));
     longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
 }
 
@@ -510,6 +512,7 @@ pub(crate) fn build_module<'ctx>(
         print_ir,
         no_recursion,
         dynamic_checks,
+        check_sites: Default::default(),
         extern_fns: Vec::new(),
         aot,
     };
@@ -629,7 +632,7 @@ fn compile_and_run_with_context(
     ir_only: bool,
     no_recursion: bool,
     dynamic_checks: bool,
-) -> Result<(u32, Duration, Duration), String> {
+) -> Result<(u32, Option<crate::Loc>, Duration, Duration), String> {
     let (state, compile_elapsed) = compile_with_context(
         context,
         decls,
@@ -640,7 +643,7 @@ fn compile_and_run_with_context(
     )?;
 
     if ir_only {
-        return Ok((crate::cancel::TRAP_NONE, compile_elapsed, Duration::ZERO));
+        return Ok((crate::cancel::TRAP_NONE, None, compile_elapsed, Duration::ZERO));
     }
 
     // Create JIT execution engine.
@@ -696,8 +699,11 @@ fn compile_and_run_with_context(
         }
     };
     let exec_elapsed = exec_start.elapsed();
+    let trap_loc = state
+        .check_sites
+        .get(unsafe { crate::cancel::read_trap_site(globals.as_ptr()) });
 
-    Ok((trap_reason, compile_elapsed, exec_elapsed))
+    Ok((trap_reason, trap_loc, compile_elapsed, exec_elapsed))
 }
 
 /// A compiled LLVM JIT program that keeps the execution engine alive.
@@ -707,6 +713,9 @@ pub struct LLVMCompiledProgram {
     pub entry_points: HashMap<Name, usize>,
     /// Total size of globals buffer needed.
     pub globals_size: usize,
+    /// The locations of the program's runtime checks (see
+    /// `crate::cancel::read_trap_site`).
+    pub check_sites: crate::cancel::CheckSites,
     /// The execution engine (must be dropped before _context).
     /// Safety: the 'static lifetime is erased; the actual lifetime is tied to _context.
     _ee: Option<inkwell::execution_engine::ExecutionEngine<'static>>,
@@ -787,24 +796,31 @@ impl LLVMJIT {
         Ok(LLVMCompiledProgram {
             entry_points: ep_map,
             globals_size: state.globals_size,
+            check_sites: state.check_sites.clone(),
             _ee: Some(ee_static),
             _context: Some(context),
         })
     }
 
-    /// Compile and execute main. Returns Ok((trap_reason, compile_time, exec_time)) or Err.
-    pub fn compile_and_run(&self, decls: &DeclTable) -> Result<(u32, Duration, Duration), String> {
+    /// Compile and execute main. Returns Ok((trap_reason, trap_loc,
+    /// compile_time, exec_time)) or Err; `trap_loc` is the failed check's
+    /// location, for a bounds or `require` trap.
+    pub fn compile_and_run(
+        &self,
+        decls: &DeclTable,
+    ) -> Result<(u32, Option<crate::Loc>, Duration, Duration), String> {
         let main = Name::new("main".into());
         self.compile_and_run_multi(decls, &[main])
     }
 
     /// Compile multiple entry points and execute the first one.
-    /// Returns Ok((trap_reason, compile_time, exec_time)) or Err.
+    /// Returns Ok((trap_reason, trap_loc, compile_time, exec_time)) or Err
+    /// (see `compile_and_run`).
     pub fn compile_and_run_multi(
         &self,
         decls: &DeclTable,
         entry_points: &[Name],
-    ) -> Result<(u32, Duration, Duration), String> {
+    ) -> Result<(u32, Option<crate::Loc>, Duration, Duration), String> {
         Target::initialize_native(&InitializationConfig::default())
             .map_err(|e| format!("LLVM target init failed: {}", e))?;
 
@@ -844,6 +860,9 @@ pub(crate) struct LLVMJITState<'ctx> {
     pub(crate) no_recursion: bool,
     /// When true, emit a runtime bounds check at every array and slice index.
     pub(crate) dynamic_checks: bool,
+    /// The locations of the runtime checks; a failed check reports its
+    /// index here (see `crate::cancel::read_trap_site`).
+    pub(crate) check_sites: crate::cancel::CheckSites,
     /// External function names and addresses, to be mapped after EE creation.
     /// We store names (not FunctionValues) because LLVM optimization passes may
     /// delete unused declarations, invalidating FunctionValue pointers.
@@ -1239,7 +1258,7 @@ impl<'ctx> LLVMJITState<'ctx> {
         // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
         for &req in &decl.checked_requires {
             let holds = trans.translate_expr(req, decl).into_int_value();
-            trans.emit_require_check(holds);
+            trans.emit_require_check(holds, decl.arena.locs[req]);
         }
 
         let result = trans.translate_expr(body_id, decl);
@@ -1527,7 +1546,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
 
     /// Call llvm_lyte_require_trap (which longjmps out) unless the `require`
     /// clause value `holds` is non-zero.
-    fn emit_require_check(&mut self, holds: IntValue<'ctx>) {
+    fn emit_require_check(&mut self, holds: IntValue<'ctx>, loc: crate::Loc) {
         let zero = holds.get_type().const_zero();
         let failed = self
             .builder()
@@ -1543,7 +1562,9 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
         let trap_ty = self
             .ctx()
             .void_type()
-            .fn_type(&[self.ptr_ty().into()], false);
+            .fn_type(&[self.ptr_ty().into(), self.i32_ty().into()], false);
+        let site = self.state.check_sites.add(loc);
+        let site = self.i32_ty().const_int(site as u64, false);
         let trap_fn = self.state.get_or_declare_extern(
             "__llvm_lyte_require_trap",
             trap_ty,
@@ -1557,7 +1578,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             );
         }
         self.builder()
-            .build_call(trap_fn, &[self.globals_base.into()], "")
+            .build_call(trap_fn, &[self.globals_base.into(), site.into()], "")
             .unwrap();
         self.builder().build_unreachable().unwrap();
 
@@ -1568,7 +1589,13 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
     /// unless `idx` is below the length of `arr`: the array's static length,
     /// or the length field of the slice whose fat pointer `arr` is. The
     /// compare is unsigned, so a negative i32 index traps too.
-    fn emit_index_check(&mut self, arr: PointerValue<'ctx>, idx: IntValue<'ctx>, arr_ty: TypeID) {
+    fn emit_index_check(
+        &mut self,
+        arr: PointerValue<'ctx>,
+        idx: IntValue<'ctx>,
+        arr_ty: TypeID,
+        loc: crate::Loc,
+    ) {
         if !self.state.dynamic_checks {
             return;
         }
@@ -1597,7 +1624,9 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
         let trap_ty = self
             .ctx()
             .void_type()
-            .fn_type(&[self.ptr_ty().into()], false);
+            .fn_type(&[self.ptr_ty().into(), self.i32_ty().into()], false);
+        let site = self.state.check_sites.add(loc);
+        let site = self.i32_ty().const_int(site as u64, false);
         let trap_fn = self.state.get_or_declare_extern(
             "__llvm_lyte_index_trap",
             trap_ty,
@@ -1612,7 +1641,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             );
         }
         self.builder()
-            .build_call(trap_fn, &[self.globals_base.into()], "")
+            .build_call(trap_fn, &[self.globals_base.into(), site.into()], "")
             .unwrap();
         self.builder().build_unreachable().unwrap();
 
@@ -2034,7 +2063,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 let lhs_ptr = self.translate_lvalue(*lhs_id, decl);
                 let idx_val = self.translate_expr(*idx_id, decl).into_int_value();
                 if !decl.index_proven(expr) {
-                    self.emit_index_check(lhs_ptr, idx_val, lhs_ty);
+                    self.emit_index_check(lhs_ptr, idx_val, lhs_ty, decl.arena.locs[*idx_id]);
                 }
                 self.compute_array_elem_ptr(lhs_ptr, lhs_ty, idx_val)
             }
@@ -2382,7 +2411,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 let lhs_val = self.translate_expr(lhs_id, decl).into_pointer_value();
                 let rhs_val = self.translate_expr(rhs_id, decl).into_int_value();
                 if !decl.index_proven(expr) {
-                    self.emit_index_check(lhs_val, rhs_val, lhs_ty);
+                    self.emit_index_check(lhs_val, rhs_val, lhs_ty, decl.arena.locs[rhs_id]);
                 }
                 let elem_ptr = self.compute_array_elem_ptr(lhs_val, lhs_ty, rhs_val);
                 let result_ty = decl.types[expr];

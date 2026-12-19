@@ -68,16 +68,16 @@ pub fn rebase(func: &mut StackFunction) {
             StackOp::FusedLocalArrayStore32F(s, _) => *s += lc,
 
             // Bounds-checked twins of the fused ops above.
-            StackOp::CheckedFusedAddrGetSliceLoad32(s, _)
-            | StackOp::CheckedFusedAddrGetSliceStore32(s, _)
-            | StackOp::CheckedFusedAddrGetSliceLoad32F(s, _)
-            | StackOp::CheckedFusedAddrGetSliceStore32F(s, _)
-            | StackOp::CheckedFusedTeeSliceStore32(_, s, _)
-            | StackOp::CheckedFusedTeeSliceStore32F(_, s, _)
-            | StackOp::CheckedFusedLocalArrayLoad32(s, _, _)
-            | StackOp::CheckedFusedLocalArrayStore32(s, _, _)
-            | StackOp::CheckedFusedLocalArrayLoad32F(s, _, _)
-            | StackOp::CheckedFusedLocalArrayStore32F(s, _, _) => *s += lc,
+            StackOp::CheckedFusedAddrGetSliceLoad32(s, _, _)
+            | StackOp::CheckedFusedAddrGetSliceStore32(s, _, _)
+            | StackOp::CheckedFusedAddrGetSliceLoad32F(s, _, _)
+            | StackOp::CheckedFusedAddrGetSliceStore32F(s, _, _)
+            | StackOp::CheckedFusedTeeSliceStore32(_, s, _, _)
+            | StackOp::CheckedFusedTeeSliceStore32F(_, s, _, _)
+            | StackOp::CheckedFusedLocalArrayLoad32(s, _, _, _)
+            | StackOp::CheckedFusedLocalArrayStore32(s, _, _, _)
+            | StackOp::CheckedFusedLocalArrayLoad32F(s, _, _, _)
+            | StackOp::CheckedFusedLocalArrayStore32F(s, _, _, _) => *s += lc,
             StackOp::FusedGetAddrFMulFAddF(_, s, _) => *s += lc,
             StackOp::FusedGetAddrFMulFSubF(_, s, _) => *s += lc,
 

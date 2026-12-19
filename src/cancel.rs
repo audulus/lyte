@@ -8,6 +8,9 @@
 ///   offset 16: cancel_userdata ptr — passed to callback
 ///   offset 24: trap_reason (u32) — set by trap helpers before longjmp,
 ///              read by the host after setjmp returns non-zero
+///   offset 28: trap_site (u32) — for a failed bounds or `require` check,
+///              1 + the check's index in the program's `CheckSites`;
+///              0 for any other trap
 ///   offset 32: jmp_buf — longjmp target for cancellation / traps
 ///
 /// User globals start at `CANCEL_FLAG_RESERVED`.
@@ -23,6 +26,7 @@ pub const CALL_DEPTH_OFFSET: i32 = 4;
 pub const CANCEL_CALLBACK_OFFSET: usize = 8;
 pub const CANCEL_USERDATA_OFFSET: usize = 16;
 pub const TRAP_REASON_OFFSET: i32 = 24;
+pub const TRAP_SITE_OFFSET: i32 = 28;
 pub const JMPBUF_OFFSET: usize = 32;
 pub const CANCEL_FLAG_RESERVED: i32 = (JMPBUF_OFFSET + std::mem::size_of::<JmpBuf>()) as i32;
 
@@ -84,6 +88,7 @@ pub unsafe fn set_cancel_callback(
     *(globals.add(CALL_DEPTH_OFFSET as usize) as *mut i32) = MAX_CALL_DEPTH;
     // No trap yet.
     *(globals.add(TRAP_REASON_OFFSET as usize) as *mut u32) = TRAP_NONE;
+    *(globals.add(TRAP_SITE_OFFSET as usize) as *mut u32) = 0;
     // Set callback (null if None)
     let cb_ptr: usize = match callback {
         Some(f) => f as usize,
@@ -91,6 +96,61 @@ pub unsafe fn set_cancel_callback(
     };
     *(globals.add(CANCEL_CALLBACK_OFFSET) as *mut usize) = cb_ptr;
     *(globals.add(CANCEL_USERDATA_OFFSET) as *mut usize) = user_data as usize;
+}
+
+/// Read which check failed, for a bounds or `require` trap: its index in
+/// the program's `CheckSites`. `None` for any other trap, or none.
+pub unsafe fn read_trap_site(globals: *const u8) -> Option<u32> {
+    match *(globals.add(TRAP_SITE_OFFSET as usize) as *const u32) {
+        0 => None,
+        n => Some(n - 1),
+    }
+}
+
+/// Record in the globals header which check failed (see `read_trap_site`).
+pub unsafe fn write_trap_site(globals: *mut u8, site: Option<u32>) {
+    *(globals.add(TRAP_SITE_OFFSET as usize) as *mut u32) = site.map_or(0, |s| s + 1);
+}
+
+/// The source locations of a program's runtime checks (bounds and
+/// `require` checks, with dynamic checks or checked mode). A check refers to
+/// its location by index, which is what a failed check reports.
+#[derive(Clone, Debug, Default)]
+pub struct CheckSites(pub Vec<crate::Loc>);
+
+impl CheckSites {
+    /// Add `loc` and return its index.
+    pub fn add(&mut self, loc: crate::Loc) -> u32 {
+        self.0.push(loc);
+        (self.0.len() - 1) as u32
+    }
+
+    pub fn get(&self, site: Option<u32>) -> Option<crate::Loc> {
+        site.and_then(|s| self.0.get(s as usize).copied())
+    }
+}
+
+/// The trap reason code for a register-VM trap message (`VM::trap`), so a
+/// host reads the same codes from every backend. A message with no code of
+/// its own (checked mode's "division by zero") maps to `None`.
+pub fn trap_reason_for_message(message: &str) -> Option<u32> {
+    match message {
+        "cancelled" => Some(TRAP_CANCELLED),
+        "call stack overflow" | "stack overflow" => Some(TRAP_CALL_STACK_OVERFLOW),
+        "assertion failed" => Some(TRAP_ASSERTION_FAILED),
+        "index out of bounds" => Some(TRAP_INDEX_OUT_OF_BOUNDS),
+        "require clause failed" => Some(TRAP_REQUIRE_FAILED),
+        _ => None,
+    }
+}
+
+/// The text for a trap: its message, then where it happened, if known
+/// ("index out of bounds at file.lyte:3:5").
+pub fn trap_text(message: &str, loc: Option<crate::Loc>) -> String {
+    match loc {
+        Some(loc) => format!("{} at {}:{}:{}", message, loc.file, loc.line, loc.col),
+        None => message.to_string(),
+    }
 }
 
 /// Read the trap reason set by JIT/LLVM trap helpers.

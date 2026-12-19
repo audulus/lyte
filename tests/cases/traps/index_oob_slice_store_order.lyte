@@ -7,7 +7,7 @@
 // 2
 //
 // expected stderr:
-// trap: index out of bounds
+// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_store_order.lyte:18:7
 
 val() -> i32 {
     print(2)

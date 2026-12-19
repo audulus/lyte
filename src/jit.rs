@@ -64,18 +64,22 @@ unsafe extern "C" fn lyte_assert_trap(globals: *mut u8) {
 }
 
 /// Called from JIT-generated code when a runtime bounds check fails
-/// (only emitted with dynamic checks).
-unsafe extern "C" fn lyte_index_trap(globals: *mut u8) {
+/// (only emitted with dynamic checks). `site` is the check's index in the
+/// JIT's `check_sites`.
+unsafe extern "C" fn lyte_index_trap(globals: *mut u8, site: u32) {
     *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
         crate::cancel::TRAP_INDEX_OUT_OF_BOUNDS;
+    crate::cancel::write_trap_site(globals, Some(site));
     longjmp(globals.add(JMPBUF_OFFSET), 1);
 }
 
 /// Called from JIT-generated code when a `require` clause checked on entry
-/// is false (only emitted with dynamic checks).
-unsafe extern "C" fn lyte_require_trap(globals: *mut u8) {
+/// is false (only emitted with dynamic checks). `site` as for
+/// `lyte_index_trap`.
+unsafe extern "C" fn lyte_require_trap(globals: *mut u8, site: u32) {
     *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
         crate::cancel::TRAP_REQUIRE_FAILED;
+    crate::cancel::write_trap_site(globals, Some(site));
     longjmp(globals.add(JMPBUF_OFFSET), 1);
 }
 
@@ -127,6 +131,10 @@ pub struct JIT {
     /// (`Compiler::dynamic_checks`).
     pub dynamic_checks: bool,
 
+    /// The locations of the runtime checks compiled so far; a failed check
+    /// reports its index here (see `crate::cancel::read_trap_site`).
+    pub check_sites: crate::cancel::CheckSites,
+
     /// Counter for generating unique lambda names.
     lambda_counter: usize,
 }
@@ -167,6 +175,7 @@ impl Default for JIT {
             print_ir: false,
             no_recursion: false,
             dynamic_checks: false,
+            check_sites: Default::default(),
             lambda_counter: 0,
         }
     }
@@ -425,6 +434,7 @@ impl JIT {
             self.no_recursion,
         );
         trans.dynamic_checks = self.dynamic_checks;
+        trans.site_base = self.check_sites.0.len() as u32;
 
         // Set up captured variables from the closure pointer.
         if let Some(closure_ptr_val) = closure_ptr {
@@ -465,6 +475,7 @@ impl JIT {
         }
 
         let result = trans.translate_fn(decl, decls);
+        self.check_sites.0.extend(std::mem::take(&mut trans.check_sites));
 
         // Need a return instruction at the end of the function's block.
         // Skip if the block is already unreachable (e.g., body ended with explicit return).
@@ -638,6 +649,11 @@ struct FunctionTranslator<'a> {
     /// Emit a runtime bounds check at every array and slice index.
     dynamic_checks: bool,
 
+    /// The locations of the checks this function adds, which get the sites
+    /// `site_base`, `site_base + 1`, ...; appended to `JIT::check_sites`.
+    check_sites: Vec<crate::Loc>,
+    site_base: u32,
+
     /// How much of the call-depth budget this function's frame takes; see
     /// `crate::cancel::call_depth_cost`. Set in `translate_fn`.
     call_depth_cost: i32,
@@ -679,6 +695,8 @@ impl<'a> FunctionTranslator<'a> {
             loop_stack: Vec::new(),
             no_recursion,
             dynamic_checks: false,
+            check_sites: Vec::new(),
+            site_base: 0,
             call_depth_cost: 1,
             elidable_lets: HashSet::new(),
             lambda_referenced: HashSet::new(),
@@ -704,29 +722,34 @@ impl<'a> FunctionTranslator<'a> {
         // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
         for &req in &decl.checked_requires {
             let holds = self.translate_expr(req, decl, decls);
-            self.emit_trap_unless(holds, lyte_require_trap as *const ());
+            self.emit_check(holds, lyte_require_trap as *const (), decl.arena.locs[req]);
         }
         self.translate_expr(decl.body.unwrap(), decl, decls)
     }
 
-    /// Longjmp out through the trap helper `trap` (which takes the globals
-    /// pointer and never returns) unless `cond` is non-zero.
-    fn emit_trap_unless(&mut self, cond: Value, trap: *const ()) {
+    /// Unless `ok` is non-zero, longjmp out through the trap helper `trap`,
+    /// which takes the globals pointer and the check's site (its index in
+    /// `check_sites`, where this adds `loc`) and never returns.
+    fn emit_check(&mut self, ok: Value, trap: *const (), loc: crate::Loc) {
+        let site = self.site_base + self.check_sites.len() as u32;
+        self.check_sites.push(loc);
         let trap_block = self.builder.create_block();
         let continue_block = self.builder.create_block();
         self.builder.set_cold_block(trap_block);
         self.builder
             .ins()
-            .brif(cond, continue_block, &[], trap_block, &[]);
+            .brif(ok, continue_block, &[], trap_block, &[]);
 
         self.builder.switch_to_block(trap_block);
         self.builder.seal_block(trap_block);
         let base = self.globals_base.expect("globals_base not set");
         let fn_ptr = self.builder.ins().iconst(I64, trap as usize as i64);
+        let site = self.builder.ins().iconst(I32, site as i64);
         let mut sig = self.module.make_signature();
         sig.params.push(AbiParam::new(I64));
+        sig.params.push(AbiParam::new(I32));
         let sref = self.builder.import_signature(sig);
-        self.builder.ins().call_indirect(sref, fn_ptr, &[base]);
+        self.builder.ins().call_indirect(sref, fn_ptr, &[base, site]);
         // The trap helper longjmps and never returns.
         self.builder.ins().trap(TrapCode::user(1).unwrap());
 
@@ -784,8 +807,9 @@ impl<'a> FunctionTranslator<'a> {
     /// With dynamic checks on, longjmp out via lyte_index_trap unless
     /// `idx` is below the length of `arr`: the array's static length, or the
     /// length field of the slice whose fat pointer `arr` is. The compare is
-    /// unsigned, so a negative i32 index traps too.
-    fn emit_index_check(&mut self, arr: Value, idx: Value, arr_ty: &crate::Type) {
+    /// unsigned, so a negative i32 index traps too. `loc` is the location of
+    /// the index (inside the brackets), for the trap.
+    fn emit_index_check(&mut self, arr: Value, idx: Value, arr_ty: &crate::Type, loc: crate::Loc) {
         if !self.dynamic_checks {
             return;
         }
@@ -794,33 +818,8 @@ impl<'a> FunctionTranslator<'a> {
             crate::Type::Slice(_) => self.builder.ins().load(I32, MemFlagsData::new(), arr, 8),
             _ => return,
         };
-        let out_of_bounds = self
-            .builder
-            .ins()
-            .icmp(IntCC::UnsignedGreaterThanOrEqual, idx, len);
-        let trap_block = self.builder.create_block();
-        let continue_block = self.builder.create_block();
-        self.builder.set_cold_block(trap_block);
-        self.builder
-            .ins()
-            .brif(out_of_bounds, trap_block, &[], continue_block, &[]);
-
-        self.builder.switch_to_block(trap_block);
-        self.builder.seal_block(trap_block);
-        let base = self.globals_base.expect("globals_base not set");
-        let fn_ptr = self
-            .builder
-            .ins()
-            .iconst(I64, lyte_index_trap as *const () as usize as i64);
-        let mut sig = self.module.make_signature();
-        sig.params.push(AbiParam::new(I64));
-        let sref = self.builder.import_signature(sig);
-        self.builder.ins().call_indirect(sref, fn_ptr, &[base]);
-        // The trap helper longjmps and never returns.
-        self.builder.ins().trap(TrapCode::user(1).unwrap());
-
-        self.builder.switch_to_block(continue_block);
-        self.builder.seal_block(continue_block);
+        let in_bounds = self.builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+        self.emit_check(in_bounds, lyte_index_trap as *const (), loc);
     }
 
     /// Give this function's cost back to the call-depth budget at function
@@ -978,7 +977,7 @@ impl<'a> FunctionTranslator<'a> {
                     ),
                 };
                 if !decl.index_proven(expr) {
-                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty);
+                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty, decl.arena.locs[*rhs]);
                 }
                 let data_ptr = if is_sl {
                     self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
@@ -1608,7 +1607,7 @@ impl<'a> FunctionTranslator<'a> {
                     ),
                 };
                 if !decl.index_proven(expr) {
-                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty);
+                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty, decl.arena.locs[*rhs]);
                 }
                 let data_ptr = if is_sl {
                     self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
