@@ -87,9 +87,10 @@ bool lyte_compiler_set_init_entry(LyteCompiler* compiler, const char* name);
 /// Choose whether an array index the safety checker can't prove in bounds
 /// gets a runtime bounds check (`enabled`) or is a compile error (the
 /// default). A failed check stops the call like a failed assert. Proven
-/// indices get no check, and other safety errors (an unproven divisor or
-/// `require` clause) are still errors. Call before lyte_compiler_check or
-/// lyte_compiler_compile.
+/// indices get no check. A `require` clause the checker can't prove at a
+/// call is checked on entry to the function instead. Other safety errors,
+/// such as an unproven divisor, are still errors. Call before
+/// lyte_compiler_check or lyte_compiler_compile.
 /// Returns true on success.
 bool lyte_compiler_set_dynamic_checks(LyteCompiler* compiler, bool enabled);
 

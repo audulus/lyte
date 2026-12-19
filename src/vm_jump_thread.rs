@@ -94,6 +94,7 @@ fn writes_no_register(op: &Opcode) -> bool {
             | Opcode::Assert { .. }
             | Opcode::Putc { .. }
             | Opcode::CheckIndex { .. }
+            | Opcode::CheckRequire { .. }
             | Opcode::CheckNonZero { .. }
             | Opcode::Jump { .. }
             | Opcode::JumpIfZero { .. }

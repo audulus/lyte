@@ -288,8 +288,10 @@ pub unsafe extern "C" fn lyte_compiler_set_init_entry(
 /// gets a runtime bounds check (`enabled`) or is a compile error (the
 /// default). See docs/CHECKED_INDEXING.md. A failed check stops the call
 /// like a failed assert, with TRAP_INDEX_OUT_OF_BOUNDS. Proven indices get
-/// no check, and other safety errors (an unproven divisor or `require`
-/// clause) are still errors. Call before lyte_compiler_check or
+/// no check. A `require` clause the checker can't prove at a call is checked
+/// on entry to the function instead (TRAP_REQUIRE_FAILED). Other safety
+/// errors, such as an unproven divisor, are still errors. Call before
+/// lyte_compiler_check or
 /// lyte_compiler_compile. Returns true on success.
 #[no_mangle]
 pub unsafe extern "C" fn lyte_compiler_set_dynamic_checks(

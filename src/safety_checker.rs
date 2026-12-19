@@ -470,6 +470,11 @@ pub struct SafetyError {
     /// checks (`Compiler::dynamic_checks`) that's a hint, not an error: the
     /// index gets a runtime check instead.
     pub bounds: bool,
+    /// For a `require` clause that couldn't be proved at a call, the
+    /// function called and the clause (an expression in its arena). With
+    /// dynamic checks that's a hint, not an error: the function checks the
+    /// clause when it's entered instead.
+    pub require_of: Option<(Name, ExprID)>,
 }
 
 impl SafetyError {
@@ -1668,6 +1673,7 @@ impl SafetyChecker {
                     self.push_index_error(&mut failed, checkable, SafetyError {
                         location: decl.arena.locs[expr],
                         bounds: false,
+                        require_of: None,
                         message: format!("couldn't prove index is >= 0"),
                         known,
                     });
@@ -1701,6 +1707,7 @@ impl SafetyChecker {
                             self.push_index_error(&mut failed, checkable, SafetyError {
                                 location: decl.arena.locs[expr],
                                 bounds: false,
+                                require_of: None,
                                 message: format!("couldn't prove index is less than array length"),
                                 known,
                             });
@@ -1740,6 +1747,7 @@ impl SafetyChecker {
                             self.push_index_error(&mut failed, checkable, SafetyError {
                                 location: decl.arena.locs[expr],
                                 bounds: false,
+                                require_of: None,
                                 message: format!("couldn't prove index is less than array length"),
                                 known,
                             });
@@ -1779,6 +1787,7 @@ impl SafetyChecker {
                         self.push_index_error(&mut failed, checkable, SafetyError {
                             location: decl.arena.locs[expr],
                             bounds: false,
+                            require_of: None,
                             message: format!("couldn't prove index is less than slice length"),
                             known,
                         });
@@ -1794,6 +1803,7 @@ impl SafetyChecker {
                         self.push_error(SafetyError {
                             location: decl.arena.locs[expr],
                             bounds: false,
+                            require_of: None,
                             message: format!("couldn't prove index is less than 4"),
                             known,
                         });
@@ -1892,6 +1902,7 @@ impl SafetyChecker {
                             self.push_error(SafetyError {
                                 location: decl.arena.locs[expr],
                                 bounds: false,
+                                require_of: None,
                                 message: format!("couldn't prove divisor is non-zero"),
                                 known,
                             });
@@ -3138,6 +3149,7 @@ impl SafetyChecker {
                     types: vec![],
                     closure_vars: vec![],
                     proven_indices: Vec::new(),
+                    checked_requires: Vec::new(),
                     is_extern: false,
                 };
                 self.match_expr(*cond, &tmp, decls);
@@ -3286,6 +3298,7 @@ impl SafetyChecker {
                 self.push_error(SafetyError {
                     location: caller.arena.locs[call_expr],
                     bounds: false,
+                    require_of: Some((callee.name, req)),
                     message: msg,
                     known,
                 });
@@ -4260,6 +4273,7 @@ impl SafetyChecker {
                 self.push_error(SafetyError {
                     location: loc,
                     bounds: false,
+                    require_of: None,
                     message: format!("--no-recursion: {} is recursive", desc),
                     known: vec![],
                 });
@@ -4271,6 +4285,7 @@ impl SafetyChecker {
                     self.push_error(SafetyError {
                         location: loc,
                         bounds: false,
+                        require_of: None,
                         message: format!(
                             "--no-recursion: {} participates in a recursive cycle [{}]",
                             desc, cycle_desc

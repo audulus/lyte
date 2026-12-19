@@ -444,6 +444,7 @@ fn builtin_decls() -> Vec<Decl> {
             types: vec![],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         }),
         // print(value: i32) → void
@@ -464,6 +465,7 @@ fn builtin_decls() -> Vec<Decl> {
             types: vec![],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         }),
         // putc(c: i32) → void
@@ -484,6 +486,7 @@ fn builtin_decls() -> Vec<Decl> {
             types: vec![],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         }),
     ];
@@ -515,6 +518,7 @@ fn builtin_decls() -> Vec<Decl> {
                 types: vec![],
                 closure_vars: vec![],
                 proven_indices: Vec::new(),
+                checked_requires: Vec::new(),
                 is_extern: false,
             }));
         }
@@ -542,6 +546,7 @@ fn builtin_decls() -> Vec<Decl> {
                 types: vec![],
                 closure_vars: vec![],
                 proven_indices: Vec::new(),
+                checked_requires: Vec::new(),
                 is_extern: false,
             }));
         }
@@ -577,6 +582,7 @@ fn builtin_decls() -> Vec<Decl> {
                 types: vec![],
                 closure_vars: vec![],
                 proven_indices: Vec::new(),
+                checked_requires: Vec::new(),
                 is_extern: false,
             }));
         }
@@ -616,6 +622,7 @@ fn builtin_decls() -> Vec<Decl> {
         types: vec![],
         closure_vars: vec![],
         proven_indices: Vec::new(),
+        checked_requires: Vec::new(),
         is_extern: false,
     }));
 
@@ -637,6 +644,7 @@ fn builtin_decls() -> Vec<Decl> {
         types: vec![],
         closure_vars: vec![],
         proven_indices: Vec::new(),
+        checked_requires: Vec::new(),
         is_extern: false,
     }));
 
@@ -841,10 +849,12 @@ pub struct Compiler {
     /// checker and tell the native backends to skip call-depth runtime checks.
     pub no_recursion: bool,
     /// When true, an array or slice index the safety checker can't prove in
-    /// bounds gets a runtime bounds check instead of being a compile error
-    /// (it's listed in `last_safety_hints`), and proven ones get none (see
-    /// docs/CHECKED_INDEXING.md). Other safety errors, such as an unproven
-    /// divisor or `require` clause, are still errors. Not supported by AOT.
+    /// bounds gets a runtime bounds check instead of being a compile error,
+    /// and proven ones get none; a `require` clause it can't prove at a call
+    /// is checked when the function is entered (both are listed in
+    /// `last_safety_hints`; see docs/CHECKED_INDEXING.md). Other safety
+    /// errors, such as an unproven divisor, are still errors. Not supported
+    /// by AOT.
     pub dynamic_checks: bool,
     /// With dynamic checks, keep the runtime check at indices the safety
     /// checker proved too. For testing: an `assume` can get a bad index
@@ -1290,14 +1300,15 @@ impl Compiler {
                 }
             }
     
-            // With dynamic checks, find the indices the checker proves in the
-            // program as it will be compiled (after monomorphization and
-            // renaming, so names are unique and expression ids final), and
-            // let codegen skip their runtime checks. Hoisting below only
-            // appends expressions and replaces field reads, so the ids stay
-            // valid.
-            if self.dynamic_checks && !self.keep_proven_checks {
-                self.record_proven_indices();
+            // With dynamic checks, find what the checker proves in the program
+            // as it will be compiled (after monomorphization and renaming, so
+            // names are unique and expression ids final): codegen skips the
+            // runtime check at proven indices, and checks `require` clauses
+            // on entry to functions with an unproven call. Hoisting below
+            // only appends expressions and replaces field reads, so the ids
+            // stay valid.
+            if self.dynamic_checks {
+                self.plan_dynamic_checks();
             }
 
             // Hoist loop-invariant struct field reads (after monomorphization
@@ -1316,13 +1327,13 @@ impl Compiler {
     }
 
     /// Records and prints the safety checker's `errors`; returns false if any
-    /// is an error. With dynamic checks, an unproven array or slice index
-    /// isn't one: it goes to `last_safety_hints`, unprinted, since its index
-    /// gets a runtime check.
+    /// is an error. With dynamic checks, an unproven array or slice index, or
+    /// `require` clause at a call, isn't one: it goes to
+    /// `last_safety_hints`, unprinted, since it's checked at runtime.
     fn report_safety_errors(&mut self, errors: Vec<SafetyError>) -> bool {
         let mut ok = true;
         for err in errors {
-            if self.dynamic_checks && err.bounds {
+            if self.dynamic_checks && (err.bounds || err.require_of.is_some()) {
                 self.last_safety_hints.push(err);
                 continue;
             }
@@ -1336,15 +1347,39 @@ impl Compiler {
         ok
     }
 
-    /// Run the safety checker over the current declarations and store in
-    /// each function the indices it proves (`FuncDecl::proven_indices`).
-    /// Its errors are ignored: `check` already reported the program's.
-    fn record_proven_indices(&mut self) {
+    /// For dynamic checks: run the safety checker over the current
+    /// declarations, store in each function the indices it proves
+    /// (`FuncDecl::proven_indices`) and the `require` clauses some call
+    /// couldn't be proved at (`FuncDecl::checked_requires`). Its errors are
+    /// otherwise ignored: `check` already reported the program's. With
+    /// `keep_proven_checks`, no index counts as proven and every clause is
+    /// checked.
+    fn plan_dynamic_checks(&mut self) {
         let mut sc = SafetyChecker::new();
         sc.init_entry = self
             .init_entry
             .filter(|name| self.effective_entry_points().contains(name));
         sc.check(&self.decls);
+        let unproven_requires: HashSet<(Name, ExprID)> =
+            sc.errors.iter().filter_map(|e| e.require_of).collect();
+        let keep_proven_checks = self.keep_proven_checks;
+        for decl in &mut self.decls.decls {
+            if let Decl::Func(f) = decl {
+                // A clause is named by its function; if two functions shared
+                // a name, each checks all of its clauses.
+                f.checked_requires = f
+                    .requires
+                    .iter()
+                    .copied()
+                    .filter(|&req| {
+                        keep_proven_checks || unproven_requires.contains(&(f.name, req))
+                    })
+                    .collect();
+            }
+        }
+        if self.keep_proven_checks {
+            return;
+        }
         let mut proven = sc.proven_indices();
         // Sites are keyed by function name and expression id, which only
         // identifies a site if no two functions share a name. Renaming makes
@@ -2308,6 +2343,72 @@ mod tests {
         assert!(!ok);
         assert_eq!(compiler.last_safety_errors.len(), 2); // >= 0 and < 4
         assert!(compiler.last_safety_hints.is_empty());
+    }
+
+    /// With dynamic checks, a `require` clause some call can't be proved at
+    /// is a hint, and the function checks just that clause on entry; a clause
+    /// every call proves isn't checked. Without them it's an error.
+    #[test]
+    fn dynamic_checks_check_unproven_requires_on_entry() {
+        // `inv` has scalar parameters and an expression body, so the
+        // register VM would inline it, skipping its entry check, if it
+        // didn't refuse to.
+        let code = "
+            inv(x: i32) -> i32
+            require x >= 1
+            require x < 100
+            { 100 / x }
+
+            main {
+                print(inv(5))
+                var d = 0
+                if inv(4) > 50 {
+                    d = 2
+                }
+                print(inv(d))
+            }
+        ";
+        let compile = |dynamic: bool| {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.dynamic_checks = dynamic;
+            compiler.parse(code, "requires.lyte");
+            let ok = compiler.check();
+            (ok, compiler)
+        };
+
+        let (ok, compiler) = compile(false);
+        assert!(!ok);
+        assert_eq!(compiler.last_safety_errors.len(), 1); // `x >= 1` for inv(d)
+
+        let (ok, mut compiler) = compile(true);
+        assert!(ok, "{:?}", compiler.last_errors);
+        assert_eq!(compiler.last_safety_hints.len(), 1);
+        assert!(compiler.last_safety_hints[0].require_of.is_some());
+        compiler.specialize().expect("specialize failed");
+        let inv = compiler
+            .decls
+            .decls
+            .iter()
+            .find_map(|d| match d {
+                Decl::Func(f) if &*f.name == "inv" => Some(f.clone()),
+                _ => None,
+            })
+            .expect("inv");
+        // Only `x >= 1`: every call proves `x < 100`.
+        assert_eq!(inv.checked_requires, vec![inv.requires[0]]);
+
+        let program = compiler.compile_vm().expect("VM compile failed");
+        let require_checks = program
+            .functions
+            .iter()
+            .flat_map(|f| &f.code)
+            .filter(|op| matches!(op, crate::opcode::Opcode::CheckRequire { .. }))
+            .count();
+        assert_eq!(require_checks, 1);
+        let mut vm = VM::new();
+        vm.run(&program);
+        assert_eq!(vm.trap, Some("require clause failed"));
     }
 
     /// Counts the stack VM's bounds-checked ops.

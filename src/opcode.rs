@@ -817,6 +817,12 @@ pub enum Opcode {
         src: Reg,
     },
 
+    /// Trap with "require clause failed" if `src` is zero: a `require`
+    /// clause checked on entry (dynamic checks only).
+    CheckRequire {
+        src: Reg,
+    },
+
     // ============ Math Builtins ============
     /// Unary f32 math: dst = op(src)
     SinF32 {
@@ -1255,6 +1261,7 @@ impl Opcode {
             | Opcode::Assert { .. }
             | Opcode::Putc { .. }
             | Opcode::CheckIndex { .. }
+            | Opcode::CheckRequire { .. }
             | Opcode::CheckNonZero { .. } => None,
         }
     }
@@ -1544,6 +1551,7 @@ impl Opcode {
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
             | Opcode::Putc { src }
+            | Opcode::CheckRequire { src }
             | Opcode::CheckNonZero { src } => *src == reg,
             Opcode::CheckIndex { idx, len } => *idx == reg || *len == reg,
 
@@ -1844,6 +1852,7 @@ impl Opcode {
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
             | Opcode::Putc { src }
+            | Opcode::CheckRequire { src }
             | Opcode::CheckNonZero { src } => {
                 if *src == old {
                     *src = new;
@@ -2208,6 +2217,7 @@ impl Opcode {
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
             | Opcode::Putc { src }
+            | Opcode::CheckRequire { src }
             | Opcode::CheckNonZero { src } => f(*src),
             Opcode::CheckIndex { idx, len } => {
                 f(*idx);
@@ -2520,6 +2530,7 @@ impl Opcode {
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
             | Opcode::Putc { src }
+            | Opcode::CheckRequire { src }
             | Opcode::CheckNonZero { src } => {
                 *src = map[*src as usize];
             }

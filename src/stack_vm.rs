@@ -1003,6 +1003,12 @@ impl StackVM {
                     }
                 }
 
+                StackOp::CheckRequire => {
+                    if self.pop() == 0 {
+                        self.error = Some("require clause failed");
+                        return 0;
+                    }
+                }
                 // Bounds-checked indexing. The fused checked ops, like the
                 // other fused ops, aren't supported here.
                 StackOp::CheckedSliceLoad32

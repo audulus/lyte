@@ -87,6 +87,13 @@ pub struct FuncDecl {
     /// whose codegen skips the runtime check at these sites. Empty means
     /// nothing is known, so every index is checked.
     pub proven_indices: Vec<ExprID>,
+
+    /// The `require` clauses to check at runtime when the function is
+    /// entered, trapping with "require clause failed" if one is false. Set
+    /// only with dynamic checks: the clauses some call couldn't be proved
+    /// at. The body's own proofs assume every clause, so a function with any
+    /// listed mustn't be inlined without checking them.
+    pub checked_requires: Vec<ExprID>,
 }
 
 impl FuncDecl {
@@ -685,6 +692,7 @@ mod tests {
             types: vec![],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -715,6 +723,7 @@ mod tests {
             types: vec![],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -775,6 +784,7 @@ mod tests {
                 types: vec![],
                 closure_vars: vec![],
                 proven_indices: Vec::new(),
+                checked_requires: Vec::new(),
                 is_extern: false,
             }],
             loc: test_loc(),
@@ -839,6 +849,7 @@ mod tests {
             types: vec![],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 

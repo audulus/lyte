@@ -84,6 +84,7 @@ pub fn stack_delta(op: &StackOp) -> i32 {
         | StackOp::PrintI32
         | StackOp::Putc
         | StackOp::Assert
+        | StackOp::CheckRequire
         | StackOp::MemZero(_)
         | StackOp::JumpIfZero(_)
         | StackOp::JumpIfNotZero(_) => -1,

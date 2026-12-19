@@ -186,7 +186,8 @@ prefer a per-script pragma over a host-only setting.
    skip their checks. **Done** (see "Step 3 as built" below).
 4. In dynamic mode, downgrade bounds errors to hints. **Done** (see
    "Step 4 as built" below).
-5. `require` becomes a call-site `Assert` when unproven in dynamic mode.
+5. An unproven `require` is checked at runtime in dynamic mode. **Done**
+   (see "Step 5 as built" below).
 6. Trap locations (which index failed).
 7. `--verify-proofs` and the fuzzer changes.
 8. Division by zero, once that decision is made.
@@ -285,8 +286,8 @@ these back to the default mode's times.
   bounds error (`SafetyError::bounds`). In dynamic mode,
   `Compiler::report_safety_errors` moves those to `last_safety_hints`
   instead of failing the compile. Everything else stays an error: unproven
-  divisors, unproven `require` clauses at call sites (until step 5), and
-  recursion with `--no-recursion`. f32x4 lane indices also stay errors,
+  divisors, and recursion with `--no-recursion` (unproven `require`
+  clauses too, until step 5). f32x4 lane indices also stay errors,
   since they never get runtime checks.
 - **Output.** The CLI doesn't print hints. The LSP shows them as hints
   ("checked at runtime: ..."), but it never turns dynamic mode on yet, so
@@ -300,6 +301,39 @@ these back to the default mode's times.
   can now be deleted in a script that opts in. A guard around a call to a
   helper like `read_mem(buf, idx) require idx < buf.len` can't, until
   step 5 turns an unproven `require` into a check at the call.
+
+## Step 5 as built
+
+Where it differs from section 4's sketch:
+
+- **The check is on entry to the callee, not at the call.** A function
+  checks, when it's entered, each of its `require` clauses that some call
+  couldn't be proved at (`FuncDecl::checked_requires`); a clause every call
+  proves isn't checked. That needs no temporaries for the arguments (a
+  check at the call would have to evaluate each argument once, and copying
+  an array argument would change what the callee writes to), and it covers
+  every caller. The cost is that calls the checker did prove pay for the
+  check too.
+- **Trap:** "require clause failed" (`TRAP_REQUIRE_FAILED = 5`), from a new
+  op in each VM (`CheckRequire`; tag 192 in the register VM, `check.require`
+  in the stack VM) and a trap helper in the JIT and LLVM.
+- **Which clauses.** The final-program checker run from step 3 records, for
+  each unproven clause, the callee and the clause
+  (`SafetyError::require_of`). With `--keep-proven-checks` every clause is
+  checked.
+- **Inlining.** The body's proofs assume every clause, so the register VM
+  doesn't inline a function that checks any. The stack VM's leaf inliner
+  already refuses bodies with ops it doesn't know are pure.
+- **Tests.** `tests/cases/traps/require_unproven.lyte` traps on all five
+  backends. A unit test checks that only the unproven clause is checked,
+  that the inlinable function keeps its check, and that default mode still
+  rejects the call.
+- **For the pro patches.** With step 4, a script that opts in can now drop
+  the guards around `read_mem(buf, idx)` calls as well as around direct
+  indexing: an out-of-range tap then traps instead of reading silence.
+- **Noticed on the way:** the checker can't prove `x > 0` or `x != 0` at a
+  call even for a literal argument (`inv(5)`), while it proves `x >= 1`.
+  That's unchanged here; in dynamic mode such a clause just gets checked.
 
 ## Open questions
 

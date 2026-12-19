@@ -71,6 +71,14 @@ unsafe extern "C" fn lyte_index_trap(globals: *mut u8) {
     longjmp(globals.add(JMPBUF_OFFSET), 1);
 }
 
+/// Called from JIT-generated code when a `require` clause checked on entry
+/// is false (only emitted with dynamic checks).
+unsafe extern "C" fn lyte_require_trap(globals: *mut u8) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_REQUIRE_FAILED;
+    longjmp(globals.add(JMPBUF_OFFSET), 1);
+}
+
 /// Called from JIT-generated code to compare two slices by contents.
 /// Each slice is a fat pointer: data_ptr (8 bytes) + len (4 bytes).
 /// Returns 1 if equal, 0 if not.
@@ -693,7 +701,37 @@ impl<'a> FunctionTranslator<'a> {
             self.emit_call_depth_check();
         }
         self.emit_cancel_check();
+        // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
+        for &req in &decl.checked_requires {
+            let holds = self.translate_expr(req, decl, decls);
+            self.emit_trap_unless(holds, lyte_require_trap as *const ());
+        }
         self.translate_expr(decl.body.unwrap(), decl, decls)
+    }
+
+    /// Longjmp out through the trap helper `trap` (which takes the globals
+    /// pointer and never returns) unless `cond` is non-zero.
+    fn emit_trap_unless(&mut self, cond: Value, trap: *const ()) {
+        let trap_block = self.builder.create_block();
+        let continue_block = self.builder.create_block();
+        self.builder.set_cold_block(trap_block);
+        self.builder
+            .ins()
+            .brif(cond, continue_block, &[], trap_block, &[]);
+
+        self.builder.switch_to_block(trap_block);
+        self.builder.seal_block(trap_block);
+        let base = self.globals_base.expect("globals_base not set");
+        let fn_ptr = self.builder.ins().iconst(I64, trap as usize as i64);
+        let mut sig = self.module.make_signature();
+        sig.params.push(AbiParam::new(I64));
+        let sref = self.builder.import_signature(sig);
+        self.builder.ins().call_indirect(sref, fn_ptr, &[base]);
+        // The trap helper longjmps and never returns.
+        self.builder.ins().trap(TrapCode::user(1).unwrap());
+
+        self.builder.switch_to_block(continue_block);
+        self.builder.seal_block(continue_block);
     }
 
     /// Take this function's cost out of the call-depth budget at function
@@ -2067,6 +2105,7 @@ impl<'a> FunctionTranslator<'a> {
                             types: decl.types.clone(),
                             closure_vars,
                             proven_indices: Vec::new(),
+                            checked_requires: Vec::new(),
                             is_extern: false,
                         };
 

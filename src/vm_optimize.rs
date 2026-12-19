@@ -113,6 +113,7 @@ pub(crate) fn dead_code_elimination(code: &mut Vec<Opcode>) {
                     | Opcode::Assert { .. }
                     | Opcode::Putc { .. }
                     | Opcode::CheckIndex { .. }
+                    | Opcode::CheckRequire { .. }
                     | Opcode::CheckNonZero { .. } => {}
                     _ => {
                         code[i] = Opcode::Nop;

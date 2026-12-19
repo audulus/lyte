@@ -1317,6 +1317,19 @@ HANDLER(op_assert) {
     NEXT();
 }
 
+// Pop a `require` clause's value; trap if it's false (dynamic checks only).
+HANDLER(op_check_require) {
+    uint64_t holds = t0;
+    DROP1();
+    if (__builtin_expect(holds == 0, 0)) {
+        ctx->error = "require clause failed";
+        ctx->trap_reason = STACK_TRAP_REQUIRE_FAILED;
+        ctx->done = 1;
+        return; // Break the tail-call chain back to stack_interp_run.
+    }
+    NEXT();
+}
+
 // --- Bounds-checked indexing (emitted only with dynamic checks) ---
 //
 // Each handler does what its unchecked twin does, after trapping with

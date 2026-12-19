@@ -119,6 +119,7 @@ pub mod trap {
     pub const STACK_OVERFLOW: u64 = 2;
     pub const ASSERTION_FAILED: u64 = 3;
     pub const INDEX_OUT_OF_BOUNDS: u64 = 4;
+    pub const REQUIRE_FAILED: u64 = 5;
 }
 
 // ============ Assembly entry point ============
@@ -303,6 +304,7 @@ impl VM {
             trap::STACK_OVERFLOW => Some("stack overflow"),
             trap::ASSERTION_FAILED => Some("assertion failed"),
             trap::INDEX_OUT_OF_BOUNDS => Some("index out of bounds"),
+            trap::REQUIRE_FAILED => Some("require clause failed"),
             _ => Some("unknown trap"),
         };
 
@@ -381,6 +383,7 @@ impl VM {
             trap::STACK_OVERFLOW => Some("stack overflow"),
             trap::ASSERTION_FAILED => Some("assertion failed"),
             trap::INDEX_OUT_OF_BOUNDS => Some("index out of bounds"),
+            trap::REQUIRE_FAILED => Some("require clause failed"),
             _ => Some("unknown trap"),
         };
 

@@ -340,6 +340,7 @@ pub(crate) mod tags {
     // checked-mode programs on `VM::run`.
     pub const CHECK_INDEX: u8 = 190; // AB: A=idx, B=len
     pub const CHECK_NON_ZERO: u8 = 191; // A: A=src
+    pub const CHECK_REQUIRE: u8 = 192; // A: A=src (dynamic checks only)
 }
 
 /// Maximum number of C-level arguments for an extern function (including context).
@@ -1047,6 +1048,7 @@ impl LinkedProgram {
                 PackedOp::abc(tags::CHECK_INDEX, r(idx), r(len), 0)
             }
             Opcode::CheckNonZero { src } => PackedOp::abc(tags::CHECK_NON_ZERO, r(src), 0, 0),
+            Opcode::CheckRequire { src } => PackedOp::abc(tags::CHECK_REQUIRE, r(src), 0, 0),
             // Math builtins — unary f32
             Opcode::SinF32 { dst, src } => PackedOp::abc(tags::SIN_F32, r(dst), r(src), 0),
             Opcode::CosF32 { dst, src } => PackedOp::abc(tags::COS_F32, r(dst), r(src), 0),
@@ -2549,6 +2551,12 @@ impl VM {
                     tags::CHECK_NON_ZERO => {
                         if r!(op.a()) == 0 {
                             self.trap = Some("division by zero");
+                            return 0;
+                        }
+                    }
+                    tags::CHECK_REQUIRE => {
+                        if r!(op.a()) == 0 {
+                            self.trap = Some("require clause failed");
                             return 0;
                         }
                     }

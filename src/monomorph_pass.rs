@@ -871,6 +871,7 @@ mod tests {
             loc: test_loc(),
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         }
     }
@@ -986,6 +987,7 @@ mod tests {
             loc: test_loc(),
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1017,6 +1019,7 @@ mod tests {
             loc: test_loc(),
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1048,6 +1051,7 @@ mod tests {
             loc: test_loc(),
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1289,6 +1293,7 @@ mod tests {
             loc: test_loc(),
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1319,6 +1324,7 @@ mod tests {
             loc: test_loc(),
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1360,6 +1366,7 @@ mod tests {
             loc: test_loc(),
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1387,6 +1394,7 @@ mod tests {
             loc: test_loc(),
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 

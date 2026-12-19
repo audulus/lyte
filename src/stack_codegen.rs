@@ -574,6 +574,13 @@ impl<'a> FunctionTranslator<'a> {
         // value-returning functions, translate in non-void context so
         // the last expression's value is left on the stack for Return.
         let returns_void_no_sret = !has_sret && matches!(&*self.decl.ret, Type::Void);
+        // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
+        if self.decl.body.is_some() {
+            for &req in &self.decl.checked_requires {
+                self.translate_expr(req, func);
+                func.emit(StackOp::CheckRequire);
+            }
+        }
         if let Some(body) = self.decl.body {
             // A body that is itself an f32x4 computation — a lambda's
             // expression body, say — writes into the sret buffer directly,
@@ -3290,6 +3297,7 @@ impl<'a> FunctionTranslator<'a> {
                     types: self.decl.types.clone(),
                     closure_vars,
                     proven_indices: Vec::new(),
+                    checked_requires: Vec::new(),
                     is_extern: false,
                 };
 

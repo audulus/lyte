@@ -258,6 +258,10 @@ pub enum StackOp {
     /// Pop, panic if zero.
     Assert,
 
+    /// Pop a `require` clause's value; trap with "require clause failed" if
+    /// it's zero (dynamic checks only).
+    CheckRequire,
+
     // === Bounds-checked indexing (emitted only with dynamic checks) ===
     //
     // Each does what the op without `Checked` in its name does, after
@@ -962,6 +966,7 @@ impl fmt::Display for StackOp {
             StackOp::PrintI32 => write!(f, "debug.print_i32"),
             StackOp::Putc => write!(f, "debug.putc"),
             StackOp::Assert => write!(f, "debug.assert"),
+            StackOp::CheckRequire => write!(f, "check.require"),
             StackOp::CheckedSliceLoad32 => write!(f, "checked.slice.load32"),
             StackOp::CheckedSliceStore32 => write!(f, "checked.slice.store32"),
             StackOp::CheckedSliceLoad32F => write!(f, "fw.checked.slice.load32"),

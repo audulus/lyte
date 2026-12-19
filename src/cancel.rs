@@ -60,6 +60,9 @@ pub const TRAP_CALL_STACK_OVERFLOW: u32 = 2;
 pub const TRAP_ASSERTION_FAILED: u32 = 3;
 /// A runtime bounds check failed (only emitted with `Compiler::dynamic_checks`).
 pub const TRAP_INDEX_OUT_OF_BOUNDS: u32 = 4;
+/// A `require` clause checked on entry to a function was false (only with
+/// `Compiler::dynamic_checks`).
+pub const TRAP_REQUIRE_FAILED: u32 = 5;
 
 /// Cancel callback type: returns true to cancel execution.
 pub type CancelCallback = unsafe extern "C" fn(user_data: *mut u8) -> bool;
@@ -105,6 +108,7 @@ pub fn trap_reason_message(reason: u32) -> Option<&'static str> {
         TRAP_CALL_STACK_OVERFLOW => Some("call stack overflow"),
         TRAP_ASSERTION_FAILED => Some("assertion failed"),
         TRAP_INDEX_OUT_OF_BOUNDS => Some("index out of bounds"),
+        TRAP_REQUIRE_FAILED => Some("require clause failed"),
         _ => Some("unknown trap"),
     }
 }

@@ -747,6 +747,14 @@ impl<'a> FunctionTranslator<'a> {
             }
         }
 
+        // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
+        if self.decl.body.is_some() {
+            for &req in &self.decl.checked_requires {
+                let holds = self.translate_expr(req, func);
+                func.emit(Opcode::CheckRequire { src: holds });
+            }
+        }
+
         // Translate the body if present.
         if let Some(body) = self.decl.body {
             let result_reg = self.translate_expr(body, func);
@@ -1606,6 +1614,7 @@ impl<'a> FunctionTranslator<'a> {
                             types: self.decl.types.clone(),
                             closure_vars,
                             proven_indices: Vec::new(),
+                            checked_requires: Vec::new(),
                             is_extern: false,
                         };
 
@@ -3712,6 +3721,11 @@ impl<'a> FunctionTranslator<'a> {
     ) -> Option<Reg> {
         let body = callee.body?;
 
+        // Inlining would skip the `require` clauses it checks on entry.
+        if !callee.checked_requires.is_empty() {
+            return None;
+        }
+
         // Only inline functions with matching parameter count.
         if callee.params.len() != arg_ids.len() {
             return None;
@@ -4296,6 +4310,7 @@ mod tests {
             types: vec![ret_ty], // Simplified - just use return type.
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -4321,6 +4336,7 @@ mod tests {
             types: vec![mk_type(Type::Int32)],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -4356,6 +4372,7 @@ mod tests {
             types: vec![int32, int32, int32],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -4391,6 +4408,7 @@ mod tests {
             types: vec![f32_ty, f32_ty, f32_ty],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -4428,6 +4446,7 @@ mod tests {
             types: vec![bool_ty, int32, int32, int32],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -4467,6 +4486,7 @@ mod tests {
             types: vec![bool_ty, int32, int32, int32, int32],
             closure_vars: vec![],
             proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 

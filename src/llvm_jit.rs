@@ -50,6 +50,14 @@ unsafe extern "C" fn llvm_lyte_index_trap(globals: *mut u8) {
     longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
 }
 
+/// Called when a `require` clause checked on entry is false (only emitted
+/// with dynamic checks). Same trap path as the assert helper.
+unsafe extern "C" fn llvm_lyte_require_trap(globals: *mut u8) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_REQUIRE_FAILED;
+    longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
+}
+
 /// Called when the call-depth counter goes negative — i.e. recursion
 /// has exceeded MAX_CALL_DEPTH. Same trap path as the assert helper.
 unsafe extern "C" fn llvm_lyte_stack_overflow_trap(globals: *mut u8) {
@@ -1228,6 +1236,11 @@ impl<'ctx> LLVMJITState<'ctx> {
             trans.emit_call_depth_check();
         }
         trans.emit_cancel_check();
+        // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
+        for &req in &decl.checked_requires {
+            let holds = trans.translate_expr(req, decl).into_int_value();
+            trans.emit_require_check(holds);
+        }
 
         let result = trans.translate_expr(body_id, decl);
 
@@ -1507,6 +1520,45 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             .unwrap();
         // Helper longjmps and never returns; the unreachable keeps the
         // basic block well-formed.
+        self.builder().build_unreachable().unwrap();
+
+        self.builder().position_at_end(cont_bb);
+    }
+
+    /// Call llvm_lyte_require_trap (which longjmps out) unless the `require`
+    /// clause value `holds` is non-zero.
+    fn emit_require_check(&mut self, holds: IntValue<'ctx>) {
+        let zero = holds.get_type().const_zero();
+        let failed = self
+            .builder()
+            .build_int_compare(IntPredicate::EQ, holds, zero, "require_failed")
+            .unwrap();
+        let trap_bb = self.append_bb("require_trap");
+        let cont_bb = self.append_bb("require_ok");
+        self.builder()
+            .build_conditional_branch(failed, trap_bb, cont_bb)
+            .unwrap();
+
+        self.builder().position_at_end(trap_bb);
+        let trap_ty = self
+            .ctx()
+            .void_type()
+            .fn_type(&[self.ptr_ty().into()], false);
+        let trap_fn = self.state.get_or_declare_extern(
+            "__llvm_lyte_require_trap",
+            trap_ty,
+            llvm_lyte_require_trap as *const () as usize,
+        );
+        for attr in ["cold", "noreturn"] {
+            let kind = inkwell::attributes::Attribute::get_named_enum_kind_id(attr);
+            trap_fn.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.ctx().create_enum_attribute(kind, 0),
+            );
+        }
+        self.builder()
+            .build_call(trap_fn, &[self.globals_base.into()], "")
+            .unwrap();
         self.builder().build_unreachable().unwrap();
 
         self.builder().position_at_end(cont_bb);
@@ -4276,6 +4328,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                     types: decl.types.clone(),
                     closure_vars,
                     proven_indices: Vec::new(),
+                    checked_requires: Vec::new(),
                     is_extern: false,
                 };
 
