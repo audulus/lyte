@@ -1,0 +1,61 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/require_cmp_literal_bad.lyte:54:13: couldn't prove require clause `x > 0` for call to `inv_gt`
+//             s = inv_gt(n) + inv_ne(n) + inv_leq(n) + inv_geq(n) + inv_lt(n)
+//                 ^
+//    known: clause `n > 0`; n ∈ [0, 10]
+// ❌ ../tests/cases/checker/require_cmp_literal_bad.lyte:54:25: couldn't prove require clause `x != 0` for call to `inv_ne`
+//             s = inv_gt(n) + inv_ne(n) + inv_leq(n) + inv_geq(n) + inv_lt(n)
+//                             ^
+//    known: clause `n != 0`; n ∈ [0, 10]
+// ❌ ../tests/cases/checker/require_cmp_literal_bad.lyte:54:37: couldn't prove require clause `1 <= x` for call to `inv_leq`
+//             s = inv_gt(n) + inv_ne(n) + inv_leq(n) + inv_geq(n) + inv_lt(n)
+//                                         ^
+//    known: clause `1 <= n`; n ∈ [0, 10]
+// ❌ ../tests/cases/checker/require_cmp_literal_bad.lyte:54:50: couldn't prove require clause `x >= 1` for call to `inv_geq`
+//             s = inv_gt(n) + inv_ne(n) + inv_leq(n) + inv_geq(n) + inv_lt(n)
+//                                                      ^
+//    known: clause `n >= 1`; n ∈ [0, 10]
+// ❌ ../tests/cases/checker/require_cmp_literal_bad.lyte:54:63: couldn't prove require clause `0 < x` for call to `inv_lt`
+//             s = inv_gt(n) + inv_ne(n) + inv_leq(n) + inv_geq(n) + inv_lt(n)
+//                                                                   ^
+//    known: clause `0 < n`; n ∈ [0, 10]
+// ❌ ../tests/cases/checker/require_cmp_literal_bad.lyte:56:9: couldn't prove require clause `x > 0` for call to `inv_gt`
+//         s + inv_gt(0) + inv_ne(0) + inv_leq(0) + inv_geq(0) + inv_lt(0)
+//             ^
+//    known: clause `0 > 0`
+// ❌ ../tests/cases/checker/require_cmp_literal_bad.lyte:56:21: couldn't prove require clause `x != 0` for call to `inv_ne`
+//         s + inv_gt(0) + inv_ne(0) + inv_leq(0) + inv_geq(0) + inv_lt(0)
+//                         ^
+//    known: clause `0 != 0`
+// ❌ ../tests/cases/checker/require_cmp_literal_bad.lyte:56:33: couldn't prove require clause `1 <= x` for call to `inv_leq`
+//         s + inv_gt(0) + inv_ne(0) + inv_leq(0) + inv_geq(0) + inv_lt(0)
+//                                     ^
+//    known: clause `1 <= 0`
+// ❌ ../tests/cases/checker/require_cmp_literal_bad.lyte:56:46: couldn't prove require clause `x >= 1` for call to `inv_geq`
+//         s + inv_gt(0) + inv_ne(0) + inv_leq(0) + inv_geq(0) + inv_lt(0)
+//                                                  ^
+//    known: clause `0 >= 1`
+// ❌ ../tests/cases/checker/require_cmp_literal_bad.lyte:56:59: couldn't prove require clause `0 < x` for call to `inv_lt`
+//         s + inv_gt(0) + inv_ne(0) + inv_leq(0) + inv_geq(0) + inv_lt(0)
+//                                                               ^
+//    known: clause `0 < 0`
+
+// Each way of writing "x is positive" fails for an argument that can be 0.
+inv_gt(x: i32) -> i32 require x > 0 { 100 / x }
+inv_ne(x: i32) -> i32 require x != 0 { 100 / x }
+inv_leq(x: i32) -> i32 require 1 <= x { 100 / x }
+inv_geq(x: i32) -> i32 require x >= 1 { 100 / x }
+inv_lt(x: i32) -> i32 require 0 < x { 100 / x }
+
+f(n: i32) -> i32 {
+    var s = 0
+    if n >= 0 && n <= 10 {
+        s = inv_gt(n) + inv_ne(n) + inv_leq(n) + inv_geq(n) + inv_lt(n)
+    }
+    s + inv_gt(0) + inv_ne(0) + inv_leq(0) + inv_geq(0) + inv_lt(0)
+}
+
+main {
+    print(f(3))
+}

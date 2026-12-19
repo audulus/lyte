@@ -3326,7 +3326,9 @@ impl SafetyChecker {
     ///   - `idx < arr.len`  where arr is a `[T; N]` param: compare idx's
     ///       interval against the concrete N derived from the caller's arg.
     ///   - `idx < N` where N is a size variable: same, via size_subst.
-    ///   - `lhs >= rhs` for constants: interval check.
+    ///   - `lhs < rhs`, `lhs > rhs`, `lhs <= rhs`, `lhs >= rhs`, `lhs != rhs`:
+    ///       interval check, where a side that is a param takes its caller
+    ///       argument's interval and any other side is evaluated in the callee.
     ///   - `lhs && rhs`: prove both.
     ///   - `true`: trivially provable.
     /// Anything else is conservatively unprovable.
@@ -3339,11 +3341,6 @@ impl SafetyChecker {
         size_subst: &[(Name, i64)],
         decls: &DeclTable,
     ) -> bool {
-        let lookup =
-            |n: &Name| -> Option<ExprID> { subst.iter().find(|(p, _)| p == n).map(|(_, a)| *a) };
-        let size_lookup =
-            |n: &Name| -> Option<i64> { size_subst.iter().find(|(s, _)| s == n).map(|(_, v)| *v) };
-
         match &callee.arena[req] {
             Expr::True => true,
             Expr::Binop(Binop::And, lhs, rhs) => {
@@ -3351,99 +3348,195 @@ impl SafetyChecker {
                     && self.prove_at_call(*rhs, callee, caller, subst, size_subst, decls)
             }
             Expr::Binop(Binop::Less, lhs, rhs) => {
-                // Pattern: <param_idx> < <param_arr>.len
-                if let (Expr::Id(idx_param), Expr::Field(arr_e, fld)) =
-                    (&callee.arena[*lhs], &callee.arena[*rhs])
-                {
-                    if fld.as_str() == "len" {
-                        if let Expr::Id(arr_param) = &callee.arena[*arr_e] {
-                            if let (Some(idx_arg), Some(arr_arg)) =
-                                (lookup(idx_param), lookup(arr_param))
+                self.prove_less_at_call(*lhs, *rhs, callee, caller, subst, size_subst, decls)
+            }
+            Expr::Binop(Binop::Greater, lhs, rhs) => {
+                self.prove_less_at_call(*rhs, *lhs, callee, caller, subst, size_subst, decls)
+            }
+            Expr::Binop(Binop::Leq, lhs, rhs) => {
+                let (li, ri) = self.side_intervals(*lhs, *rhs, callee, caller, subst, size_subst, decls);
+                li.max != i64::MAX && ri.min != i64::MIN && li.max <= ri.min
+            }
+            Expr::Binop(Binop::Geq, lhs, rhs) => {
+                let (li, ri) = self.side_intervals(*lhs, *rhs, callee, caller, subst, size_subst, decls);
+                li.min != i64::MIN && ri.max != i64::MAX && li.min >= ri.max
+            }
+            Expr::Binop(Binop::NotEqual, lhs, rhs) => {
+                // The two sides can't be equal if their intervals are disjoint.
+                let (li, ri) = self.side_intervals(*lhs, *rhs, callee, caller, subst, size_subst, decls);
+                (li.max != i64::MAX && ri.min != i64::MIN && li.max < ri.min)
+                    || (ri.max != i64::MAX && li.min != i64::MIN && ri.max < li.min)
+            }
+            _ => false,
+        }
+    }
+
+    /// Prove `lhs < rhs` (both in the callee's arena) at a call. Shared by
+    /// `<` and `>` (with its sides swapped).
+    #[allow(clippy::too_many_arguments)]
+    fn prove_less_at_call(
+        &mut self,
+        lhs: ExprID,
+        rhs: ExprID,
+        callee: &FuncDecl,
+        caller: &FuncDecl,
+        subst: &[(Name, ExprID)],
+        size_subst: &[(Name, i64)],
+        decls: &DeclTable,
+    ) -> bool {
+        let lookup =
+            |n: &Name| -> Option<ExprID> { subst.iter().find(|(p, _)| p == n).map(|(_, a)| *a) };
+        let size_lookup =
+            |n: &Name| -> Option<i64> { size_subst.iter().find(|(s, _)| s == n).map(|(_, v)| *v) };
+
+        // Pattern: <param_idx> < <param_arr>.len
+        if let (Expr::Id(idx_param), Expr::Field(arr_e, fld)) =
+            (&callee.arena[lhs], &callee.arena[rhs])
+        {
+            if fld.as_str() == "len" {
+                if let Expr::Id(arr_param) = &callee.arena[*arr_e] {
+                    if let (Some(idx_arg), Some(arr_arg)) =
+                        (lookup(idx_param), lookup(arr_param))
+                    {
+                        // Slice path: consult len_bounds when both sides
+                        // resolve to plain Ids in the caller.
+                        if let (Expr::Id(idx_name), Expr::Id(arr_name)) =
+                            (&caller.arena[idx_arg], &caller.arena[arr_arg])
+                        {
+                            if self
+                                .len_bounds
+                                .iter()
+                                .any(|b| b.index == *idx_name && b.array == *arr_name)
                             {
-                                // Slice path: consult len_bounds when both sides
-                                // resolve to plain Ids in the caller.
-                                if let (Expr::Id(idx_name), Expr::Id(arr_name)) =
-                                    (&caller.arena[idx_arg], &caller.arena[arr_arg])
-                                {
-                                    if self
-                                        .len_bounds
-                                        .iter()
-                                        .any(|b| b.index == *idx_name && b.array == *arr_name)
-                                    {
-                                        return true;
-                                    }
-                                }
-                                // Sized-array path: if the caller's arg is a
-                                // fixed-size array, prove via interval check.
-                                if let Some(k) = static_len(arr_arg, caller, decls) {
-                                    let li = self.check_expr(idx_arg, caller, decls);
-                                    if li.max != i64::MAX && li.max < k {
-                                        return true;
-                                    }
-                                }
+                                return true;
+                            }
+                        }
+                        // Sized-array path: if the caller's arg is a
+                        // fixed-size array, prove via interval check.
+                        if let Some(k) = static_len(arr_arg, caller, decls) {
+                            let li = self.check_expr(idx_arg, caller, decls);
+                            if li.max != i64::MAX && li.max < k {
+                                return true;
                             }
                         }
                     }
                 }
-                // Pattern: <param> < <size_var>
-                if let (Expr::Id(lhs_param), Expr::Id(rhs_id)) =
-                    (&callee.arena[*lhs], &callee.arena[*rhs])
-                {
-                    if let (Some(la), Some(n_val)) = (lookup(lhs_param), size_lookup(rhs_id)) {
-                        let li = self.check_expr(la, caller, decls);
-                        if li.max != i64::MAX && li.max < n_val {
-                            return true;
-                        }
-                    }
-                }
-                // Fallback: interval comparison `lhs.max < rhs.min`. Resolve
-                // each side's interval — params via the caller arg, other
-                // expressions (constants, arithmetic) via the callee arena.
-                let li = if let Expr::Id(lhs_param) = &callee.arena[*lhs] {
-                    if let Some(la) = lookup(lhs_param) {
-                        Some(self.check_expr(la, caller, decls))
-                    } else {
-                        None
-                    }
-                } else {
-                    Some(self.check_expr(*lhs, callee, decls))
-                };
-                let ri = if let Expr::Id(rhs_param) = &callee.arena[*rhs] {
-                    if let Some(ra) = lookup(rhs_param) {
-                        Some(self.check_expr(ra, caller, decls))
-                    } else {
-                        None
-                    }
-                } else {
-                    Some(self.check_expr(*rhs, callee, decls))
-                };
-                if let (Some(li), Some(ri)) = (li, ri) {
-                    if li.max != i64::MAX && ri.min != i64::MIN && li.max < ri.min {
-                        return true;
-                    }
-                }
-                false
             }
-            Expr::Binop(Binop::Geq, lhs, rhs) => {
-                // Pattern: <param> >= <const-or-expr>  →  check caller-arg.min >= rhs.min.
-                if let Expr::Id(lhs_param) = &callee.arena[*lhs] {
-                    if let Some(arg) = lookup(lhs_param) {
-                        let arg_iv = self.check_expr(arg, caller, decls);
-                        // Evaluate rhs in the callee's arena with no constraints —
-                        // works for constant expressions like `0`.
-                        let rhs_iv = self.check_expr(*rhs, callee, decls);
-                        if arg_iv.min != i64::MIN
-                            && rhs_iv.max != i64::MAX
-                            && arg_iv.min >= rhs_iv.max
-                        {
-                            return true;
-                        }
-                    }
-                }
-                false
-            }
-            _ => false,
         }
+        // Pattern: <param> < <size_var>
+        if let (Expr::Id(lhs_param), Expr::Id(rhs_id)) =
+            (&callee.arena[lhs], &callee.arena[rhs])
+        {
+            if let (Some(la), Some(n_val)) = (lookup(lhs_param), size_lookup(rhs_id)) {
+                let li = self.check_expr(la, caller, decls);
+                if li.max != i64::MAX && li.max < n_val {
+                    return true;
+                }
+            }
+        }
+        // Fallback: interval comparison `lhs.max < rhs.min`.
+        let (li, ri) = self.side_intervals(lhs, rhs, callee, caller, subst, size_subst, decls);
+        li.max != i64::MAX && ri.min != i64::MIN && li.max < ri.min
+    }
+
+    /// The intervals of the two sides of a comparison in a `require` clause,
+    /// at a call (see `side_interval`).
+    #[allow(clippy::too_many_arguments)]
+    fn side_intervals(
+        &mut self,
+        lhs: ExprID,
+        rhs: ExprID,
+        callee: &FuncDecl,
+        caller: &FuncDecl,
+        subst: &[(Name, ExprID)],
+        size_subst: &[(Name, i64)],
+        decls: &DeclTable,
+    ) -> (IndexInterval, IndexInterval) {
+        let li = self.side_interval(lhs, callee, caller, subst, size_subst, decls);
+        let ri = self.side_interval(rhs, callee, caller, subst, size_subst, decls);
+        (li, ri)
+    }
+
+    /// The interval of one side of a comparison in a `require` clause, at a
+    /// call. A side that is a parameter takes its caller argument's interval.
+    /// Any other side (a constant, arithmetic) is evaluated in the callee's
+    /// arena, in a scratch copy of the caller's state in which each parameter
+    /// it mentions holds its argument's interval, each size variable its
+    /// value, and every other name (a caller local of the same name, say)
+    /// is unknown, except a global the caller doesn't shadow. Nothing the
+    /// evaluation records, errors included, outlives it.
+    fn side_interval(
+        &mut self,
+        e: ExprID,
+        callee: &FuncDecl,
+        caller: &FuncDecl,
+        subst: &[(Name, ExprID)],
+        size_subst: &[(Name, i64)],
+        decls: &DeclTable,
+    ) -> IndexInterval {
+        let arg_of = |n: Name| subst.iter().find(|(p, _)| *p == n).map(|(_, a)| *a);
+        if let Expr::Id(name) = &callee.arena[e] {
+            if let Some(arg) = arg_of(*name) {
+                return self.eval_pure(arg, caller, decls);
+            }
+        }
+
+        let mut names = vec![];
+        collect_names(e, &callee.arena, &mut names);
+        let mut roots: Vec<Name> = vec![];
+        for (name, _) in names {
+            let root = match name.split_once('.') {
+                Some((root, _)) => Name::str(root),
+                None => name,
+            };
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        // The parameters' intervals, from the caller's state as it is.
+        let bound: Vec<(Name, IndexInterval)> = roots
+            .iter()
+            .filter_map(|&r| arg_of(r).map(|a| (r, self.eval_pure(a, caller, decls))))
+            .collect();
+
+        let constraints = self.constraints.clone();
+        let len_bounds = self.len_bounds.clone();
+        let leq_len_bounds = self.leq_len_bounds.clone();
+        let min_len_bounds = self.min_len_bounds.clone();
+        let var_bounds = self.var_bounds.clone();
+        let observed = self.observed.clone();
+        let (vars, errors) = (self.vars.len(), self.errors.len());
+
+        let unknown: Vec<Name> = roots
+            .iter()
+            .copied()
+            .filter(|&r| {
+                arg_of(r).is_some()
+                    || size_subst.iter().any(|(s, _)| *s == r)
+                    || !self.global_names.contains(&r)
+                    || self.shadowed(r)
+            })
+            .collect();
+        self.forget_all(&unknown);
+        for (name, ival) in bound {
+            self.add_interval(name, ival);
+        }
+        for &(name, n) in size_subst {
+            if roots.contains(&name) {
+                self.add(name, Some(n), Some(n));
+            }
+        }
+        let r = self.check_expr(e, callee, decls);
+
+        self.constraints = constraints;
+        self.len_bounds = len_bounds;
+        self.leq_len_bounds = leq_len_bounds;
+        self.min_len_bounds = min_len_bounds;
+        self.var_bounds = var_bounds;
+        self.observed = observed;
+        self.vars.truncate(vars);
+        self.errors.truncate(errors);
+        r
     }
 
     fn check_fn_decl(&mut self, func_decl: &FuncDecl, decls: &DeclTable) {
