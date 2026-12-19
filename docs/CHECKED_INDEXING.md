@@ -1,0 +1,169 @@
+# Checked indexing by default, with the safety checker removing proven checks
+
+Status: proposal, not implemented.
+
+## Motivation
+
+The safety checker (`src/safety_checker.rs`) rejects any array or slice index
+it can't prove is in bounds. For data-dependent indices (delay taps, storage
+slots, values computed from knobs), the author has to write a runtime guard by
+hand. A survey of the 108 Lyte scripts embedded in the Audulus pro patches
+(about 72k lines) found:
+
+- 662 hand-written range guards like `if idx >= 0 && idx < buf.len { ... }`
+- 247 `require` clauses, mostly on a helper
+  `read_mem(buf, idx) require idx >= 0 require idx < buf.len`
+- about 200 `clamp`/`clampi` calls on values that then become indices
+
+These guards are dynamic bounds checks, written by hand, and they are worse
+than a built-in one in two ways:
+
+1. **They fail silently.** A typical case, J-23 Reverb's `buffer_read`:
+
+   ```
+   var out = 0.0
+   if tap0 >= 0 && tap0 < len && tap0 < buf.len {
+       if tap1 >= 0 && tap1 < len && tap1 < buf.len {
+           out = mix(read_mem(buf, tap0), read_mem(buf, tap1), frac)
+       }
+   }
+   out
+   ```
+
+   If `delay > len`, the tap reads silence and nothing reports it.
+   `write_delay` drops out-of-range writes the same way.
+
+2. **They are slower.** In the register VM, the guard
+   `i >= 0 && i < len && i < b.len` takes 7 dispatched instructions
+   (`LoadImm, ILe, ILt, And, Load32Off, ILt, And, JumpIfZero`) before the
+   `SliceLoad32`. A checked `SliceLoad32` would be one unsigned compare inside
+   the handler, with no extra dispatch.
+
+Today the backends emit unchecked loads and rely entirely on the static proof.
+
+## The idea
+
+Every `a[i]` and `a[i] = v` gets a runtime bounds check unless the safety
+checker proved it safe. If it can't prove an index, compilation still
+succeeds, the check stays, and the editor shows a hint instead of an error.
+A strict mode keeps today's rule (unproven index is an error) for code that
+must not trap.
+
+## 1. Checker output: a side table on each function, defaulting to "check"
+
+Today the checker only collects `SafetyError`s, and any error stops
+compilation (`src/compiler.rs`, the `SafetyChecker::new()` call in `check`).
+Nothing it proves reaches the backends.
+
+- Add a field to `FuncDecl`: `index_checks: BitSet` over its `ExprID`s, with
+  a bit set meaning "emit a check". It starts with every `ArrayIndex` set.
+- At each place the checker would push one of the "couldn't prove index…"
+  errors (the `Expr::ArrayIndex` arm of `check_expr`), it records the site
+  instead. A site it proves gets its bit cleared. The checker takes
+  `&DeclTable`, so it returns the cleared sites per declaration and
+  `compiler.rs` writes them into the table.
+- **Safe by default:** any code the checker never looked at keeps its checks,
+  including generic bodies skipped before monomorphization, new nodes added by
+  later passes, and new kinds of expression. If the checker misses something,
+  the program runs a little slower; it doesn't become unsound.
+- It survives the later passes because the arena only grows or replaces nodes
+  in place, so `ExprID`s stay stable (`hoist.rs` and `compiler.rs` only call
+  `arena.add`, or assign over an existing node). `FuncDecl` is cloned through
+  monomorphization and renaming, so the field comes along. The second checker
+  run on specialized functions (in `specialize`) clears bits on those
+  functions.
+- **Strict mode:** `--strict-bounds`, or a per-script pragma, turns
+  "unproven" back into an error, so the current behavior is one flag away.
+
+## 2. Trap plumbing
+
+- Add `TRAP_INDEX_OUT_OF_BOUNDS = 4` in `src/cancel.rs`, mirrored in
+  `vm_arm64.S`, `stack_interp.c` and `trap_reason_message`. `ffi.rs` already
+  passes the trap reason through to the host for every backend.
+- **Location:** the asm VM's `ASSERT` already passes `ip - 1` to a callback,
+  and the bounds trap should do the same. The JIT and LLVM trap helpers take a
+  site id (`u32`) that the compiler maps back to a `Loc`, so the host can
+  report "index out of bounds at line 212".
+- Write the check as one unsigned compare, `(idx as u32) < len`, which catches
+  negative indices too.
+
+## 3. Lowering in each backend
+
+| Backend | Unproven site | Extra cost |
+|---|---|---|
+| Cranelift (`jit.rs`, `Expr::ArrayIndex` in `translate_expr`) | `icmp uge idx, len` → `brif` to a cold block that calls the trap helper. `len` is a constant for `[T; N]`, or loaded from the slice's length field (offset 8). | 1 compare and 1 branch the CPU predicts. Cranelift doesn't remove redundant checks, so the checker's proofs matter most here. |
+| Register VM (`vm_codegen.rs`, `translate_array_index`) | **Slices:** give the existing superinstructions (`SliceLoad32`, `SliceStore32`, …) a checked twin, selected from the side table. In asm that adds `ldr w6,[x3,#8]; cmp x4,x6; b.hs Lbounds_trap` inside the handler. **Arrays `[T; N]`:** add `CheckIndexImm { index, n }` before the existing `PtrMul`/`PtrAdd`/`Load`, and fuse it later if profiling says so. | Slices: no extra dispatch. Arrays: 1 extra dispatch. Today's hand-written guard costs 7. |
+| Stack VM (`stack_codegen.rs`) | The same pair of choices (checked twin or separate check op) | Same as the register VM |
+| LLVM (`llvm_jit.rs`) | `icmp ult` plus a branch to a trap block marked `cold`. LLVM's own passes remove many redundant checks. | Usually close to zero |
+| `f32x4` dynamic lane | Keep the static `< 4` rule, or emit a check the same way | Rare case |
+
+## 4. `require` clauses
+
+Today an unproven `require` at a call site is a hard error ("couldn't prove
+require clause … for call to …"). Under this design:
+
+- If it is proven at every call site, there is no runtime cost (same as today).
+- If it is unproven at some call site, the compiler emits an `Assert` of the
+  clause at that call site, with a distinct trap reason or message. That
+  reuses the existing `Assert` op and its location reporting.
+- In strict mode it stays an error.
+
+Then `read_mem(buf, idx) require idx < buf.len` becomes a contract that costs
+nothing when proven and is checked at the call site when not. The
+hand-written guards can be deleted gradually; existing patches keep compiling
+unchanged, because this only loosens what gets rejected.
+
+## 5. Integer division by zero
+
+The same shape applies: add `TRAP_DIVIDE_BY_ZERO`, which the checker removes
+where it proves a non-zero divisor. The other option is to define
+`x / 0 = 0` and `x % 0 = 0`, as some DSP languages do. That never traps and is
+cheap, but it hides bugs the same way the guards do. Trapping is consistent
+with indexing, but this is a separate decision.
+
+## 6. Testing, and checking the checker itself
+
+- **Soundness check:** add a debug mode (`--verify-proofs`, on in tests and
+  fuzzing) that emits checks at proven sites too, with a distinct
+  `TRAP_PROOF_UNSOUND`. If that ever fires, the checker proved something
+  false. That gives the checker a correctness oracle, which it doesn't have
+  now.
+- **Differential fuzzer:** let the generator produce indices that can fail,
+  and require the JIT, VM, stack VM and LLVM to agree on the trap reason as
+  well as the output.
+- **Golden tests:** add `tests/cases/arrays/` cases for an out-of-bounds trap,
+  for "proven, so no check" via `--bytecode` (no `CheckIndexImm` in the
+  output), and for strict mode rejecting.
+
+## 7. Editor feedback
+
+The LSP turns the old errors into hints: "runtime bounds check here". A code
+action could offer to add a `require` or a `clampi`. Hot loops stay visible to
+anyone tuning performance, without blocking everyone else.
+
+## Order of work
+
+1. Trap code and the location plumbing, plus checked lowering in the
+   Cranelift JIT and the register VM, with the side table set to "check
+   everything". It is safe on its own and lets you measure the worst case on
+   the benchmarks.
+2. The checker clears bits for proven sites. The `--bytecode` and benchmark
+   results should then match today's code wherever it already proved
+   everything.
+3. Turn checker errors into hints and add strict mode.
+4. `require` becomes a call-site `Assert` when unproven.
+5. The stack VM and LLVM backends.
+6. `--verify-proofs` and the fuzzer changes.
+7. Division by zero, once that decision is made.
+
+## Open questions
+
+- **What Audulus does when a node traps on the audio thread:** mute it, show
+  an error badge, or retry on the next block? A trap is only better than the
+  current silent zero if the user can see it.
+- **Whether to keep strict mode at all**, or only the `--bytecode` and LSP
+  visibility.
+- **Hoisting checks out of loops:** if a loop runs `0..n` and indexes `a[i]`,
+  one check of `n <= a.len` before the loop could replace the per-iteration
+  check. Worth doing later, if benchmarks show the per-iteration checks
+  matter.
