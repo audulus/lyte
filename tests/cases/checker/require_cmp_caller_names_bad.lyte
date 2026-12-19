@@ -1,0 +1,32 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/require_cmp_caller_names_bad.lyte:25:13: couldn't prove require clause `x > y + 0` for call to `gt`
+//         var s = gt(0, a) + le(0, a)
+//                 ^
+//    known: clause `0 > a + 0`; a: no bounds known
+// ❌ ../tests/cases/checker/require_cmp_caller_names_bad.lyte:25:24: couldn't prove require clause `y - 1 <= x` for call to `le`
+//         var s = gt(0, a) + le(0, a)
+//                            ^
+//    known: clause `a - 1 <= 0`; a: no bounds known
+// ❌ ../tests/cases/checker/require_cmp_caller_names_bad.lyte:27:9: couldn't prove require clause `x != y + 0` for call to `ne`
+//         s + ne(0, a) + y + z
+//             ^
+//    known: clause `0 != a + 0`; a: no bounds known
+
+// A parameter inside arithmetic stands for the call's argument, never for a
+// caller variable that happens to share its name: `a` is unbounded here, so
+// none of these can be proved, whatever the caller's own `y` holds.
+gt(x: i32, y: i32) -> i32 require x > y + 0 { 1 }
+ne(x: i32, y: i32) -> i32 require x != y + 0 { 1 }
+le(x: i32, y: i32) -> i32 require y - 1 <= x { 1 }
+
+caller(a: i32) -> i32 {
+    let y = -5
+    var s = gt(0, a) + le(0, a)
+    let z = 5
+    s + ne(0, a) + y + z
+}
+
+main {
+    print(caller(3))
+}
