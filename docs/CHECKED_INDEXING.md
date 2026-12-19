@@ -331,9 +331,10 @@ Where it differs from section 4's sketch:
 - **For the pro patches.** With step 4, a script that opts in can now drop
   the guards around `read_mem(buf, idx)` calls as well as around direct
   indexing: an out-of-range tap then traps instead of reading silence.
-- **Noticed on the way:** the checker can't prove `x > 0` or `x != 0` at a
-  call even for a literal argument (`inv(5)`), while it proves `x >= 1`.
-  That's unchanged here; in dynamic mode such a clause just gets checked.
+- **Scratch evaluation.** When the checker evaluates part of a clause with
+  one call's argument intervals (`side_interval`, from #153), the index
+  sites it visits are dropped with its errors: they say nothing about the
+  clause in general, and a clause's index runs at the entry check.
 
 ## Open questions
 

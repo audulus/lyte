@@ -3575,6 +3575,10 @@ impl SafetyChecker {
         let var_bounds = self.var_bounds.clone();
         let observed = self.observed.clone();
         let (vars, errors) = (self.vars.len(), self.errors.len());
+        // An index in the side is visited here with this call's facts, which
+        // say nothing about the clause in general: it mustn't count toward
+        // `proven_indices`.
+        let index_sites = self.index_sites.len();
 
         let unknown: Vec<Name> = roots
             .iter()
@@ -3605,6 +3609,7 @@ impl SafetyChecker {
         self.observed = observed;
         self.vars.truncate(vars);
         self.errors.truncate(errors);
+        self.index_sites.truncate(index_sites);
         r
     }
 
