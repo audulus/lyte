@@ -1,0 +1,39 @@
+// expected stdout:
+// compilation successful
+// 20
+// 20
+// 20
+// 20
+// 20
+// 25
+// 100
+
+// Each way of writing "x is positive" is proved for a literal argument,
+// whichever side the parameter is on.
+inv_gt(x: i32) -> i32 require x > 0 { 100 / x }
+inv_ne(x: i32) -> i32 require x != 0 { 100 / x }
+inv_leq(x: i32) -> i32 require 1 <= x { 100 / x }
+inv_geq(x: i32) -> i32 require x >= 1 { 100 / x }
+inv_lt(x: i32) -> i32 require 0 < x { 100 / x }
+
+// `!=` is proved for an argument known to be below the excluded value too.
+inv_ne_neg(x: i32) -> i32 require x != 0 { 100 / x }
+
+// The same holds for an argument whose interval excludes 0.
+g(n: i32) -> i32 {
+    var s = 0
+    if n >= 1 && n <= 10 {
+        s = inv_gt(n) + inv_ne(n) + inv_leq(n) + inv_geq(n) + inv_lt(n)
+    }
+    s
+}
+
+main {
+    print(inv_gt(5))
+    print(inv_ne(5))
+    print(inv_leq(5))
+    print(inv_geq(5))
+    print(inv_lt(5))
+    print(-inv_ne_neg(-4))
+    print(g(5))
+}
