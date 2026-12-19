@@ -1,4 +1,4 @@
-# Checked indexing by default, with the safety checker removing proven checks
+# Opt-in dynamic bounds checks, with the safety checker removing proven checks
 
 Status: proposal, not implemented.
 
@@ -43,13 +43,32 @@ Today the backends emit unchecked loads and rely entirely on the static proof.
 
 ## The idea
 
-Every `a[i]` and `a[i] = v` gets a runtime bounds check unless the safety
-checker proved it safe. If it can't prove an index, compilation still
-succeeds, the check stays, and the editor shows a hint instead of an error.
-A strict mode keeps today's rule (unproven index is an error) for code that
-must not trap.
+The default stays as it is today: the safety checker must prove every index,
+and an unproven one is a compile error. Programs compiled this way never
+trap on a bounds check and pay nothing for one.
+
+A new option, **dynamic checks**, relaxes that. With it on, every `a[i]` and
+`a[i] = v` gets a runtime bounds check unless the safety checker proved it
+safe. If the checker can't prove an index, compilation still succeeds, the
+check stays, and the editor shows a hint instead of an error. Scripts with
+data-dependent indices can opt in and drop their hand-written guards.
+
+The option is exposed as:
+
+- `--dynamic-checks` on the CLI
+- a compile option in the FFI / Swift API, so Audulus can choose per script
+  (or per patch)
+- possibly a per-script pragma, so the choice travels with the source
+
+In dynamic mode the checker still runs, but only as an optimizer: its proofs
+remove checks, and its failures become hints. It is never skipped, because
+skipping it would put a check on every index, including the loop indices it
+proves today.
 
 ## 1. Checker output: a side table on each function, defaulting to "check"
+
+This table is only consulted in dynamic mode. In the default mode every
+index is proven (or compilation failed), so codegen is unchanged.
 
 Today the checker only collects `SafetyError`s, and any error stops
 compilation (`src/compiler.rs`, the `SafetyChecker::new()` call in `check`).
@@ -58,8 +77,9 @@ Nothing it proves reaches the backends.
 - Add a field to `FuncDecl`: `index_checks: BitSet` over its `ExprID`s, with
   a bit set meaning "emit a check". It starts with every `ArrayIndex` set.
 - At each place the checker would push one of the "couldn't prove index…"
-  errors (the `Expr::ArrayIndex` arm of `check_expr`), it records the site
-  instead. A site it proves gets its bit cleared. The checker takes
+  errors (the `Expr::ArrayIndex` arm of `check_expr`), it still pushes the
+  error, tagged as a bounds error so dynamic mode can downgrade it to a hint.
+  A site it proves gets its bit cleared. The checker takes
   `&DeclTable`, so it returns the cleared sites per declaration and
   `compiler.rs` writes them into the table.
 - **Safe by default:** any code the checker never looked at keeps its checks,
@@ -72,8 +92,8 @@ Nothing it proves reaches the backends.
   monomorphization and renaming, so the field comes along. The second checker
   run on specialized functions (in `specialize`) clears bits on those
   functions.
-- **Strict mode:** `--strict-bounds`, or a per-script pragma, turns
-  "unproven" back into an error, so the current behavior is one flag away.
+- Other safety errors (unproven divisors, recursion when it's disallowed)
+  stay errors in dynamic mode until section 5 is decided.
 
 ## 2. Trap plumbing
 
@@ -100,22 +120,23 @@ Nothing it proves reaches the backends.
 ## 4. `require` clauses
 
 Today an unproven `require` at a call site is a hard error ("couldn't prove
-require clause … for call to …"). Under this design:
+require clause … for call to …"). In the default mode it stays one. In
+dynamic mode:
 
-- If it is proven at every call site, there is no runtime cost (same as today).
+- If it is proven at every call site, there is no runtime cost.
 - If it is unproven at some call site, the compiler emits an `Assert` of the
   clause at that call site, with a distinct trap reason or message. That
   reuses the existing `Assert` op and its location reporting.
-- In strict mode it stays an error.
 
 Then `read_mem(buf, idx) require idx < buf.len` becomes a contract that costs
-nothing when proven and is checked at the call site when not. The
-hand-written guards can be deleted gradually; existing patches keep compiling
-unchanged, because this only loosens what gets rejected.
+nothing when proven and is checked at the call site when not. Scripts that
+opt in can delete their hand-written guards gradually; every existing patch
+compiles unchanged, because the default mode doesn't change and dynamic mode
+only loosens what gets rejected.
 
 ## 5. Integer division by zero
 
-The same shape applies: add `TRAP_DIVIDE_BY_ZERO`, which the checker removes
+In dynamic mode the same shape could apply: add `TRAP_DIVIDE_BY_ZERO`, which the checker removes
 where it proves a non-zero divisor. The other option is to define
 `x / 0 = 0` and `x % 0 = 0`, as some DSP languages do. That never traps and is
 cheap, but it hides bugs the same way the guards do. Trapping is consistent
@@ -131,38 +152,45 @@ with indexing, but this is a separate decision.
 - **Differential fuzzer:** let the generator produce indices that can fail,
   and require the JIT, VM, stack VM and LLVM to agree on the trap reason as
   well as the output.
-- **Golden tests:** add `tests/cases/arrays/` cases for an out-of-bounds trap,
-  for "proven, so no check" via `--bytecode` (no `CheckIndexImm` in the
-  output), and for strict mode rejecting.
+- **Golden tests:** add `tests/cases/arrays/` cases with
+  `// args: --dynamic-checks` for an out-of-bounds trap, and for "proven, so
+  no check" via `--bytecode` (no `CheckIndexImm` in the output). The existing
+  error tests keep covering the default mode.
 
 ## 7. Editor feedback
 
-The LSP turns the old errors into hints: "runtime bounds check here". A code
-action could offer to add a `require` or a `clampi`. Hot loops stay visible to
-anyone tuning performance, without blocking everyone else.
+In dynamic mode the LSP turns bounds errors into hints: "runtime bounds check
+here". A code action could offer to add a `require` or a `clampi`. Hot loops
+stay visible to anyone tuning performance, without blocking anyone. The LSP
+needs to know which mode a script is compiled in, which is one reason to
+prefer a per-script pragma over a host-only setting.
 
 ## Order of work
 
-1. Trap code and the location plumbing, plus checked lowering in the
+1. Add the option (CLI flag and FFI compile option), threaded through to the
+   compiler and backends. With it off, nothing changes.
+2. Trap code and the location plumbing, plus checked lowering in the
    Cranelift JIT and the register VM, with the side table set to "check
    everything". It is safe on its own and lets you measure the worst case on
    the benchmarks.
-2. The checker clears bits for proven sites. The `--bytecode` and benchmark
-   results should then match today's code wherever it already proved
-   everything.
-3. Turn checker errors into hints and add strict mode.
-4. `require` becomes a call-site `Assert` when unproven.
-5. The stack VM and LLVM backends.
-6. `--verify-proofs` and the fuzzer changes.
-7. Division by zero, once that decision is made.
+3. The checker clears bits for proven sites. In dynamic mode, the
+   `--bytecode` and benchmark results should then match the default mode
+   wherever the checker already proves everything.
+4. In dynamic mode, downgrade bounds errors to hints.
+5. `require` becomes a call-site `Assert` when unproven in dynamic mode.
+6. The stack VM and LLVM backends.
+7. `--verify-proofs` and the fuzzer changes.
+8. Division by zero, once that decision is made.
 
 ## Open questions
 
 - **What Audulus does when a node traps on the audio thread:** mute it, show
   an error badge, or retry on the next block? A trap is only better than the
   current silent zero if the user can see it.
-- **Whether to keep strict mode at all**, or only the `--bytecode` and LSP
-  visibility.
+- **Where the option lives:** a per-script pragma (travels with the source,
+  visible to the LSP), a host setting, or both.
+- **Whether dynamic mode should ever become the default**, once there is data
+  from scripts that opt in.
 - **Hoisting checks out of loops:** if a loop runs `0..n` and indexes `a[i]`,
   one check of `n <= a.len` before the loop could replace the per-iteration
   check. Worth doing later, if benchmarks show the per-iteration checks
