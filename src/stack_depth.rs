@@ -299,12 +299,14 @@ pub fn stack_delta(op: &StackOp) -> i32 {
         StackOp::SliceLoad32F | StackOp::SliceStore32F => -2,
 
         // Float loads: pop addr from int window, push float to f-window.
-        StackOp::LoadF32F | StackOp::LoadF32OffF(_) | StackOp::FusedAddrGetSliceLoad32F(_, _) => -1,
+        StackOp::LoadF32F | StackOp::LoadF32OffF(_) => -1,
 
         // Float stores: pop addr from int window (and pop f0).
-        StackOp::StoreF32F
-        | StackOp::StoreF32OffF(_)
-        | StackOp::FusedAddrGetSliceStore32F(_, _) => -1,
+        StackOp::StoreF32F | StackOp::StoreF32OffF(_) => -1,
+
+        // Fused slice ops read the slice slot and index local from their
+        // immediates and touch only the float window.
+        StackOp::FusedAddrGetSliceLoad32F(_, _) | StackOp::FusedAddrGetSliceStore32F(_, _) => 0,
 
         // Local-array variants don't take an address from the int window
         // (they read the slot from the imm). FusedTeeSliceStore32F also
