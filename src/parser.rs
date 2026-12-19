@@ -1500,6 +1500,7 @@ fn parse_func_decl(name: Name, cx: &mut ParseContext) -> FuncDecl {
         arena,
         types: vec![],
         closure_vars: vec![],
+        proven_indices: Vec::new(),
         is_extern: false,
     }
 }

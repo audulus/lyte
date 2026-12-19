@@ -576,11 +576,22 @@ impl<'a> FunctionTranslator<'a> {
         }
     }
 
-    /// In checked mode, or with dynamic checks for an array or slice, trap
-    /// unless `idx` is a valid index into a value of type `arr_ty` held in
-    /// `arr` (for a slice, the fat pointer's address).
-    fn emit_index_check(&mut self, arr_ty: TypeID, arr: Reg, idx: Reg, func: &mut VMFunction) {
-        let dynamic = self.dynamic_checks && matches!(&*arr_ty, Type::Array(..) | Type::Slice(_));
+    /// In checked mode, or with dynamic checks at an array or slice index
+    /// `site` the safety checker didn't prove, trap unless `idx` is a valid
+    /// index into a value of type `arr_ty` held in `arr` (for a slice, the
+    /// fat pointer's address). Checked mode checks proven sites too: it's
+    /// for testing those proofs.
+    fn emit_index_check(
+        &mut self,
+        site: ExprID,
+        arr_ty: TypeID,
+        arr: Reg,
+        idx: Reg,
+        func: &mut VMFunction,
+    ) {
+        let dynamic = self.dynamic_checks
+            && matches!(&*arr_ty, Type::Array(..) | Type::Slice(_))
+            && !self.decl.index_proven(site);
         if !self.checked && !dynamic {
             return;
         }
@@ -1453,7 +1464,9 @@ impl<'a> FunctionTranslator<'a> {
 
             Expr::Field(lhs_id, name) => self.translate_field(*lhs_id, *name, func),
 
-            Expr::ArrayIndex(arr_id, idx_id) => self.translate_array_index(*arr_id, *idx_id, func),
+            Expr::ArrayIndex(arr_id, idx_id) => {
+                self.translate_array_index(expr, *arr_id, *idx_id, func)
+            }
 
             Expr::ArrayLiteral(elements) => self.translate_array_literal(elements, expr, func),
 
@@ -1592,6 +1605,7 @@ impl<'a> FunctionTranslator<'a> {
                             arena: self.decl.arena.clone(),
                             types: self.decl.types.clone(),
                             closure_vars,
+                            proven_indices: Vec::new(),
                             is_extern: false,
                         };
 
@@ -2349,7 +2363,7 @@ impl<'a> FunctionTranslator<'a> {
                     let rhs = self.translate_expr(rhs_id, func);
                     let slice = self.translate_expr(*arr_id, func);
                     let idx = self.translate_expr(*idx_id, func);
-                    self.emit_index_check(arr_ty, slice, idx, func);
+                    self.emit_index_check(lhs_id, arr_ty, slice, idx, func);
                     func.emit(Opcode::SliceStore32 {
                         slice,
                         index: idx,
@@ -2465,7 +2479,7 @@ impl<'a> FunctionTranslator<'a> {
                 let arr_addr = self.translate_lvalue(*arr_id, func);
                 let idx = self.translate_expr(*idx_id, func);
                 let arr_ty = self.representation_type(*arr_id);
-                self.emit_index_check(arr_ty, arr_addr, idx, func);
+                self.emit_index_check(expr, arr_ty, arr_addr, idx, func);
 
                 // f32x4 lane store: the lane address is base + idx * 4.
                 // The lane index is in 0..4: the safety checker proves it.
@@ -3574,8 +3588,10 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Translate an array index.
+    /// Translate the index expression `expr`, `arr_id[idx_id]`.
     fn translate_array_index(
         &mut self,
+        expr: ExprID,
         arr_id: ExprID,
         idx_id: ExprID,
         func: &mut VMFunction,
@@ -3583,7 +3599,7 @@ impl<'a> FunctionTranslator<'a> {
         let arr = self.translate_expr(arr_id, func);
         let idx = self.translate_expr(idx_id, func);
         let arr_ty = self.representation_type(arr_id);
-        self.emit_index_check(arr_ty, arr, idx, func);
+        self.emit_index_check(expr, arr_ty, arr, idx, func);
 
         // f32x4 element extraction: base[idx] where base is a ptr to 4 f32s
         if matches!(&*arr_ty, Type::Float32x4) {
@@ -4279,6 +4295,7 @@ mod tests {
             arena,
             types: vec![ret_ty], // Simplified - just use return type.
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         };
 
@@ -4303,6 +4320,7 @@ mod tests {
             arena,
             types: vec![mk_type(Type::Int32)],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         };
 
@@ -4337,6 +4355,7 @@ mod tests {
             arena,
             types: vec![int32, int32, int32],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         };
 
@@ -4371,6 +4390,7 @@ mod tests {
             arena,
             types: vec![f32_ty, f32_ty, f32_ty],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         };
 
@@ -4407,6 +4427,7 @@ mod tests {
             arena,
             types: vec![bool_ty, int32, int32, int32],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         };
 
@@ -4445,6 +4466,7 @@ mod tests {
             arena,
             types: vec![bool_ty, int32, int32, int32, int32],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         };
 

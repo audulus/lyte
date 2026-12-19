@@ -1981,7 +1981,9 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 let lhs_ty = decl.types[*lhs_id];
                 let lhs_ptr = self.translate_lvalue(*lhs_id, decl);
                 let idx_val = self.translate_expr(*idx_id, decl).into_int_value();
-                self.emit_index_check(lhs_ptr, idx_val, lhs_ty);
+                if !decl.index_proven(expr) {
+                    self.emit_index_check(lhs_ptr, idx_val, lhs_ty);
+                }
                 self.compute_array_elem_ptr(lhs_ptr, lhs_ty, idx_val)
             }
             _ => self.translate_expr(expr, decl).into_pointer_value(),
@@ -2327,7 +2329,9 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
 
                 let lhs_val = self.translate_expr(lhs_id, decl).into_pointer_value();
                 let rhs_val = self.translate_expr(rhs_id, decl).into_int_value();
-                self.emit_index_check(lhs_val, rhs_val, lhs_ty);
+                if !decl.index_proven(expr) {
+                    self.emit_index_check(lhs_val, rhs_val, lhs_ty);
+                }
                 let elem_ptr = self.compute_array_elem_ptr(lhs_val, lhs_ty, rhs_val);
                 let result_ty = decl.types[expr];
                 if is_indirect(result_ty) {
@@ -4271,6 +4275,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                     arena: decl.arena.clone(),
                     types: decl.types.clone(),
                     closure_vars,
+                    proven_indices: Vec::new(),
                     is_extern: false,
                 };
 

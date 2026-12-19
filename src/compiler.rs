@@ -443,6 +443,7 @@ fn builtin_decls() -> Vec<Decl> {
             arena: ExprArena::new(),
             types: vec![],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         }),
         // print(value: i32) → void
@@ -462,6 +463,7 @@ fn builtin_decls() -> Vec<Decl> {
             arena: ExprArena::new(),
             types: vec![],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         }),
         // putc(c: i32) → void
@@ -481,6 +483,7 @@ fn builtin_decls() -> Vec<Decl> {
             arena: ExprArena::new(),
             types: vec![],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         }),
     ];
@@ -511,6 +514,7 @@ fn builtin_decls() -> Vec<Decl> {
                 arena: ExprArena::new(),
                 types: vec![],
                 closure_vars: vec![],
+                proven_indices: Vec::new(),
                 is_extern: false,
             }));
         }
@@ -537,6 +541,7 @@ fn builtin_decls() -> Vec<Decl> {
                 arena: ExprArena::new(),
                 types: vec![],
                 closure_vars: vec![],
+                proven_indices: Vec::new(),
                 is_extern: false,
             }));
         }
@@ -571,6 +576,7 @@ fn builtin_decls() -> Vec<Decl> {
                 arena: ExprArena::new(),
                 types: vec![],
                 closure_vars: vec![],
+                proven_indices: Vec::new(),
                 is_extern: false,
             }));
         }
@@ -609,6 +615,7 @@ fn builtin_decls() -> Vec<Decl> {
         arena: ExprArena::new(),
         types: vec![],
         closure_vars: vec![],
+        proven_indices: Vec::new(),
         is_extern: false,
     }));
 
@@ -629,6 +636,7 @@ fn builtin_decls() -> Vec<Decl> {
         arena: ExprArena::new(),
         types: vec![],
         closure_vars: vec![],
+        proven_indices: Vec::new(),
         is_extern: false,
     }));
 
@@ -835,6 +843,10 @@ pub struct Compiler {
     /// except AOT checks every index, proven or not, but an index the checker
     /// can't prove is still an error.
     pub dynamic_checks: bool,
+    /// With dynamic checks, keep the runtime check at indices the safety
+    /// checker proved too. For testing: an `assume` can get a bad index
+    /// past the checker, and with this the check still catches it.
+    pub keep_proven_checks: bool,
     /// The globals the host writes (see `add_host_global`), or `None` if the
     /// host hasn't said, in which case every global is host-written.
     host_globals: Option<HashSet<Name>>,
@@ -884,6 +896,7 @@ impl Compiler {
             check_all: false,
             no_recursion: false,
             dynamic_checks: false,
+            keep_proven_checks: false,
             host_globals: None,
             init_entry: None,
             global_invariants: HashMap::new(),
@@ -1288,6 +1301,16 @@ impl Compiler {
                 }
             }
     
+            // With dynamic checks, find the indices the checker proves in the
+            // program as it will be compiled (after monomorphization and
+            // renaming, so names are unique and expression ids final), and
+            // let codegen skip their runtime checks. Hoisting below only
+            // appends expressions and replaces field reads, so the ids stay
+            // valid.
+            if self.dynamic_checks && !self.keep_proven_checks {
+                self.record_proven_indices();
+            }
+
             // Hoist loop-invariant struct field reads (after monomorphization
             // so we operate on concrete types, and after safety checking).
             {
@@ -1301,6 +1324,34 @@ impl Compiler {
     
             Ok(())
         })
+    }
+
+    /// Run the safety checker over the current declarations and store in
+    /// each function the indices it proves (`FuncDecl::proven_indices`).
+    /// Its errors are ignored: `check` already reported the program's.
+    fn record_proven_indices(&mut self) {
+        let mut sc = SafetyChecker::new();
+        sc.init_entry = self
+            .init_entry
+            .filter(|name| self.effective_entry_points().contains(name));
+        sc.check(&self.decls);
+        let mut proven = sc.proven_indices();
+        // Sites are keyed by function name and expression id, which only
+        // identifies a site if no two functions share a name. Renaming makes
+        // that so, but if it ever weren't, checks stay on for those names.
+        let mut seen = HashSet::new();
+        for decl in &self.decls.decls {
+            if let Decl::Func(f) = decl {
+                if !seen.insert(f.name) {
+                    proven.remove(&f.name);
+                }
+            }
+        }
+        for decl in &mut self.decls.decls {
+            if let Decl::Func(f) = decl {
+                f.proven_indices = proven.get(&f.name).cloned().unwrap_or_default();
+            }
+        }
     }
 
     pub fn has_decls(&self) -> bool {
@@ -2205,6 +2256,66 @@ mod tests {
         let mut vm = VM::new();
         vm.run(&checked);
         assert_eq!(vm.trap, None);
+    }
+
+    /// Counts the stack VM's bounds-checked ops.
+    fn count_stack_checks(program: &crate::stack_ir::StackProgram) -> usize {
+        program
+            .functions
+            .iter()
+            .flat_map(|f| &f.ops)
+            .filter(|op| op.to_string().contains("checked."))
+            .count()
+    }
+
+    /// With dynamic checks, an index the safety checker proves gets no
+    /// runtime check, unless `keep_proven_checks` asks for one anyway.
+    #[test]
+    fn dynamic_checks_skip_proven_indices() {
+        let code = "
+            var g: [i32; 4]
+
+            get(s: [i32], i: i32) -> i32
+            require i >= 0
+            require i < s.len
+            { s[i] }
+
+            main {
+                var a: [i32; 4]
+                for i in 0 .. 4 {
+                    a[i] = i + 1
+                }
+                var grid: [[i32; 2]; 2]
+                grid[1][0] = get(a, 3)
+                g[2] = grid[1][0] + a[0]
+                print(g[2])
+            }
+        ";
+        let compile = |keep_proven_checks: bool| {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.dynamic_checks = true;
+            compiler.keep_proven_checks = keep_proven_checks;
+            compiler.parse(code, "proven.lyte");
+            assert!(compiler.check(), "check failed: {:?}", compiler.last_errors);
+            compiler.specialize().expect("specialize failed");
+            let vm = compiler.compile_vm().expect("VM compile failed");
+            let stack = compiler.compile_stack().expect("stack compile failed");
+            (vm, stack)
+        };
+
+        let (vm, stack) = compile(false);
+        assert_eq!(count_checks(&vm), (0, 0));
+        assert_eq!(count_stack_checks(&stack), 0);
+        let mut machine = VM::new();
+        machine.run(&vm);
+        assert_eq!(machine.trap, None);
+
+        let (vm, stack) = compile(true);
+        let (index_checks, divisor_checks) = count_checks(&vm);
+        assert!(index_checks >= 6, "only {index_checks} index checks");
+        assert_eq!(divisor_checks, 0);
+        assert!(count_stack_checks(&stack) >= 6);
     }
 
     #[cfg(target_arch = "aarch64")]

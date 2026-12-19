@@ -182,10 +182,8 @@ prefer a per-script pragma over a host-only setting.
 2. Trap code, plus checked lowering in every backend, checking every index.
    It is safe on its own and measures the worst case. **Done** (see
    "Step 2 as built" below).
-3. The side table: the checker clears bits for proven sites, and the
-   backends read them. In dynamic mode, the `--bytecode` and benchmark
-   results should then match the default mode wherever the checker already
-   proves everything.
+3. The side table: the checker records proven sites, and the backends
+   skip their checks. **Done** (see "Step 3 as built" below).
 4. In dynamic mode, downgrade bounds errors to hints.
 5. `require` becomes a call-site `Assert` when unproven in dynamic mode.
 6. Trap locations (which index failed).
@@ -245,6 +243,40 @@ stack VM best of 5, after fusing its checks; before that it was +17% and
 
 The checker proves every index in both benchmarks, so step 3 should bring
 these back to the default mode's times.
+
+## Step 3 as built
+
+- **What the checker records.** Every array and slice index it visits
+  for real, and whether it proved it there. Visits in a loop's fixpoint
+  passes and in `eval_pure` don't count: they're truncated along with the
+  errors those passes make. A site is proven only if every visit that
+  counts proved it, and a site never visited isn't listed, so it keeps its
+  check. `SafetyChecker::proven_indices` returns the sites per function.
+- **When.** In dynamic mode, `Compiler::specialize` runs the checker once
+  more over the program as it will be compiled: after monomorphization and
+  renaming, so function names are unique and expression ids final, and
+  before field hoisting, which only appends expressions or replaces field
+  reads. The result goes in `FuncDecl::proven_indices` (sorted; empty means
+  check everything). A name that two functions share gets no proven sites.
+  This second run costs about 0.3 ms of front-end time on fft and sort,
+  roughly doubling it; reusing the first run's results would avoid that,
+  but the ids and names change between them.
+- **Backends.** Each check site asks `decl.index_proven(expr)`. The
+  register VM's inliner switches `self.decl` to the callee, so inlined code
+  uses the callee's sites. Lambdas are compiled as new declarations with no
+  proven sites, so their indices stay checked. Checked mode (`--checked`)
+  ignores the proofs, since it exists to test them.
+- **What a proof trusts.** The same things the default mode does: `assume`
+  statements, `require` clauses (proven at every call site, until step 5),
+  and the host's promises about the globals it writes and the init entry.
+- **`--keep-proven-checks`** (hidden) keeps the checks at proven sites. The
+  trap tests need it: their bad indices get past the checker through
+  `assume`, which now counts as proof. It's also most of step 7's
+  `--verify-proofs`.
+- **Results.** With `--dynamic-checks` forced on, every golden test gives
+  the same output as without it, including the ones that print bytecode and
+  stack IR: every program in the suite compiles to exactly its default-mode
+  code. fft and sort run at default-mode speed on all five backends.
 
 ## Open questions
 

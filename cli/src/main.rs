@@ -76,6 +76,11 @@ struct Args {
     #[clap(long)]
     dynamic_checks: bool,
 
+    /// With --dynamic-checks, keep the runtime check at indices the safety
+    /// checker proved too (for testing the checks).
+    #[clap(long, hide = true)]
+    keep_proven_checks: bool,
+
     /// Entry point function name(s), comma-separated. Defaults to "main".
     #[clap(long)]
     entry: Option<String>,
@@ -172,6 +177,7 @@ fn run(args: Args) -> i32 {
     let mut compiler = lyte::Compiler::new();
     compiler.no_recursion = args.no_recursion;
     compiler.dynamic_checks = args.dynamic_checks;
+    compiler.keep_proven_checks = args.keep_proven_checks;
     for name in &args.host_globals {
         compiler.add_host_global(name);
     }

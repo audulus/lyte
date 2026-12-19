@@ -1,4 +1,6 @@
-// args: --dynamic-checks --allow-assume
+// args: --dynamic-checks --keep-proven-checks --allow-assume
+// (The `assume` below makes the safety checker count the bad index as
+// proven; --keep-proven-checks keeps its runtime check anyway.)
 // Indexing a local array with a local index uses the stack VM's fused
 // ops; with dynamic checks they are checked too, for i32 and f32
 // elements, loads and stores. Each `assume` hides an index from the

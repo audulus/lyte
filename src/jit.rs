@@ -939,7 +939,9 @@ impl<'a> FunctionTranslator<'a> {
                         lhs_ty
                     ),
                 };
-                self.emit_index_check(lhs_val, rhs_val, &lhs_ty);
+                if !decl.index_proven(expr) {
+                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty);
+                }
                 let data_ptr = if is_sl {
                     self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
                 } else {
@@ -1567,7 +1569,9 @@ impl<'a> FunctionTranslator<'a> {
                         lhs_ty
                     ),
                 };
-                self.emit_index_check(lhs_val, rhs_val, &lhs_ty);
+                if !decl.index_proven(expr) {
+                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty);
+                }
                 let data_ptr = if is_sl {
                     self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
                 } else {
@@ -2062,6 +2066,7 @@ impl<'a> FunctionTranslator<'a> {
                             arena: decl.arena.clone(),
                             types: decl.types.clone(),
                             closure_vars,
+                            proven_indices: Vec::new(),
                             is_extern: false,
                         };
 

@@ -81,9 +81,21 @@ pub struct FuncDecl {
     /// Extern functions have no body and are called indirectly through
     /// a {fn_ptr, context} pair stored in the globals buffer.
     pub is_extern: bool,
+
+    /// The `ArrayIndex` expressions the safety checker proved in bounds,
+    /// sorted. Filled in only with dynamic checks (`Compiler::dynamic_checks`),
+    /// whose codegen skips the runtime check at these sites. Empty means
+    /// nothing is known, so every index is checked.
+    pub proven_indices: Vec<ExprID>,
 }
 
 impl FuncDecl {
+    /// Whether the index expression `expr` was proven in bounds (see
+    /// `proven_indices`).
+    pub fn index_proven(&self, expr: ExprID) -> bool {
+        self.proven_indices.binary_search(&expr).is_ok()
+    }
+
     /// Every name mentioned anywhere inside a lambda body in this function.
     ///
     /// A `var` that a lambda captures is shared by address, so it has to live
@@ -672,6 +684,7 @@ mod tests {
             arena: ExprArena::new(),
             types: vec![],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         };
 
@@ -701,6 +714,7 @@ mod tests {
             arena,
             types: vec![],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         };
 
@@ -760,6 +774,7 @@ mod tests {
                 arena: ExprArena::new(),
                 types: vec![],
                 closure_vars: vec![],
+                proven_indices: Vec::new(),
                 is_extern: false,
             }],
             loc: test_loc(),
@@ -823,6 +838,7 @@ mod tests {
             arena,
             types: vec![],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
             is_extern: false,
         };
 

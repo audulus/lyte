@@ -1,4 +1,6 @@
-// args: --dynamic-checks --allow-assume
+// args: --dynamic-checks --keep-proven-checks --allow-assume
+// (The `assume` below makes the safety checker count the bad index as
+// proven; --keep-proven-checks keeps its runtime check anyway.)
 // With dynamic checks, writing a slice past its end traps.
 //
 // expected stdout:
