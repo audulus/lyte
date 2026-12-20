@@ -248,13 +248,25 @@ fn rewrite_call(id: ExprID, fdecl: &mut FuncDecl, names: &Names) {
     };
 
     // Parameter types come from the callee's solved type, which is concrete
-    // after monomorphization and covers indirect calls too.
+    // after monomorphization and covers indirect calls too. Without them we
+    // can't tell a by-value argument from a borrowed one, and copying a
+    // borrowed one would be wrong, so there's no safe default. It doesn't
+    // happen; the LLVM backend's `noalias` on reference parameters relies on
+    // that, hence the assertion.
     let params = match &*fdecl.types[callee] {
         Type::Func(from, _) => match &**from {
-            Type::Tuple(params) if params.len() == args.len() => params.clone(),
-            _ => return,
+            Type::Tuple(params) if params.len() == args.len() => Some(params.clone()),
+            _ => None,
         },
-        _ => return,
+        _ => None,
+    };
+    let Some(params) = params else {
+        debug_assert!(
+            false,
+            "arg_copies: no parameter types for a call in {}",
+            fdecl.name
+        );
+        return;
     };
     let borrowed: Vec<bool> = params
         .iter()
