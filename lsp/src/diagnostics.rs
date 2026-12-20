@@ -44,8 +44,9 @@ pub fn collect_diagnostics(state: &AnalysisState) -> HashMap<Uri, Vec<Diagnostic
         ));
     }
 
-    // With dynamic checks, an index the checker couldn't prove isn't an
-    // error: it's checked at runtime, which is worth knowing in a hot loop.
+    // With dynamic checks (which a script turns on with `@dynamic_checks`),
+    // an index the checker couldn't prove isn't an error: it's checked at
+    // runtime, which is worth knowing in a hot loop.
     for hint in &compiler.last_safety_hints {
         let uri = analysis::path_to_uri(&hint.location.file);
         let message = format!("checked at runtime: {}", hint.message);
@@ -154,6 +155,26 @@ mod tests {
             "got: {:?}",
             messages
         );
+    }
+
+    #[test]
+    fn dynamic_checks_directive_turns_errors_into_hints() {
+        let mut state = AnalysisState::new();
+        let uri = test_uri("/dynamic.lyte");
+        state.update_document(
+            uri.clone(),
+            "@dynamic_checks\nf(i: i32) {\n    var a: [i32; 4]\n    a[i] = 0\n}\nmain { f(1) }"
+                .to_string(),
+        );
+        let diags = collect_diagnostics(&state);
+        let file_diags = diags.get(&uri).cloned().unwrap_or_default();
+        assert!(!file_diags.is_empty());
+        for d in &file_diags {
+            assert_eq!(d.severity, Some(DiagnosticSeverity::HINT), "got: {:?}", d);
+            assert!(d.message.starts_with("checked at runtime: "), "got: {:?}", d);
+        }
+        // Line 4 (0-indexed 3) holds `a[i] = 0`.
+        assert!(file_diags.iter().all(|d| d.range.start.line == 3));
     }
 
     #[test]

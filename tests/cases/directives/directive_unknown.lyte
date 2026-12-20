@@ -1,0 +1,10 @@
+// args: --check
+// An unknown directive is an error.
+//
+// expected stdout:
+// ../tests/cases/directives/directive_unknown.lyte:7:2: unknown directive @no_such_directive
+
+@no_such_directive
+
+main {
+}

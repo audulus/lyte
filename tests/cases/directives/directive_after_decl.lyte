@@ -1,0 +1,12 @@
+// args: --check
+// A directive must come before any declaration.
+//
+// expected stdout:
+// ../tests/cases/directives/directive_after_decl.lyte:9:1: directives must come before any declaration
+
+const N = 3
+
+@dynamic_checks
+
+main {
+}

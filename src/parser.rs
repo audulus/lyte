@@ -1734,20 +1734,71 @@ fn skip_newlines(lexer: &mut Lexer) {
 /// smart enough to avoid invoking type-checking for everything in the file
 /// in most cases.
 pub fn parse_program(lex: &mut Lexer, errors: &mut Vec<ParseError>) -> Vec<Decl> {
+    parse_program_with_directives(lex, errors).0
+}
+
+/// File-level settings a script asks for with directives: lines like
+/// `@dynamic_checks` before its first declaration.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Directives {
+    /// `@dynamic_checks`: compile with dynamic checks
+    /// (`Compiler::dynamic_checks`, docs/CHECKED_INDEXING.md).
+    pub dynamic_checks: bool,
+}
+
+/// Like `parse_program`, also returning the file's directives. A directive
+/// is `@name` alone on a line, before any declaration (comments and blank
+/// lines may come first). One after a declaration, or with an unknown name,
+/// is a parse error and has no effect.
+pub fn parse_program_with_directives(
+    lex: &mut Lexer,
+    errors: &mut Vec<ParseError>,
+) -> (Vec<Decl>, Directives) {
     let mut decls = vec![];
+    let mut directives = Directives::default();
 
     let mut cx = ParseContext::new(lex, errors);
 
     skip_newlines(cx.lex);
 
+    while cx.lex.tok == Token::At {
+        parse_directive(&mut cx, Some(&mut directives));
+        skip_newlines(cx.lex);
+    }
+
     while cx.lex.tok != Token::End {
-        if let Some(decl) = parse_decl(&mut cx) {
+        if cx.lex.tok == Token::At {
+            cx.err("directives must come before any declaration".to_string());
+            parse_directive(&mut cx, None);
+        } else if let Some(decl) = parse_decl(&mut cx) {
             decls.push(decl);
         }
         skip_newlines(cx.lex);
     }
 
-    decls
+    (decls, directives)
+}
+
+/// Parses `@name` and the end of its line, recording it in `directives`
+/// (if given) when the name is known.
+fn parse_directive(cx: &mut ParseContext, directives: Option<&mut Directives>) {
+    cx.next(); // `@`
+    match cx.lex.tok {
+        Token::Id(name) => {
+            if &*name == "dynamic_checks" {
+                if let Some(d) = directives {
+                    d.dynamic_checks = true;
+                }
+            } else {
+                cx.err(format!("unknown directive @{name}"));
+            }
+            cx.next();
+        }
+        _ => cx.err(format!("expected directive name after @, got {:?}", cx.lex.tok)),
+    }
+    if cx.lex.tok != Token::Endl && cx.lex.tok != Token::End {
+        cx.err(format!("expected end of line after directive, got {:?}", cx.lex.tok));
+    }
 }
 
 pub fn parse_program_str(str: &str, errors: &mut Vec<ParseError>) -> Vec<Decl> {
@@ -1987,6 +2038,31 @@ mod tests {
                 }",
             ],
         );
+    }
+
+    fn directives_of(src: &str) -> (Directives, usize) {
+        let mut lexer = Lexer::new(src, "directive tests");
+        lexer.next();
+        let mut errors = vec![];
+        let (_, d) = parse_program_with_directives(&mut lexer, &mut errors);
+        (d, errors.len())
+    }
+
+    #[test]
+    fn test_directives() {
+        let on = Directives { dynamic_checks: true };
+        assert_eq!(directives_of("main { }"), (Directives::default(), 0));
+        assert_eq!(directives_of("@dynamic_checks\nmain { }"), (on, 0));
+        assert_eq!(directives_of("// c\n\n@dynamic_checks\n\nmain { }"), (on, 0));
+        assert_eq!(directives_of("@dynamic_checks"), (on, 0));
+        // After a declaration: an error, and ignored.
+        assert_eq!(
+            directives_of("main { }\n@dynamic_checks\n"),
+            (Directives::default(), 1)
+        );
+        assert_eq!(directives_of("@bogus\nmain { }").1, 1);
+        assert_eq!(directives_of("@\nmain { }").1, 1);
+        assert_eq!(directives_of("@ 3\nmain { }").1 > 0, true);
     }
 
     #[test]
