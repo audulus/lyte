@@ -7,27 +7,11 @@
 
 // args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:99:15: couldn't prove index is >= 0
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:122:15: couldn't prove index is >= 0
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:99:15: couldn't prove index is less than array length
-//             print(a[p])
-//                   ^
-//    known: p: no bounds known; a.len = 4
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:118:15: couldn't prove index is >= 0
-//             print(a[p])
-//                   ^
-//    known: p: no bounds known
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:118:15: couldn't prove index is less than array length
-//             print(a[p])
-//                   ^
-//    known: p: no bounds known; a.len = 4
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:92:15: couldn't prove index is >= 0
-//             print(a[p])
-//                   ^
-//    known: p: no bounds known
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:92:15: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:122:15: couldn't prove index is less than array length
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known; a.len = 4
@@ -39,49 +23,88 @@
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known; a.len = 4
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:150:15: couldn't prove index is >= 0
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:115:15: couldn't prove index is >= 0
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:150:15: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:115:15: couldn't prove index is less than array length
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known; a.len = 4
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:110:15: couldn't prove index is >= 0
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:164:15: couldn't prove index is >= 0
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:110:15: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:164:15: couldn't prove index is less than array length
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known; a.len = 4
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:157:15: couldn't prove index is >= 0
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:173:15: couldn't prove index is >= 0
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:157:15: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:173:15: couldn't prove index is less than array length
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known; a.len = 4
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:125:15: couldn't prove index is >= 0
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:133:15: couldn't prove index is >= 0
+//             print(a[p])
+//                   ^
+//    known: p: no bounds known
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:133:15: couldn't prove index is less than array length
+//             print(a[p])
+//                   ^
+//    known: p: no bounds known; a.len = 4
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:216:23: couldn't prove index is >= 0
+//             let g = |x| { a[p.i] + x }
+//                           ^
+//    known: p.i: no bounds known
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:216:23: couldn't prove index is less than array length
+//             let g = |x| { a[p.i] + x }
+//                           ^
+//    known: p.i: no bounds known; a.len = 4
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:201:19: couldn't prove index is >= 0
+//                 print(a[p])
+//                       ^
+//    known: p ∈ [-∞, 3]
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:189:15: couldn't prove index is >= 0
+//             print(a[p] + G)
+//                   ^
+//    known: p: no bounds known
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:189:15: couldn't prove index is less than array length
+//             print(a[p] + G)
+//                   ^
+//    known: p: no bounds known; a.len = 4
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:180:15: couldn't prove index is >= 0
+//             print(a[p])
+//                   ^
+//    known: p: no bounds known
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:180:15: couldn't prove index is less than array length
+//             print(a[p])
+//                   ^
+//    known: p: no bounds known; a.len = 4
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:148:15: couldn't prove index is >= 0
 //             print(a[G])
 //                   ^
 //    known: G: no bounds known
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:125:15: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:148:15: couldn't prove index is less than array length
 //             print(a[G])
 //                   ^
 //    known: G: no bounds known; a.len = 4
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:132:15: couldn't prove index is >= 0
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:155:15: couldn't prove index is >= 0
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known
-// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:132:15: couldn't prove index is less than array length
+// ❌ ../tests/cases/checker/ref_param_alias_bad.lyte:155:15: couldn't prove index is less than array length
 //             print(a[p])
 //                   ^
 //    known: p: no bounds known; a.len = 4
 
+struct S { i: i32 }
+
 var G: i32
 var A: [i32; 4]
+var H: S
 var a: [i32; 4]
 
 bump() { G = 9 }
@@ -158,6 +181,43 @@ slice_element(p: &i32, s: [i32]) {
     }
 }
 
+// `G` here is a local, but `bump` writes the global.
+shadowed(p: &i32) {
+    var G = 0
+    if p >= 0 && p < 4 {
+        bump()
+        print(a[p] + G)
+    }
+}
+
+// `p` only grows in the loop, but `q` may alias it.
+loop_alias(p: &i32, q: &i32) {
+    if p >= 0 && p < 1000 {
+        for j in 0 .. 2 {
+            p = p + 1
+            q = -100
+        }
+        if p < 4 {
+            print(a[p])
+        }
+    }
+}
+
+forward_loop(r: &i32) { loop_alias(r, G) }
+
+bump_field(f: i32 -> i32) -> i32 {
+    H.i = 9
+    f(0)
+}
+
+// The lambda runs after `bump_field` writes `H.i`, which `p.i` may alias.
+lambda_field(p: &S) {
+    if p.i >= 0 && p.i < 4 {
+        let g = |x| { a[p.i] + x }
+        print(bump_field(g))
+    }
+}
+
 main {
     direct(G)
     by_call(G)
@@ -168,4 +228,7 @@ main {
     element(A[0])
     element_by_call(A[0])
     slice_element(A[0], A)
+    shadowed(G)
+    forward_loop(G)
+    lambda_field(H)
 }

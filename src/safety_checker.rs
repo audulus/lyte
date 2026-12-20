@@ -2247,6 +2247,7 @@ impl SafetyChecker {
                 {
                     let mut call_assigned = Vec::new();
                     self.collect_call_assigned(*body, decl, &mut call_assigned);
+                    self.collect_alias_assigned(*body, decl, &mut call_assigned);
                     let mut incremented = Vec::new();
                     Self::collect_assigned_vars(*body, &decl.arena, &mut incremented);
                     for name in incremented {
@@ -2356,10 +2357,11 @@ impl SafetyChecker {
                 let max_iterations = (end_r.clamp_to(i32_lo, i32_hi).max as i128
                     - start_r.clamp_to(i32_lo, i32_hi).min as i128)
                     .max(0);
-                // A call can change a variable in ways the increment check
-                // can't see.
+                // A call, or a write to something it may alias, can change a
+                // variable in ways the increment check can't see.
                 let mut call_assigned = Vec::new();
                 self.collect_call_assigned(*body, decl, &mut call_assigned);
+                self.collect_alias_assigned(*body, decl, &mut call_assigned);
                 let mut incremented = Vec::new();
                 Self::collect_assigned_vars(*body, &decl.arena, &mut incremented);
                 for name in incremented {
@@ -2925,9 +2927,10 @@ impl SafetyChecker {
             self.in_init = false;
         }
         if call_args.is_none() {
-            for name in self.fn_assigned.clone() {
-                self.forget(name);
-            }
+            // With their fields: a whole reference parameter is in there
+            // when a global it may alias is assigned.
+            let fn_assigned = self.fn_assigned.clone();
+            self.forget_all(&fn_assigned);
             // It runs from a call, where the globals hold their invariants.
             let names = self.invariant_names.clone();
             self.assume_global_invariants(&names);
@@ -3187,6 +3190,10 @@ impl SafetyChecker {
             Some(set) => Box::new(set.iter()),
             None => Box::new(self.globals.iter().flatten()),
         };
+        let mut candidates = candidates.peekable();
+        // A global a local hides here can still be assigned, and a
+        // reference parameter may alias it.
+        let assigns_global = !builtin && candidates.peek().is_some();
         let globals = candidates.filter(|g| !self.vars.iter().any(|v| v.name == **g));
         let mut assigned: Vec<Name> =
             globals.chain(&self.lambda_assigned).filter(|_| !builtin).copied().collect();
@@ -3197,11 +3204,28 @@ impl SafetyChecker {
                 self.push_element_aliases(arg, decl, out);
             }
         }
+        if assigns_global {
+            assigned.extend(self.ref_params.iter().copied());
+        }
         for name in assigned {
             if !out.contains(&name) {
                 out.push(name);
             }
             self.push_aliases(name, out);
+        }
+    }
+
+    /// What the assignments in `expr` may change besides their targets,
+    /// through aliasing (see `push_aliases` and `push_element_aliases`).
+    fn collect_alias_assigned(&self, expr: ExprID, decl: &FuncDecl, out: &mut Vec<Name>) {
+        if let Expr::Binop(Binop::Assign, lhs, _) = &decl.arena[expr] {
+            match expr_constraint_name(*lhs, &decl.arena) {
+                Some(name) => self.push_aliases(name, out),
+                None => self.push_element_aliases(*lhs, decl, out),
+            }
+        }
+        for child in decl.arena[expr].subexprs() {
+            self.collect_alias_assigned(child, decl, out);
         }
     }
 
@@ -3247,12 +3271,20 @@ impl SafetyChecker {
     fn push_element_aliases(&self, place: ExprID, decl: &FuncDecl, out: &mut Vec<Name>) {
         let Some(root) = place_root(place, &decl.arena) else { return };
         let global = self.global_names.contains(&root) && !self.shadowed(root);
-        let param = decl.params.iter().any(|p| p.name == root)
-            || self.ref_params.contains(&root)
-            || self.vars.iter().rev().find(|v| v.name == root).is_some_and(|v| {
-                matches!(*v.ty, Type::Slice(_) | Type::Reference(_))
-            });
-        if !global && !param {
+        // A local whose type holds no slice or reference holds its own
+        // elements. Anything else (a struct, say) might refer to others.
+        fn owns_elements(ty: TypeID) -> bool {
+            match &*ty {
+                Type::Array(elem, _) => owns_elements(*elem),
+                Type::Tuple(tys) => tys.iter().all(|t| owns_elements(*t)),
+                t => int_type_bounds(t).is_some()
+                    || matches!(t, Type::Bool | Type::Float32 | Type::Float64 | Type::Float32x4),
+            }
+        }
+        let param = decl.params.iter().any(|p| p.name == root) || self.ref_params.contains(&root);
+        let local = self.vars.iter().rev().find(|v| v.name == root);
+        let own = !param && local.is_some_and(|v| owns_elements(v.ty));
+        if own || (!global && !param && local.is_none()) {
             return;
         }
         for &p in self.ref_params.iter().filter(|p| **p != root) {
