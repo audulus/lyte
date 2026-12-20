@@ -175,10 +175,9 @@ public final class Program {
     /// After `EntryPoint.call` returns false: why the last call on `globals`
     /// stopped, or nil if it didn't trap. For a failed bounds or `require`
     /// check (with `LyteCompiler.dynamicChecks`), `line` and `column` give the
-    /// check's source location; otherwise they're 0. Call it before calling
-    /// the program again, on any globals buffer: on some builds (the register
-    /// VM, used on macOS without LLVM) the trap is kept per program, not per
-    /// buffer, so it always reflects the program's most recent call.
+    /// check's source location; otherwise they're 0. The trap is kept per
+    /// globals buffer, so a call on another buffer doesn't change it; the next
+    /// call on `globals` replaces it.
     public func lastTrap(globals: UnsafePointer<UInt8>) -> Trap? {
         var line: UInt32 = 0
         var column: UInt32 = 0
