@@ -53,6 +53,17 @@ pub struct Checker {
     /// the chosen declaration's own type instead (`use_chosen_overloads`).
     overload_callees: Vec<(ExprID, usize)>,
 
+    /// Arithmetic and bitwise operator expressions that may resolve to a
+    /// user overload (`__add` and so on): the expression, the index in
+    /// `constraints` of the `Or` that picks the overload, and the types of
+    /// the user declarations among its alternatives.
+    operator_overloads: Vec<(ExprID, usize, Vec<TypeID>)>,
+
+    /// Operator expressions the solver resolved to a user overload, with the
+    /// chosen declaration's type. Post-solve checks treat each as a call of
+    /// that declaration, and `lower_operator_calls` rewrites them into one.
+    operator_calls: Vec<(ExprID, TypeID)>,
+
     /// Current type variable instance.
     inst: Instance,
 
@@ -263,6 +274,8 @@ impl Checker {
             cast_overloads,
             constraints: vec![],
             overload_callees: vec![],
+            operator_overloads: vec![],
+            operator_calls: vec![],
             errors: vec![],
             loop_depth: 0,
             ret_types: vec![],
@@ -468,14 +481,21 @@ impl Checker {
             }
 
             let overload_name = Name::new(op.overload_name().into());
+            let mut user_types = vec![];
             for d in decls.find(overload_name) {
                 if let Decl::Func(_) = d {
                     let dt = d.ty().fresh(&mut self.next_anon);
+                    user_types.push(dt);
                     alts.push(Alt {
                         ty: dt,
                         interfaces: vec![],
                     });
                 }
+            }
+
+            if !user_types.is_empty() {
+                self.operator_overloads
+                    .push((id, self.constraints.len(), user_types));
             }
 
             self.add_constraint(Constraint::Or(
@@ -1257,6 +1277,8 @@ impl Checker {
             self.inst.clear();
             self.constraints.clear();
             self.overload_callees.clear();
+            self.operator_overloads.clear();
+            self.operator_calls.clear();
 
             for param in &func_decl.params {
                 let ty = match param.ty {
@@ -1391,8 +1413,8 @@ impl Checker {
                 }
             }
 
-            if let Expr::Call(f, args) = &func_decl.arena[id] {
-                for pos in self.reference_arg_positions(*f) {
+            if let Some((callee_ty, args)) = self.call_parts(id, &func_decl.arena) {
+                for pos in self.reference_arg_positions(callee_ty) {
                     if pos < args.len() && !self.is_lvalue(args[pos], func_decl) {
                         self.errors.push(TypeError {
                             location: func_decl.arena.locs[args[pos]],
@@ -1404,13 +1426,14 @@ impl Checker {
         }
     }
 
-    /// Positions at which `callee` takes a reference, from its solved type.
-    /// That is the declared type for a named function, and the chosen
-    /// overload's for an overloaded one (`use_chosen_overloads`), so a
+    /// Positions at which a callee of type `callee_ty` takes a reference,
+    /// once solved. That is the declared type for a named function, and the
+    /// chosen overload's for an overloaded one or an operator that resolved
+    /// to a user overload (`use_chosen_overloads`), so a
     /// by-value overload doesn't need an assignable argument because another
     /// overload takes a reference there.
-    fn reference_arg_positions(&self, callee: ExprID) -> Vec<usize> {
-        self.callee_param_types(callee)
+    fn reference_arg_positions(&self, callee_ty: TypeID) -> Vec<usize> {
+        self.callee_param_types(callee_ty)
             .iter()
             .enumerate()
             .filter(|(_, ty)| matches!(***ty, Type::Reference(_)))
@@ -1418,9 +1441,9 @@ impl Checker {
             .collect()
     }
 
-    /// Parameter types of a callee expression, from its solved type.
-    fn callee_param_types(&self, callee: ExprID) -> Vec<TypeID> {
-        if let Type::Func(from, _) = &*self.types[callee].subst(&self.inst) {
+    /// Parameter types of a callee of type `callee_ty`, once solved.
+    fn callee_param_types(&self, callee_ty: TypeID) -> Vec<TypeID> {
+        if let Type::Func(from, _) = &*callee_ty.subst(&self.inst) {
             if let Type::Tuple(params) = &**from {
                 return params.clone();
             }
@@ -1440,7 +1463,7 @@ impl Checker {
     fn check_slice_aliasing(&mut self, func_decl: &FuncDecl, decls: &DeclTable) {
         let slice_sources = self.slice_sources(func_decl, decls);
         for id in 0..func_decl.arena.exprs.len() {
-            let Expr::Call(f, args) = &func_decl.arena[id] else {
+            let Some((callee_ty, args)) = self.call_parts(id, &func_decl.arena) else {
                 continue;
             };
 
@@ -1462,7 +1485,7 @@ impl Checker {
             // The callee's solved type: the declared one for a named
             // function, the chosen overload's for an overloaded one, and the
             // function value's for an indirect call.
-            for (i, ty) in self.callee_param_types(*f).iter().enumerate() {
+            for (i, ty) in self.callee_param_types(callee_ty).iter().enumerate() {
                 let ty = ty.subst(&self.inst);
                 add(i, ty, type_carries_slice(ty, decls, 0));
             }
@@ -1781,6 +1804,49 @@ impl Checker {
                     }
                 }
             }
+        }
+        for (id, index, user_types) in &self.operator_overloads {
+            if let Some(Constraint::Or(_, alts, _, _)) = self.constraints.get(*index) {
+                if let [alt] = alts.as_slice() {
+                    if user_types.contains(&alt.ty) {
+                        self.operator_calls.push((*id, alt.ty));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The callee type and arguments of a call expression: an `Expr::Call`,
+    /// or an operator that resolved to a user overload (`operator_calls`).
+    fn call_parts(&self, id: ExprID, arena: &ExprArena) -> Option<(TypeID, Vec<ExprID>)> {
+        match &arena[id] {
+            Expr::Call(f, args) => Some((self.types[*f], args.clone())),
+            Expr::Binop(_, lhs, rhs) => self
+                .operator_calls
+                .iter()
+                .find(|(op_id, _)| *op_id == id)
+                .map(|(_, ty)| (*ty, vec![*lhs, *rhs])),
+            _ => None,
+        }
+    }
+
+    /// Rewrite each operator that resolved to a user overload into a call
+    /// of it, `a + b` into `__add(a, b)`, with the callee typed as the
+    /// chosen declaration (type variables solved), so the backends see its
+    /// reference and slice parameters. `func_decl.types` must already hold
+    /// the solved types (`solved_types`).
+    pub fn lower_operator_calls(&self, func_decl: &mut FuncDecl) {
+        for &(id, ty) in &self.operator_calls {
+            let Expr::Binop(op, lhs, rhs) = func_decl.arena[id] else {
+                continue;
+            };
+            let name = Name::new(op.overload_name().into());
+            let fn_id = func_decl.arena.add(Expr::Id(name), func_decl.arena.locs[id]);
+            if func_decl.types.len() <= fn_id {
+                func_decl.types.resize(fn_id + 1, mk_type(Type::Void));
+            }
+            func_decl.types[fn_id] = ty.subst(&self.inst);
+            func_decl.arena.exprs[id] = Expr::Call(fn_id, vec![lhs, rhs]);
         }
     }
 

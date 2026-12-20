@@ -6,7 +6,7 @@
 // 3
 
 // Generic operator overloads with a slice parameter (passed a sized array)
-// and a reference parameter. The rewritten call takes the reference and
+// and a reference parameter. The lowered call takes the reference and
 // slice parameters from the overload the operands fit, not the operand types.
 
 struct P { x: i32 }

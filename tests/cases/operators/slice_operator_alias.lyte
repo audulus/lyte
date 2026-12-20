@@ -1,0 +1,15 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/operators/slice_operator_alias.lyte:14:15: cannot pass 'a' to multiple slice parameters (slices must not alias)
+//         let n = a | a
+//                   ^
+
+// An operator overload's slice parameters must not alias (#215), as a named
+// call's must not.
+
+__or(a: [i32], b: [i32]) -> i32 { a.len + b.len }
+
+main {
+    var a: [i32; 4]
+    let n = a | a
+}

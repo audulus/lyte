@@ -135,6 +135,7 @@ Test cases are organized in `tests/cases/` by feature:
 - `globals/` - Global variables
 - `lambdas/` - Lambda expressions and closures
 - `loops/` - While and for loops
+- `operators/` - Operator overloads
 - `slices/` - Slice operations
 - `structs/` - Structure definitions and usage
 
