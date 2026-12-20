@@ -1,0 +1,16 @@
+// args: --entry run
+// The CLI runs an entry point without supplying its parameters, so they read
+// as 0 on every backend: the VMs start with zeroed registers and locals, and
+// the JIT and LLVM runners pass zero in every argument register.
+//
+// expected stdout:
+// compilation successful
+// 0
+// 0
+// 0
+
+run(i: i32, j: i32, x: f32) {
+    print(i)
+    print(j)
+    print((x * 10.0) as i32)
+}

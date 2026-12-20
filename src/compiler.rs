@@ -1,6 +1,7 @@
 use crate::vm::{LinkedProgram, VMProgram, VM};
 use crate::vm_codegen::VMCodegen;
 use crate::*;
+#[cfg(test)]
 use core::mem;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -1600,7 +1601,6 @@ impl Compiler {
             if let Ok((code_ptr, globals_size, jit)) = r {
                 println!("compilation successful");
     
-                type Entry = fn(*mut u8) -> ();
                 let mut globals: Vec<u8> = vec![0u8; globals_size];
                 let trap_reason = unsafe {
                     extern "C" {
@@ -1613,8 +1613,7 @@ impl Compiler {
                     );
                     let jmp_buf_ptr = globals.as_mut_ptr().add(crate::cancel::JMPBUF_OFFSET);
                     if setjmp(jmp_buf_ptr) == 0 {
-                        let code_fn = mem::transmute::<_, Entry>(code_ptr);
-                        code_fn(globals.as_mut_ptr());
+                        crate::cancel::call_entry_zeroed(code_ptr, globals.as_mut_ptr());
                         crate::cancel::TRAP_NONE
                     } else {
                         crate::cancel::read_trap_reason(globals.as_ptr())

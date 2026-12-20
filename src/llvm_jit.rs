@@ -696,7 +696,6 @@ fn compile_and_run_with_context(
 
     // Execute while the EE and context are still alive.
     let exec_start = Instant::now();
-    type Entry = unsafe extern "C" fn(*mut u8, *mut u8);
     let mut globals: Vec<u8> = vec![0u8; state.globals_size];
     let trap_reason = unsafe {
         extern "C" {
@@ -706,9 +705,7 @@ fn compile_and_run_with_context(
         crate::cancel::set_cancel_callback(globals.as_mut_ptr(), None, std::ptr::null_mut());
         let jmp_buf_ptr = globals.as_mut_ptr().add(crate::cancel::JMPBUF_OFFSET);
         if setjmp(jmp_buf_ptr) == 0 {
-            let code_fn: Entry = std::mem::transmute(fn_addr);
-            let null_closure: *mut u8 = std::ptr::null_mut();
-            code_fn(globals.as_mut_ptr(), null_closure);
+            crate::cancel::call_entry_zeroed(fn_addr as *const u8, globals.as_mut_ptr());
             crate::cancel::TRAP_NONE
         } else {
             crate::cancel::read_trap_reason(globals.as_ptr())

@@ -101,6 +101,52 @@ pub unsafe fn set_cancel_callback(
     *(globals.add(CANCEL_USERDATA_OFFSET) as *mut usize) = user_data as usize;
 }
 
+/// Call the natively compiled (JIT or LLVM) entry point at `code` with
+/// `globals`, a null closure pointer, and zero in every other argument
+/// register. The CLI doesn't supply an entry point's parameters, so they
+/// read as 0, as they do on the VMs, whose registers and locals start at 0,
+/// rather than as whatever the registers held. (Six integer and eight float
+/// registers: all of them on arm64 and x86-64.)
+pub unsafe fn call_entry_zeroed(code: *const u8, globals: *mut u8) {
+    type Entry = unsafe extern "C" fn(
+        *mut u8,
+        *mut u8,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+        f64,
+    );
+    let entry: Entry = std::mem::transmute(code);
+    entry(
+        globals,
+        std::ptr::null_mut(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    );
+}
+
 /// Read which check failed, for a bounds or `require` trap: its index in
 /// the program's `CheckSites`. `None` for any other trap, or none.
 pub unsafe fn read_trap_site(globals: *const u8) -> Option<u32> {
