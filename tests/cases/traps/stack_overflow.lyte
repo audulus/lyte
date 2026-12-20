@@ -1,6 +1,7 @@
 // Infinite recursion should be caught as a trap and reported through
 // each backend's error channel without killing the host process.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 //

@@ -2,11 +2,12 @@
 // `p` aliases the global `G`, so writing through `p` makes `a[G]` out of
 // bounds even though `G < 4` was tested. (#173)
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/ref_param_write_global.lyte:17:17
+// trap: index out of bounds at ../tests/cases/traps/ref_param_write_global.lyte:18:17
 
 var G: i32
 var a: [i32; 4]

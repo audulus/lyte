@@ -2,12 +2,13 @@
 // set `g`, so its length is 0, though the checker was told it is 8.
 //
 // args: --allow-assume --checked
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 1
 //
 // expected stderr:
-// trap: index out of bounds at <prelude>:17:13
+// trap: index out of bounds at <prelude>:18:13
 
 var g: [i32]
 assume g.len == 8

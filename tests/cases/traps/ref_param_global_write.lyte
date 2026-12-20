@@ -3,11 +3,12 @@
 // even though `p < 4` was tested: the safety checker can't prove it, and
 // the dynamic check traps. (#173)
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/ref_param_global_write.lyte:18:17
+// trap: index out of bounds at ../tests/cases/traps/ref_param_global_write.lyte:19:17
 
 var G: i32
 var a: [i32; 4]

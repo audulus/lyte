@@ -4,11 +4,12 @@
 // the program proves them. The CLI calls `run` with i = 0, which breaks
 // `i >= 1`, so it traps before `a[i - 1]`, whose proof assumes the clause.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 //
 // expected stderr:
-// trap: require clause failed at ../tests/cases/traps/require_entry_point.lyte:15:11
+// trap: require clause failed at ../tests/cases/traps/require_entry_point.lyte:16:11
 
 run(i: i32)
 require i <= 4

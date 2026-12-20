@@ -33,6 +33,19 @@ cargo run --bin lyte hello.lyte -r
 cargo test --workspace
 ```
 
+The CLI's exit status says how the run went, on every backend and with `--checked`:
+
+| Status | Meaning |
+|--------|---------|
+| 0 | Success |
+| 1 | Compile error (parse, type or safety check, codegen), unreadable file, or internal compiler error |
+| 2 | Bad command line |
+| 3 | The program trapped: a failed check or `assert`, call stack overflow, or cancellation. The trap is printed on stderr as `trap: ...` |
+
+Given a directory, the CLI compiles its files together as one program, so the status is that program's.
+
+Golden tests declare a nonzero status with `// expected exit status: 3`.
+
 ## Documentation
 
 - [Lyte DSP Quick Start](docs/quickstart.md) - practical Audulus DSP node examples and current DSP authoring notes.

@@ -10,6 +10,7 @@
 // skip-backend: asm
 // skip-backend: stack
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 //

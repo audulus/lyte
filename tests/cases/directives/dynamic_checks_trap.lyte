@@ -2,12 +2,13 @@
 // --dynamic-checks flag: the unproven index compiles, gets a runtime check,
 // and the bad one traps.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 1
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/directives/dynamic_checks_trap.lyte:16:7
+// trap: index out of bounds at ../tests/cases/directives/dynamic_checks_trap.lyte:17:7
 
 @dynamic_checks
 

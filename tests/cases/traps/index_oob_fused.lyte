@@ -3,13 +3,14 @@
 // ops; with dynamic checks they are checked too, for i32 and f32
 // elements, loads and stores.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 3
 // 5
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/index_oob_fused.lyte:35:7
+// trap: index out of bounds at ../tests/cases/traps/index_oob_fused.lyte:36:7
 
 get(n: i32) -> i32 {
     var a: [i32; 4]

@@ -2,12 +2,13 @@
 // Like index_oob_store_order, for a slice of 32-bit elements (which the VMs
 // store with a fused slice op).
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 2
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_store_order.lyte:18:7
+// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_store_order.lyte:19:7
 
 val() -> i32 {
     print(2)
