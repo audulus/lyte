@@ -339,6 +339,12 @@ pub(crate) mod tags {
     pub const CHECK_INDEX: u8 = 190; // AB+data: A=idx, B=len, next word=site
     pub const CHECK_NON_ZERO: u8 = 191; // A+data: A=src, next word=site
     pub const CHECK_REQUIRE: u8 = 192; // A+data: A=src, next word=site (dynamic checks only)
+    // Checked twins of the indexing ops (see `Opcode::SliceLoad32Checked`).
+    // The site is always the last data word.
+    pub const SLICE_LOAD32_CHECKED: u8 = 193; // ABC+data: A=dst, B=slice, C=index, next word=site
+    pub const SLICE_STORE32_CHECKED: u8 = 194; // ABC+data: A=src, B=slice, C=index, next word=site
+    pub const ARRAY_INDEX_ADDR_CHECKED: u8 = 195; // ABC+3 data: A=dst, B=base, C=index, words=len, elem_size, site
+    pub const SLICE_INDEX_ADDR_CHECKED: u8 = 196; // ABC+2 data: A=dst, B=slice, C=index, words=elem_size, site
 }
 
 /// Maximum number of C-level arguments for an extern function (including context).
@@ -1047,6 +1053,52 @@ impl LinkedProgram {
                 ops.push(PackedOp::data(site));
                 return;
             }
+            Opcode::SliceLoad32Checked {
+                dst,
+                slice,
+                index,
+                site,
+            } => {
+                ops.push(PackedOp::abc(tags::SLICE_LOAD32_CHECKED, r(dst), r(slice), r(index)));
+                ops.push(PackedOp::data(site));
+                return;
+            }
+            Opcode::SliceStore32Checked {
+                slice,
+                index,
+                src,
+                site,
+            } => {
+                ops.push(PackedOp::abc(tags::SLICE_STORE32_CHECKED, r(src), r(slice), r(index)));
+                ops.push(PackedOp::data(site));
+                return;
+            }
+            Opcode::ArrayIndexAddrChecked {
+                dst,
+                base,
+                index,
+                len,
+                elem_size,
+                site,
+            } => {
+                ops.push(PackedOp::abc(tags::ARRAY_INDEX_ADDR_CHECKED, r(dst), r(base), r(index)));
+                ops.push(PackedOp::data(len));
+                ops.push(PackedOp::data(elem_size as u32));
+                ops.push(PackedOp::data(site));
+                return;
+            }
+            Opcode::SliceIndexAddrChecked {
+                dst,
+                slice,
+                index,
+                elem_size,
+                site,
+            } => {
+                ops.push(PackedOp::abc(tags::SLICE_INDEX_ADDR_CHECKED, r(dst), r(slice), r(index)));
+                ops.push(PackedOp::data(elem_size));
+                ops.push(PackedOp::data(site));
+                return;
+            }
             Opcode::CheckNonZero { src, site } => {
                 ops.push(PackedOp::abc(tags::CHECK_NON_ZERO, r(src), 0, 0));
                 ops.push(PackedOp::data(site));
@@ -1479,6 +1531,16 @@ impl VM {
 
     /// Run the program and return the result.
     /// Globals are always re-zeroed.
+    /// Trap with "index out of bounds" at check site `site`; the checked
+    /// index ops' failure path, kept out of line.
+    #[cold]
+    #[inline(never)]
+    fn index_trap(&mut self, site: u32) -> i64 {
+        self.trap = Some("index out of bounds");
+        self.trap_site = Some(site);
+        0
+    }
+
     pub fn run(&mut self, program: &VMProgram) -> i64 {
         // Always reinitialize globals for run().
         self.globals = vec![0u8; program.globals_size];
@@ -2569,6 +2631,54 @@ impl VM {
                             self.trap_site = Some(site);
                             return 0;
                         }
+                    }
+                    // Checked index ops: the index is compared unsigned, so a
+                    // negative one traps too. The site is the last data word.
+                    tags::SLICE_LOAD32_CHECKED => {
+                        let fat_ptr = r!(op.b()) as *const u8;
+                        let idx = r!(op.c());
+                        ip += 1;
+                        let len = std::ptr::read_unaligned(fat_ptr.add(8) as *const u32) as u64;
+                        if idx >= len {
+                            return self.index_trap((*ops.add(ip - 1)).0);
+                        }
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const *const u8);
+                        let elem = std::ptr::read_unaligned(data_ptr.add(idx as usize * 4) as *const i32);
+                        r_set!(op.a(), elem as i64 as u64);
+                    }
+                    tags::SLICE_STORE32_CHECKED => {
+                        let fat_ptr = r!(op.b()) as *const u8;
+                        let idx = r!(op.c());
+                        ip += 1;
+                        let len = std::ptr::read_unaligned(fat_ptr.add(8) as *const u32) as u64;
+                        if idx >= len {
+                            return self.index_trap((*ops.add(ip - 1)).0);
+                        }
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const *mut u8);
+                        std::ptr::write_unaligned(data_ptr.add(idx as usize * 4) as *mut i32, r!(op.a()) as i32);
+                    }
+                    tags::ARRAY_INDEX_ADDR_CHECKED => {
+                        let base = r!(op.b());
+                        let idx = r!(op.c());
+                        let len = (*ops.add(ip)).0 as u64;
+                        let elem_size = (*ops.add(ip + 1)).0 as u64;
+                        ip += 3;
+                        if idx >= len {
+                            return self.index_trap((*ops.add(ip - 1)).0);
+                        }
+                        r_set!(op.a(), base.wrapping_add(idx.wrapping_mul(elem_size)));
+                    }
+                    tags::SLICE_INDEX_ADDR_CHECKED => {
+                        let fat_ptr = r!(op.b()) as *const u8;
+                        let idx = r!(op.c());
+                        let elem_size = (*ops.add(ip)).0 as u64;
+                        ip += 2;
+                        let len = std::ptr::read_unaligned(fat_ptr.add(8) as *const u32) as u64;
+                        if idx >= len {
+                            return self.index_trap((*ops.add(ip - 1)).0);
+                        }
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const u64);
+                        r_set!(op.a(), data_ptr.wrapping_add(idx.wrapping_mul(elem_size)));
                     }
                     tags::CHECK_NON_ZERO => {
                         let site = (*ops.add(ip)).0;

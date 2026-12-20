@@ -210,13 +210,20 @@ Where it differs from the sketch above:
 - **Cranelift and LLVM:** `icmp uge` against the static length or the
   slice's length field, branching to a cold block that calls a trap helper
   (marked `cold` and `noreturn` for LLVM).
-- **Register VM:** the `CheckIndex { idx, len }` op that checked mode
-  (`--checked`, for the soundness fuzzer) already emits, after a `LoadImm`
-  (arrays) or `Load32Off 8` (slices). Dynamic checks reuse checked mode's
-  index checks but not its divisor or f32x4 lane checks, and the ARM64
-  interpreter now implements `CheckIndex` too. The fused `SliceLoad32` /
-  `SliceStore32` still follow it, so the check costs two dispatches. Checked
-  twins of the slice ops would cost none.
+- **Register VM:** as first built, the `CheckIndex { idx, len }` op that
+  checked mode (`--checked`, for the soundness fuzzer) already emits, after
+  a `LoadImm` (arrays) or `Load32Off 8` (slices), so each check cost two
+  dispatches. Dynamic checks reuse checked mode's index checks but not its
+  divisor or f32x4 lane checks. Since #159 the check is part of the
+  indexing op, as in the stack VM, in both checked mode and dynamic checks:
+  `SliceLoad32Checked` and `SliceStore32Checked` (tags 193 and 194) are
+  checked twins of the fused slice ops, and the general path (arrays, and
+  slices of wider elements) uses `ArrayIndexAddrChecked` (195, the length
+  and element size in data words) and `SliceIndexAddrChecked` (196), which
+  replace the check and `LoadImm, PtrMul, PtrAdd` (and the slice's `Load64`)
+  with one op. Each keeps its site in its last data word. Only f32x4 lanes
+  (checked mode) and arrays too big for the op's fields still use a
+  separate `CheckIndex`.
 - **Stack VM:** the check is part of the indexing op, so it costs no extra
   dispatch. Every index op has a `Checked*` twin that compares inside the
   handler: the slice loads and stores (`checked.slice.load32` and the rest),
@@ -237,7 +244,7 @@ Where it differs from the sketch above:
 
 Worst case, every index checked (release build, best of 3, Apple Silicon;
 stack VM best of 5, after fusing its checks; before that it was +17% and
-+9%):
++9%; the register VMs as first built, with a separate `CheckIndex`):
 
 | Backend | fft | sort |
 |---|---|---|
@@ -249,6 +256,25 @@ stack VM best of 5, after fusing its checks; before that it was +17% and
 
 The checker proves every index in both benchmarks, so step 3 should bring
 these back to the default mode's times.
+
+After #159 folded the register VM's checks into its indexing ops, with
+every index checked (`--dynamic-checks --verify-proofs`; release build,
+best of 9, Apple Silicon, on a loaded machine, so only the ratios within a
+row mean much):
+
+| Backend | fft | sort |
+|---|---|---|
+| asm VM, before | 529 → 714 ms (+35%) | 71 → 90 ms (+27%) |
+| asm VM, after | 538 → 557 ms (+4%) | 66 → 67 ms (+2%) |
+| Rust VM, before | 720 → 976 ms (+36%) | 96 → 135 ms (+41%) |
+| Rust VM, after | 761 → 764 ms (0%) | 105 → 101 ms (-4%) |
+
+The array op saves more than the check costs: unchecked, an array index is
+`LoadImm, PtrMul, PtrAdd`, and checked it is one op. The default-mode
+bytecode is unchanged, but the Rust interpreter's unchecked times went up
+by about 3-5% (761 against 720 ms on fft): the four new arms in its
+dispatch `match` cost the rest of the loop a little. Moving them out of
+line didn't help the unchecked times and made checked fft 30% slower.
 
 ## Step 3 as built
 
@@ -360,7 +386,9 @@ Where it differs from section 4's sketch:
   - Register VM: `CheckIndex` and `CheckRequire` take a data word after
     the op holding the site, as `SLICE_NE` takes its element size; the
     interpreter and the ARM64 handler skip it, and on a trap store it
-    (`VM::trap_site`, a new `trap_site` field in the asm context).
+    (`VM::trap_site`, a new `trap_site` field in the asm context). The
+    checked index ops added later (#159) keep the site in their last data
+    word too.
   - Stack VM: each `Checked*` op and `CheckRequire` holds its site as a
     last field, not encoded in the instruction, whose immediates are full
     for some of them. The C handlers record the trapping instruction

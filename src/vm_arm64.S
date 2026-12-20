@@ -1638,6 +1638,86 @@ Lrequire_failed:
     b       Lexit
 
 // =============================================================================
+// Checked twins of the indexing ops (193-196). Each compares the index with
+// the length (unsigned, so a negative index traps too) inside the handler,
+// instead of a separate CHECK_INDEX. The site is the last data word: ip has
+// already moved past it when a check fails.
+// =============================================================================
+Lchecked_index_failed:
+    sub     x5, x21, #1
+    ldr     w4, [x19, x5, lsl #2]       // site: the word before ip
+    b       Lindex_out_of_bounds
+
+// 193: SLICE_LOAD32_CHECKED — dst = slice.data[index * 4]
+// ABC+data: A=dst, B=slice (fat ptr addr), C=index, next word=site
+Lop_slice_load32_checked:
+    extract_a w0
+    extract_b w1
+    extract_c w2
+    ldr     x3, [x20, x1, lsl #3]      // slice fat ptr addr
+    ldr     x4, [x20, x2, lsl #3]      // index
+    ldr     w6, [x3, #8]                // len
+    add     x21, x21, #1                // skip site
+    cmp     x4, x6
+    b.hs    Lchecked_index_failed
+    ldr     x3, [x3]                    // data_ptr
+    ldrsw   x5, [x3, x4, lsl #2]
+    str     x5, [x20, x0, lsl #3]
+    next
+
+// 194: SLICE_STORE32_CHECKED — slice.data[index * 4] = src
+// ABC+data: A=src, B=slice (fat ptr addr), C=index, next word=site
+Lop_slice_store32_checked:
+    extract_a w0
+    extract_b w1
+    extract_c w2
+    ldr     x3, [x20, x1, lsl #3]      // slice fat ptr addr
+    ldr     x4, [x20, x2, lsl #3]      // index
+    ldr     w6, [x3, #8]                // len
+    add     x21, x21, #1                // skip site
+    cmp     x4, x6
+    b.hs    Lchecked_index_failed
+    ldr     x3, [x3]                    // data_ptr
+    ldr     x5, [x20, x0, lsl #3]      // src value
+    str     w5, [x3, x4, lsl #2]
+    next
+
+// 195: ARRAY_INDEX_ADDR_CHECKED — dst = base + index * elem_size
+// ABC+3 data: A=dst, B=base, C=index, words=len, elem_size, site
+Lop_array_index_addr_checked:
+    extract_a w0
+    extract_b w1
+    extract_c w2
+    ldr     x3, [x20, x1, lsl #3]      // base
+    ldr     x4, [x20, x2, lsl #3]      // index
+    add     x7, x19, x21, lsl #2
+    ldp     w5, w6, [x7]                // len, elem_size
+    add     x21, x21, #3                // skip len, elem_size, site
+    cmp     x4, x5
+    b.hs    Lchecked_index_failed
+    madd    x3, x4, x6, x3
+    str     x3, [x20, x0, lsl #3]
+    next
+
+// 196: SLICE_INDEX_ADDR_CHECKED — dst = slice.data + index * elem_size
+// ABC+2 data: A=dst, B=slice (fat ptr addr), C=index, words=elem_size, site
+Lop_slice_index_addr_checked:
+    extract_a w0
+    extract_b w1
+    extract_c w2
+    ldr     x3, [x20, x1, lsl #3]      // slice fat ptr addr
+    ldr     x4, [x20, x2, lsl #3]      // index
+    ldr     w5, [x3, #8]                // len
+    ldr     w6, [x19, x21, lsl #2]      // elem_size
+    add     x21, x21, #2                // skip elem_size, site
+    cmp     x4, x5
+    b.hs    Lchecked_index_failed
+    ldr     x3, [x3]                    // data_ptr
+    madd    x3, x4, x6, x3
+    str     x3, [x20, x0, lsl #3]
+    next
+
+// =============================================================================
 // 84: PUTC
 // =============================================================================
 Lop_putc:
@@ -2314,7 +2394,7 @@ Lop_invalid:
     brk     #2                          // trap: unknown opcode
 
 // =============================================================================
-// Jump table — 256 entries (tags 0-189 are valid, rest are zero)
+// Jump table — 256 entries (tags 0-196 are valid, rest are zero)
 // =============================================================================
 .section __DATA,__const
 .p2align 3
@@ -2512,8 +2592,12 @@ Ljump_table:
     .quad Lop_check_index       // 190: CHECK_INDEX
     .quad Lop_check_non_zero    // 191: CHECK_NON_ZERO
     .quad Lop_check_require     // 192: CHECK_REQUIRE
-    // 193-255: invalid
-    .fill 63, 8, 0             // will be Lop_invalid pointers
+    .quad Lop_slice_load32_checked      // 193: SLICE_LOAD32_CHECKED
+    .quad Lop_slice_store32_checked     // 194: SLICE_STORE32_CHECKED
+    .quad Lop_array_index_addr_checked  // 195: ARRAY_INDEX_ADDR_CHECKED
+    .quad Lop_slice_index_addr_checked  // 196: SLICE_INDEX_ADDR_CHECKED
+    // 197-255: invalid
+    .fill 59, 8, 0             // will be Lop_invalid pointers
     // Actually we need the address of Lop_invalid, but .fill with a symbol
-    // isn't possible. We handle this by checking tag < 193 in dispatch,
+    // isn't possible. We handle this by checking tag < 197 in dispatch,
     // or just let the zero address fault (which is fine for invalid opcodes).

@@ -598,25 +598,34 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// In checked mode, or with dynamic checks at an array or slice index
-    /// `site` the safety checker didn't prove, trap unless `idx` is a valid
-    /// index into a value of type `arr_ty` held in `arr` (for a slice, the
-    /// fat pointer's address). Checked mode checks proven sites too: it's
-    /// for testing those proofs.
-    fn emit_index_check(
-        &mut self,
-        site: ExprID,
-        arr_ty: TypeID,
-        arr: Reg,
-        idx: Reg,
-        func: &mut VMFunction,
-    ) {
+    /// `site` the safety checker didn't prove, an index into a value of type
+    /// `arr_ty` needs a runtime check: record it and return its check site.
+    /// Checked mode checks proven sites too: it's for testing those proofs.
+    /// Array and slice indices fold the check into a checked indexing op
+    /// (`SliceLoad32Checked` and the rest); f32x4 lanes use `CheckIndex`.
+    fn index_check_site(&mut self, site: ExprID, arr_ty: TypeID) -> Option<u32> {
         let proven = self.decl.index_proven(site);
         let dynamic = self.dynamic_checks
             && matches!(&*arr_ty, Type::Array(..) | Type::Slice(_))
             && (!proven || self.verify_proofs);
         if !self.checked && !dynamic {
-            return;
+            return None;
         }
+        if !matches!(&*arr_ty, Type::Float32x4 | Type::Array(..) | Type::Slice(_)) {
+            return None;
+        }
+        // Report the index inside the brackets: in `a[i][j]` both index
+        // expressions share `a`'s location.
+        let loc = match &self.decl.arena.exprs[site] {
+            Expr::ArrayIndex(_, index) => self.decl.arena.locs[*index],
+            _ => self.decl.arena.locs[site],
+        };
+        Some(self.add_check_site(crate::cancel::CheckSite { loc, proven }))
+    }
+
+    /// Emit a separate `CheckIndex` of `idx` against the length of `arr`,
+    /// of type `arr_ty`, reporting check site `site`.
+    fn emit_check_index_op(&mut self, arr_ty: TypeID, arr: Reg, idx: Reg, site: u32, func: &mut VMFunction) {
         let len = self.alloc_reg();
         match &*arr_ty {
             Type::Float32x4 => {
@@ -637,14 +646,56 @@ impl<'a> FunctionTranslator<'a> {
             }
             _ => return,
         }
-        // Report the index inside the brackets: in `a[i][j]` both index
-        // expressions share `a`'s location.
-        let loc = match &self.decl.arena.exprs[site] {
-            Expr::ArrayIndex(_, index) => self.decl.arena.locs[*index],
-            _ => self.decl.arena.locs[site],
-        };
-        let site = self.add_check_site(crate::cancel::CheckSite { loc, proven });
         func.emit(Opcode::CheckIndex { idx, len, site });
+    }
+
+    /// With `check` the site of a needed index check: the checked address
+    /// of element `idx` (of `elem_size` bytes) of the array or slice `arr`,
+    /// of type `arr_ty`, in one op. If that op can't hold the operands, emit
+    /// a separate `CheckIndex` instead and return `None`, as without
+    /// `check`: the caller computes the address.
+    fn emit_checked_element_addr(
+        &mut self,
+        arr_ty: TypeID,
+        arr: Reg,
+        idx: Reg,
+        elem_size: i32,
+        check: Option<u32>,
+        func: &mut VMFunction,
+    ) -> Option<Reg> {
+        let site = check?;
+        match &*arr_ty {
+            Type::Array(_, n) => {
+                if let (Ok(len), Ok(elem_size)) = (std::convert::TryFrom::try_from(n.known()), std::convert::TryFrom::try_from(elem_size)) {
+                    let dst = self.alloc_reg();
+                    func.emit(Opcode::ArrayIndexAddrChecked {
+                        dst,
+                        base: arr,
+                        index: idx,
+                        len,
+                        elem_size,
+                        site,
+                    });
+                    return Some(dst);
+                }
+            }
+            Type::Slice(_) => {
+                if let Ok(elem_size) = std::convert::TryFrom::try_from(elem_size) {
+                    let dst = self.alloc_reg();
+                    func.emit(Opcode::SliceIndexAddrChecked {
+                        dst,
+                        slice: arr,
+                        index: idx,
+                        elem_size,
+                        site,
+                    });
+                    return Some(dst);
+                }
+            }
+            _ => {}
+        }
+        self.emit_check_index_op(arr_ty, arr, idx, site, func);
+        None
     }
 
     /// Record a runtime check and return its site: its index in the
@@ -2422,12 +2473,19 @@ impl<'a> FunctionTranslator<'a> {
                     let rhs = self.translate_expr(rhs_id, func);
                     let slice = self.translate_expr(*arr_id, func);
                     let idx = self.translate_expr(*idx_id, func);
-                    self.emit_index_check(lhs_id, arr_ty, slice, idx, func);
-                    func.emit(Opcode::SliceStore32 {
-                        slice,
-                        index: idx,
-                        src: rhs,
-                    });
+                    match self.index_check_site(lhs_id, arr_ty) {
+                        Some(site) => func.emit(Opcode::SliceStore32Checked {
+                            slice,
+                            index: idx,
+                            src: rhs,
+                            site,
+                        }),
+                        None => func.emit(Opcode::SliceStore32 {
+                            slice,
+                            index: idx,
+                            src: rhs,
+                        }),
+                    };
                     return rhs;
                 }
             }
@@ -2538,11 +2596,14 @@ impl<'a> FunctionTranslator<'a> {
                 let arr_addr = self.translate_lvalue(*arr_id, func);
                 let idx = self.translate_expr(*idx_id, func);
                 let arr_ty = self.representation_type(*arr_id);
-                self.emit_index_check(expr, arr_ty, arr_addr, idx, func);
+                let check = self.index_check_site(expr, arr_ty);
 
                 // f32x4 lane store: the lane address is base + idx * 4.
                 // The lane index is in 0..4: the safety checker proves it.
                 if matches!(&*arr_ty, Type::Float32x4) {
+                    if let Some(site) = check {
+                        self.emit_check_index_op(arr_ty, arr_addr, idx, site, func);
+                    }
                     let size_reg = self.alloc_reg();
                     func.emit(Opcode::LoadImm {
                         dst: size_reg,
@@ -2568,6 +2629,10 @@ impl<'a> FunctionTranslator<'a> {
                     Type::Slice(elem_ty) => (*elem_ty, true),
                     _ => return arr_addr,
                 };
+                let elem_size = elem_ty.size(self.decls);
+                if let Some(dst) = self.emit_checked_element_addr(arr_ty, arr_addr, idx, elem_size, check, func) {
+                    return dst;
+                }
 
                 // For slices, load the data pointer from the fat pointer.
                 let base = if is_slice {
@@ -2581,7 +2646,6 @@ impl<'a> FunctionTranslator<'a> {
                     arr_addr
                 };
 
-                let elem_size = elem_ty.size(self.decls);
                 let offset_reg = self.alloc_reg();
 
                 // offset = idx * elem_size
@@ -3658,10 +3722,13 @@ impl<'a> FunctionTranslator<'a> {
         let arr = self.translate_expr(arr_id, func);
         let idx = self.translate_expr(idx_id, func);
         let arr_ty = self.representation_type(arr_id);
-        self.emit_index_check(expr, arr_ty, arr, idx, func);
+        let check = self.index_check_site(expr, arr_ty);
 
         // f32x4 element extraction: base[idx] where base is a ptr to 4 f32s
         if matches!(&*arr_ty, Type::Float32x4) {
+            if let Some(site) = check {
+                self.emit_check_index_op(arr_ty, arr, idx, site, func);
+            }
             let size_reg = self.alloc_reg();
             func.emit(Opcode::LoadImm {
                 dst: size_reg,
@@ -3696,11 +3763,19 @@ impl<'a> FunctionTranslator<'a> {
             let elem_size = elem_ty.size(self.decls);
             if !self.is_ptr_type(&elem_ty) && elem_size == 4 {
                 let dst = self.alloc_reg();
-                func.emit(Opcode::SliceLoad32 {
-                    dst,
-                    slice: arr,
-                    index: idx,
-                });
+                match check {
+                    Some(site) => func.emit(Opcode::SliceLoad32Checked {
+                        dst,
+                        slice: arr,
+                        index: idx,
+                        site,
+                    }),
+                    None => func.emit(Opcode::SliceLoad32 {
+                        dst,
+                        slice: arr,
+                        index: idx,
+                    }),
+                };
                 if matches!(&*elem_ty, Type::UInt32) {
                     // SliceLoad32 sign-extends; keep the u32 zero-extended.
                     func.emit(Opcode::I64ToU32 { dst, src: dst });
@@ -3710,6 +3785,24 @@ impl<'a> FunctionTranslator<'a> {
         }
 
         // General path: manual address computation.
+        let elem_size = elem_ty.size(self.decls);
+        let addr_reg = match self.emit_checked_element_addr(arr_ty, arr, idx, elem_size, check, func) {
+            Some(addr) => addr,
+            None => self.emit_element_addr(is_slice, arr, idx, elem_size, func),
+        };
+
+        if self.is_ptr_type(&elem_ty) {
+            addr_reg
+        } else {
+            let dst = self.alloc_reg();
+            self.emit_load(&elem_ty, dst, addr_reg, func);
+            dst
+        }
+    }
+
+    /// The address of element `idx` (of `elem_size` bytes) of the array or
+    /// (if `is_slice`) slice `arr`, unchecked.
+    fn emit_element_addr(&mut self, is_slice: bool, arr: Reg, idx: Reg, elem_size: i32, func: &mut VMFunction) -> Reg {
         let base = if is_slice {
             let data_ptr = self.alloc_reg();
             func.emit(Opcode::Load64 {
@@ -3720,8 +3813,6 @@ impl<'a> FunctionTranslator<'a> {
         } else {
             arr
         };
-
-        let elem_size = elem_ty.size(self.decls);
 
         let size_reg = self.alloc_reg();
         func.emit(Opcode::LoadImm {
@@ -3742,14 +3833,7 @@ impl<'a> FunctionTranslator<'a> {
             a: base,
             b: offset_reg,
         });
-
-        if self.is_ptr_type(&elem_ty) {
-            addr_reg
-        } else {
-            let dst = self.alloc_reg();
-            self.emit_load(&elem_ty, dst, addr_reg, func);
-            dst
-        }
+        addr_reg
     }
 
     /// Try to inline a callee function at the call site. Returns Some(result_reg)
