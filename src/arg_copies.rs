@@ -123,7 +123,8 @@ impl Names<'_> {
 /// module docs.
 ///
 /// Only appends expressions (and turns each rewritten call's id into the block
-/// that wraps it), so every existing expression id keeps its meaning.
+/// that wraps it, and points a borrowed argument's indexing at the temporary
+/// its index moved to), so every existing expression id keeps its meaning.
 pub fn copy_aliased_args(fdecl: &mut FuncDecl, effects: &SideEffects) {
     let Some(body) = fdecl.body else {
         return;
@@ -242,6 +243,59 @@ fn runs_call(id: ExprID, fdecl: &FuncDecl) -> bool {
     }
 }
 
+/// Something a call evaluates, in argument order, that `rewrite_call` may
+/// bind to a `let` ahead of the call.
+enum Unit {
+    /// The whole argument at this position.
+    Arg(usize),
+    /// The index of the `ArrayIndex` expression with this id, inside the
+    /// place a borrowed argument names.
+    Index(ExprID),
+}
+
+/// The units of the borrowed argument `arg` at position `i`, in evaluation
+/// order: the index expressions along the place it names. A fresh value (a
+/// call's result passed to a slice parameter) is one unit, since binding it
+/// only names the temporary the call makes anyway. Anything else that isn't a
+/// place stays where it is.
+fn borrowed_units(i: usize, arg: ExprID, fdecl: &FuncDecl, units: &mut Vec<Unit>) {
+    fn place(e: ExprID, fdecl: &FuncDecl, units: &mut Vec<Unit>) -> bool {
+        match &fdecl.arena.exprs[e] {
+            Expr::Id(_) | Expr::TypeApp(..) => true,
+            Expr::Field(base, _) | Expr::AsTy(base, _) => place(*base, fdecl, units),
+            Expr::ArrayIndex(base, _) => {
+                if !place(*base, fdecl, units) {
+                    return false;
+                }
+                units.push(Unit::Index(e));
+                true
+            }
+            _ => false,
+        }
+    }
+    let before = units.len();
+    if !place(arg, fdecl, units) {
+        units.truncate(before);
+        if matches!(storage_paths(arg, fdecl), Some(ref p) if p.is_empty()) {
+            units.push(Unit::Arg(i));
+        }
+    }
+}
+
+/// A literal, which reads nothing and so can be evaluated at any point.
+fn is_literal(id: ExprID, fdecl: &FuncDecl) -> bool {
+    matches!(
+        fdecl.arena.exprs[id],
+        Expr::Int(..)
+            | Expr::Real(..)
+            | Expr::String(..)
+            | Expr::Char(..)
+            | Expr::True
+            | Expr::False
+            | Expr::Enum(..)
+    )
+}
+
 fn rewrite_call(id: ExprID, fdecl: &mut FuncDecl, names: &Names) {
     let Expr::Call(callee, args) = fdecl.arena.exprs[id].clone() else {
         return;
@@ -321,26 +375,59 @@ fn rewrite_call(id: ExprID, fdecl: &mut FuncDecl, names: &Names) {
         return;
     };
 
-    // Copying an argument moves its read ahead of the arguments before it, so
-    // those get bound first too if running them could write it. (Borrowed
-    // arguments stay where they are; one with a call in its index expression
-    // is evaluated after the copies.)
+    // Copying an argument moves its read ahead of the arguments before it, and
+    // binding a call moves the call ahead of them too, so arguments must keep
+    // their left-to-right order. We split the arguments up to the last copy
+    // into the units the call evaluates in order: a non-borrowed argument is
+    // one unit (its value), and a borrowed argument contributes the index
+    // expressions of the place it names (its address is fixed by them), or
+    // its whole value if it's a fresh one such as a call's result. A unit is
+    // bound to a `let`, in order, if it's a copy, if it runs a call, or if it
+    // comes before a bound call (which could change what it reads).
+    let mut units: Vec<Unit> = Vec::new();
+    for i in 0..=last {
+        if borrowed[i] {
+            borrowed_units(i, args[i], fdecl, &mut units);
+        } else {
+            units.push(Unit::Arg(i));
+        }
+    }
+    let unit_exprs: Vec<ExprID> = units
+        .iter()
+        .map(|u| match *u {
+            Unit::Arg(i) => args[i],
+            Unit::Index(idx) => fdecl.arena.exprs[idx].subexprs()[1],
+        })
+        .collect();
+    let last_call = unit_exprs.iter().rposition(|&e| runs_call(e, fdecl));
+
     let loc = fdecl.arena.locs[id];
     let mut stmts = Vec::new();
     let mut new_args = args.clone();
-    for i in 0..=last {
-        let bind = needs_copy[i] || (!borrowed[i] && runs_call(args[i], fdecl));
-        if !bind {
+    for (n, (u, &e)) in units.iter().zip(&unit_exprs).enumerate() {
+        let copy = matches!(*u, Unit::Arg(i) if needs_copy[i]);
+        let before_call = last_call.map_or(false, |c| n < c) && !is_literal(e, fdecl);
+        if !(copy || runs_call(e, fdecl) || before_call) {
             continue;
         }
-        let ty = fdecl.types[args[i]];
-        let tmp = Name::new(format!("__arg_{}_{}", id, i));
-        let let_expr = fdecl.arena.add(Expr::Let(tmp, args[i], None), loc);
+        let ty = fdecl.types[e];
+        let tmp = Name::new(format!("__arg_{}_{}", id, n));
+        let let_expr = fdecl.arena.add(Expr::Let(tmp, e, None), loc);
         fdecl.types.push(ty);
         let use_expr = fdecl.arena.add(Expr::Id(tmp), loc);
         fdecl.types.push(ty);
         stmts.push(let_expr);
-        new_args[i] = use_expr;
+        match *u {
+            Unit::Arg(i) => new_args[i] = use_expr,
+            // The index expression moves into the `let`; the indexing
+            // expression keeps its id (and so whatever the safety checker
+            // proved about it) and now reads the temporary.
+            Unit::Index(idx) => {
+                if let Expr::ArrayIndex(_, i) = &mut fdecl.arena.exprs[idx] {
+                    *i = use_expr;
+                }
+            }
+        }
     }
 
     let call = fdecl.arena.add(Expr::Call(callee, new_args), loc);
