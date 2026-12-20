@@ -278,6 +278,11 @@ impl<'a> MonomorphPass<'a> {
                                 decls,
                             );
                             fdecl.arena.exprs[expr_id] = Expr::Id(mangled);
+                            if fn_decls.len() > 1 {
+                                // Keep the overload's reference parameters
+                                // (see the `Expr::Id` case below).
+                                fdecl.types[expr_id] = candidate_ty;
+                            }
                             return Ok(());
                         }
                     }
@@ -337,6 +342,14 @@ impl<'a> MonomorphPass<'a> {
                                     self.infer_type_arguments(target_fdecl, solved_type, fdecl)?;
 
                                 if !type_args.is_empty() {
+                                    // The specialization's own type, which keeps
+                                    // its reference parameters (see below).
+                                    let mut inst = Instance::new();
+                                    for (tv, ta) in target_fdecl.typevars.iter().zip(&type_args) {
+                                        inst.insert(mk_type(Type::Var(*tv)), *ta);
+                                    }
+                                    let func_ty = target_fdecl.ty().subst(&inst);
+
                                     // Create a specialized version
                                     let mangled_name = self.request_instantiation(
                                         *name,
@@ -348,6 +361,10 @@ impl<'a> MonomorphPass<'a> {
 
                                     // Rewrite the identifier to use the mangled name
                                     fdecl.arena.exprs[expr_id] = Expr::Id(mangled_name);
+                                    if fn_decls.len() > 1 {
+                                        // As for a non-generic overload below.
+                                        fdecl.types[expr_id] = func_ty;
+                                    }
                                 }
                             } else {
                                 // Non-generic function - include it and recursively process its body.
@@ -375,6 +392,14 @@ impl<'a> MonomorphPass<'a> {
                                         }
 
                                         fdecl.arena.exprs[expr_id] = Expr::Id(mangled);
+                                        // The solved type comes from the call's
+                                        // arguments, and a reference parameter
+                                        // unifies with its pointee, so a `&i32`
+                                        // parameter shows up there as `i32`.
+                                        // Backends build the call's signature
+                                        // from this type, so give it the
+                                        // overload's own.
+                                        fdecl.types[expr_id] = func_ty;
                                     }
                                 } else {
                                     if !self.processed_non_generic.contains(&target_fdecl.name) {
