@@ -372,7 +372,8 @@ Where it differs from section 4's sketch:
   check's location for a failed check. On the register-VM build (macOS
   without LLVM) it reads the trap from the VM, since that build's globals
   have no header; there, `lyte_entry_point_call` now also returns false on
-  a trap, as the other builds do. The Swift wrapper doesn't expose it yet.
+  a trap, as the other builds do. The Swift wrapper exposes both:
+  `LyteCompiler.dynamicChecks` and `Program.lastTrap(globals:)`.
 
 ## Step 7 as built
 

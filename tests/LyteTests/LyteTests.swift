@@ -203,3 +203,56 @@ import Testing
     let val2: Int32 = globals.read(at: counter.offset, as: Int32.self)
     #expect(val2 == 11)
 }
+
+@Test func unprovenIndexIsACompileErrorByDefault() throws {
+    let compiler = LyteCompiler(entryPoints: ["main"])
+    #expect(compiler.dynamicChecks == false)
+    #expect(throws: LyteError.self) {
+        _ = try compiler.compile(source: """
+            get(s: [i32], i: i32) -> i32 { s[i] }
+            main {
+                var a: [i32; 2]
+                n = get(a, 2)
+            }
+            var n: i32
+            """, filename: "trap.lyte")
+    }
+}
+
+@Test func dynamicCheckTrapReportsReasonAndLocation() throws {
+    let compiler = LyteCompiler(entryPoints: ["main"])
+    compiler.dynamicChecks = true
+    let program = try compiler.compile(source: """
+        get(s: [i32], i: i32) -> i32 { s[i] }
+        main {
+            var a: [i32; 2]
+            n = get(a, 2)
+        }
+        var n: i32
+        """, filename: "trap.lyte")
+
+    let globals = program.allocGlobals()
+    #expect(program.lastTrap(globals: globals) == nil)
+
+    let main = try #require(program.entryPoint(named: "main"))
+    #expect(main.call(globals: globals) == false)
+
+    let trap = try #require(program.lastTrap(globals: globals))
+    #expect(trap.message == "index out of bounds")
+    #expect(trap.line == 1)
+    #expect(trap.column == 34)
+}
+
+@Test func successfulCallHasNoTrap() throws {
+    let compiler = LyteCompiler(entryPoints: ["main"])
+    compiler.dynamicChecks = true
+    let program = try compiler.compile(source: """
+        main {
+            assert(1 + 1 == 2)
+        }
+    """)
+    let globals = program.allocGlobals()
+    let main = try #require(program.entryPoint(named: "main"))
+    #expect(main.call(globals: globals))
+    #expect(program.lastTrap(globals: globals) == nil)
+}

@@ -35,6 +35,20 @@ public final class LyteCompiler {
         return String(cString: cStr)
     }
 
+    /// Whether an array index the safety checker can't prove in bounds gets a
+    /// runtime bounds check (`true`) or is a compile error (`false`, the
+    /// default). Proven indices get no check. With dynamic checks, a
+    /// `require` clause the checker can't prove at a call is checked on entry
+    /// to the function, and an integer divisor it can't prove non-zero is
+    /// checked before the division. A failed check stops the call:
+    /// `EntryPoint.call` returns false and `Program.lastTrap(globals:)` says
+    /// why and where. Set before calling `compile`.
+    public var dynamicChecks: Bool = false {
+        didSet {
+            _ = lyte_compiler_set_dynamic_checks(handle, dynamicChecks)
+        }
+    }
+
     /// Add source code to the compiler. May be called multiple times.
     @discardableResult
     public func addSource(_ source: String, filename: String = "<string>") throws -> Bool {
@@ -69,6 +83,21 @@ public struct GlobalVariable {
     public let offset: Int
     public let size: Int
     public let type: String
+}
+
+/// Why a call on a globals buffer stopped, from `Program.lastTrap(globals:)`.
+public struct Trap: Equatable, CustomStringConvertible {
+    /// The reason: "cancelled", "call stack overflow", "assertion failed",
+    /// "index out of bounds", "require clause failed", "division by zero", ...
+    public let message: String
+    /// For a failed bounds or `require` check (with dynamic checks), the
+    /// check's source line and column; otherwise 0.
+    public let line: Int
+    public let column: Int
+
+    public var description: String {
+        line == 0 ? message : "\(message) at \(line):\(column)"
+    }
 }
 
 /// A compiled lyte program, ready to execute.
@@ -143,6 +172,25 @@ public final class Program {
         lyte_program_set_print_callback(handle, callback, userData)
     }
 
+    /// After `EntryPoint.call` returns false: why the last call on `globals`
+    /// stopped, or nil if it didn't trap. For a failed bounds or `require`
+    /// check (with `LyteCompiler.dynamicChecks`), `line` and `column` give the
+    /// check's source location; otherwise they're 0. Call it before calling
+    /// the program again.
+    public func lastTrap(globals: UnsafePointer<UInt8>) -> Trap? {
+        var line: UInt32 = 0
+        var column: UInt32 = 0
+        // The message is a static string owned by the library: don't free it.
+        guard let cStr = lyte_program_get_trap(handle, globals, &line, &column) else { return nil }
+        return Trap(message: String(cString: cStr), line: Int(line), column: Int(column))
+    }
+
+    /// After `EntryPoint.call` returns false: why the last call on `globals`
+    /// stopped, or nil if it didn't trap. See `lastTrap(globals:)` above.
+    public func lastTrap(globals: Globals) -> Trap? {
+        lastTrap(globals: UnsafePointer(globals.ptr))
+    }
+
     /// Allocate a zeroed globals buffer.
     public func allocGlobals() -> Globals {
         let size = globalsSize
@@ -163,13 +211,15 @@ public struct EntryPoint {
     let index: Int
 
     /// Call this entry point with the given globals buffer.
-    /// Returns true on success, false if cancelled.
+    /// Returns true on success, false if it trapped (cancelled, a failed
+    /// assert or dynamic check, ...); `Program.lastTrap(globals:)` says why.
     @discardableResult
     public func call(globals: UnsafeMutablePointer<UInt8>) -> Bool {
         lyte_entry_point_call(program.handle, index, globals)
     }
 
     /// Call this entry point with a Globals object.
+    /// Returns true on success, false if it trapped; see `Program.lastTrap(globals:)`.
     @discardableResult
     public func call(globals: Globals) -> Bool {
         lyte_entry_point_call(program.handle, index, globals.ptr)
