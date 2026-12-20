@@ -52,6 +52,10 @@ pub struct Checker {
     /// Is an expression assignable?
     lvalue: Vec<bool>,
 
+    /// Is an expression an identifier that names a local variable, which
+    /// shadows any declaration of the same name?
+    local_id: Vec<bool>,
+
     /// Overloads for negation of built-in types.
     neg_overloads: Vec<TypeID>,
 
@@ -243,6 +247,7 @@ impl Checker {
             visited: vec![],
             value_pos: vec![],
             lvalue: vec![],
+            local_id: vec![],
             inst: Instance::new(),
             next_anon: 0,
             vars: vec![],
@@ -618,6 +623,7 @@ impl Checker {
                 // Is this what we want?
                 if let Some(v) = self.find(*name) {
                     self.lvalue[id] = v.mutable;
+                    self.local_id[id] = true;
                     v.ty
                 } else if let Some(Decl::Global { typevars, ty, .. }) = decls.find(*name).first() {
                     self.lvalue[id] = true;
@@ -1232,6 +1238,8 @@ impl Checker {
         self.value_pos.clear();
         self.value_pos.resize(n, false);
         self.lvalue.resize(n, false);
+        self.local_id.clear();
+        self.local_id.resize(n, false);
 
         if let Some(body) = func_decl.body {
             // println!("🟧 checking function {:?} 🟧", *func_decl.name);
@@ -1395,50 +1403,21 @@ impl Checker {
         decls: &DeclTable,
         func_decl: &FuncDecl,
     ) -> Vec<usize> {
-        if let Expr::Id(callee_name) = &func_decl.arena[callee] {
-            let fds: Vec<&FuncDecl> = decls
-                .find(*callee_name)
-                .into_iter()
-                .filter_map(|d| match d {
-                    Decl::Func(fd) => Some(fd),
-                    _ => None,
-                })
-                .collect();
-
-            if !fds.is_empty() {
-                // Only the overloads the call can resolve to count (#207):
-                // those whose type unifies with the callee's solved type.
-                // A reference parameter unifies with its pointee, so this
-                // keeps a `&i32` overload for an `i32` argument. If the call
-                // still fits more than one (or, unexpectedly, none), take the
-                // union over the candidates: requiring an assignable argument
-                // wherever some candidate takes a reference is the sound choice.
-                let solved = self.types[callee].subst(&self.inst);
-                let fitting: Vec<&FuncDecl> = fds
-                    .iter()
-                    .copied()
-                    .filter(|fd| {
-                        // Fresh variables numbered far from any the checker
-                        // made, so they can't collide with the solved type's.
-                        let mut next_anon = usize::MAX / 2;
-                        let fty = fd.ty().fresh(&mut next_anon);
-                        unify_succeeds(solved, fty, &mut Instance::new())
-                    })
-                    .collect();
-                let candidates = if fitting.is_empty() { fds } else { fitting };
-
-                let mut positions = Vec::new();
-                for fd in candidates {
-                    for (i, param) in fd.params.iter().enumerate() {
-                        if let Some(ty) = param.ty {
-                            if matches!(*ty, Type::Reference(_)) && !positions.contains(&i) {
-                                positions.push(i);
-                            }
+        if let Some(candidates) = self.callee_overloads(callee, decls, func_decl) {
+            // If the call still fits more than one overload, take the union:
+            // requiring an assignable argument wherever some candidate takes
+            // a reference is the sound choice.
+            let mut positions = Vec::new();
+            for fd in candidates {
+                for (i, param) in fd.params.iter().enumerate() {
+                    if let Some(ty) = param.ty {
+                        if matches!(*ty, Type::Reference(_)) && !positions.contains(&i) {
+                            positions.push(i);
                         }
                     }
                 }
-                return positions;
             }
+            return positions;
         }
 
         // Indirect call through a fat pointer. There is no declaration to
@@ -1451,6 +1430,50 @@ impl Checker {
             .filter(|(_, ty)| matches!(***ty, Type::Reference(_)))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// The declarations a direct call by name can resolve to: those whose
+    /// type unifies with the callee's solved type (#207). A reference
+    /// parameter unifies with its pointee, so this keeps a `&i32` overload
+    /// for an `i32` argument. If, unexpectedly, none fits, all of them.
+    /// None when the callee isn't a declared function's name, including a
+    /// local variable that shadows one; its solved type describes it then.
+    fn callee_overloads<'d>(
+        &self,
+        callee: ExprID,
+        decls: &'d DeclTable,
+        func_decl: &FuncDecl,
+    ) -> Option<Vec<&'d FuncDecl>> {
+        let Expr::Id(callee_name) = &func_decl.arena[callee] else {
+            return None;
+        };
+        if self.local_id[callee] {
+            return None;
+        }
+        let fds: Vec<&FuncDecl> = decls
+            .find(*callee_name)
+            .into_iter()
+            .filter_map(|d| match d {
+                Decl::Func(fd) => Some(fd),
+                _ => None,
+            })
+            .collect();
+        if fds.is_empty() {
+            return None;
+        }
+        let solved = self.types[callee].subst(&self.inst);
+        let fitting: Vec<&FuncDecl> = fds
+            .iter()
+            .copied()
+            .filter(|fd| {
+                // Fresh variables numbered far from any the checker made, so
+                // they can't collide with the solved type's.
+                let mut next_anon = usize::MAX / 2;
+                let fty = fd.ty().fresh(&mut next_anon);
+                unify_succeeds(solved, fty, &mut Instance::new())
+            })
+            .collect();
+        Some(if fitting.is_empty() { fds } else { fitting })
     }
 
     /// Parameter types of a callee expression, from its solved type. Used for
@@ -1485,7 +1508,7 @@ impl Checker {
             // one, or a generic instantiated with one), since copying those
             // copies the slice's pointer. Take both the declared types and the
             // call's solved callee type, and for overloaded functions union
-            // all of them (conservative).
+            // the overloads the call can resolve to (conservative).
             let mut borrow_positions: Vec<(usize, bool)> = Vec::new();
             let mut add = |i: usize, ty: TypeID, carries: bool| {
                 let is_slice = matches!(*ty, Type::Slice(_));
@@ -1495,13 +1518,11 @@ impl Checker {
                     borrow_positions.push((i, is_slice));
                 }
             };
-            if let Expr::Id(callee_name) = &func_decl.arena[*f] {
-                for d in decls.find(*callee_name) {
-                    if let Decl::Func(fd) = d {
-                        for (i, param) in fd.params.iter().enumerate() {
-                            if let Some(ty) = param.ty {
-                                add(i, ty, type_carries_slice(ty, decls, 0));
-                            }
+            if let Some(candidates) = self.callee_overloads(*f, decls, func_decl) {
+                for fd in candidates {
+                    for (i, param) in fd.params.iter().enumerate() {
+                        if let Some(ty) = param.ty {
+                            add(i, ty, type_carries_slice(ty, decls, 0));
                         }
                     }
                 }
