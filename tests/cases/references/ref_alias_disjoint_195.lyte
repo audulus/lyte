@@ -1,0 +1,27 @@
+// Borrows that provably can't overlap are still accepted: nested paths that
+// differ in a literal index or a field, and distinct tuple fields.
+// expected stdout:
+// compilation successful
+// assert(true)
+// assert(true)
+// assert(true)
+
+struct S { x: i32, y: i32 }
+struct T { s: S, u: S }
+fn two(p: &i32, q: &i32) { p = q }
+fn ps(p: &S, q: &i32) { q = p.x }
+main {
+    var m: [[i32; 4]; 2]
+    var i = 0
+    var j = 1
+    m[1][j] = 4
+    two(m[0][i], m[1][j])
+    assert(m[0][0] == 4)
+    var tp = (1, 2)
+    two(tp.0, tp.1)
+    assert(tp.0 == 2)
+    var t: T
+    t.u.x = 9
+    ps(t.u, t.s.y)
+    assert(t.s.y == 9)
+}
