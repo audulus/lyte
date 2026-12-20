@@ -3318,13 +3318,13 @@ impl SafetyChecker {
     /// Check that all `require` clauses on the callee hold at this call site.
     /// Reports a SafetyError for any clause that cannot be proved.
     ///
-    /// Resolves the callee as `resolve_callee` does. A call it can't resolve
-    /// to one function is a failure for every `require` clause of every
-    /// function it may call, since none of them is proved. The exceptions
-    /// are a call of a local or global holding a function value, which
-    /// isn't a call of a declared function, and a call in a generic
-    /// function, which is checked again in each of its instantiations
-    /// (`Compiler::specialize`), where its types are concrete.
+    /// Resolves the callee as `resolve_callee` does. If it can't tell which
+    /// function is called, the clauses of every function of that name and
+    /// arity must hold. A call of a local or global holding a function value
+    /// isn't a call of a declared function, so it has none to check; nor does
+    /// an unresolved call in a generic function, which is checked again in
+    /// each of its instantiations (`Compiler::specialize`), where its types
+    /// are concrete.
     fn check_call_requires(
         &mut self,
         callee_expr: ExprID,
@@ -3333,14 +3333,32 @@ impl SafetyChecker {
         caller: &FuncDecl,
         decls: &DeclTable,
     ) {
-        let callee = match Self::resolve_callee(callee_expr, args.len(), caller, decls) {
-            Ok(callee) => callee,
-            Err(candidates) => {
-                self.unresolved_call_requires(&candidates, callee_expr, call_expr, caller);
+        if let Expr::Id(name) = &caller.arena[callee_expr] {
+            if self.shadowed(*name) || self.global_names.contains(name) {
                 return;
             }
-        };
+        }
+        match Self::resolve_callee(callee_expr, args.len(), caller, decls) {
+            Ok(callee) => self.check_requires_of(callee, args, call_expr, caller, decls),
+            Err(_) if !caller.typevars.is_empty() => (),
+            Err(candidates) => {
+                for callee in candidates {
+                    self.check_requires_of(callee, args, call_expr, caller, decls);
+                }
+            }
+        }
+    }
 
+    /// Check that the `require` clauses of `callee` hold at the call
+    /// `call_expr`, with arguments `args` (see `check_call_requires`).
+    fn check_requires_of(
+        &mut self,
+        callee: &FuncDecl,
+        args: &[ExprID],
+        call_expr: ExprID,
+        caller: &FuncDecl,
+        decls: &DeclTable,
+    ) {
         if callee.requires.is_empty() {
             return;
         }
@@ -3385,43 +3403,6 @@ impl SafetyChecker {
                     }),
                     message: msg,
                     known,
-                });
-            }
-        }
-    }
-
-    /// Report the `require` clauses of `candidates`, the functions a call
-    /// `resolve_callee` couldn't resolve may call, as unproved there (see
-    /// `check_call_requires`).
-    fn unresolved_call_requires(
-        &mut self,
-        candidates: &[&FuncDecl],
-        callee_expr: ExprID,
-        call_expr: ExprID,
-        caller: &FuncDecl,
-    ) {
-        let Expr::Id(name) = &caller.arena[callee_expr] else {
-            return;
-        };
-        if self.shadowed(*name) || self.global_names.contains(name) || !caller.typevars.is_empty() {
-            return;
-        }
-        for callee in candidates {
-            for &req in &callee.requires {
-                self.push_error(SafetyError {
-                    location: caller.arena.locs[call_expr],
-                    bounds: false,
-                    divisor: false,
-                    require_of: Some(RequireOf {
-                        callee: callee.name,
-                        clause: req,
-                        caller: caller.name,
-                    }),
-                    message: format!(
-                        "couldn't tell which `{}` is called, so couldn't prove its require clauses",
-                        *callee.name
-                    ),
-                    known: vec![],
                 });
             }
         }
