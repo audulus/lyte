@@ -1441,8 +1441,10 @@ impl Checker {
     }
 
     /// Enforce the no-alias rule: two borrowed parameters in the same call must not
-    /// refer to the same underlying memory. Since Lyte has no sub-slicing, two
-    /// arguments alias iff they are the same variable (or same field path).
+    /// refer to overlapping memory. Since Lyte has no sub-slicing, two place
+    /// arguments overlap iff they have the same root variable and one path is a
+    /// prefix of the other (`s` and `s.x`, `a` and `a[0]`). Index steps compare
+    /// equal unless both are distinct integer literals (`a[0]` vs `a[1]`).
     ///
     /// This enables Fortran-style `restrict` semantics: the compiler (and LLVM
     /// backend) can assume slice parameters never overlap, enabling load hoisting,
@@ -1495,7 +1497,7 @@ impl Checker {
             }
 
             // Collect (position, base_path) for arguments at borrowed positions.
-            let mut borrow_args: Vec<(usize, Vec<Name>)> = Vec::new();
+            let mut borrow_args: Vec<(usize, (Name, Vec<PathComp>))> = Vec::new();
             for &(pos, _) in &borrow_positions {
                 if pos < args.len() {
                     if let Some(path) = expr_base_path(args[pos], &func_decl.arena) {
@@ -1504,33 +1506,47 @@ impl Checker {
                 }
             }
 
-            // Check all pairs for aliasing.
+            // Check all pairs for overlap: same root, and one path is (possibly)
+            // a prefix of the other.
             for i in 0..borrow_args.len() {
                 for j in (i + 1)..borrow_args.len() {
-                    if borrow_args[i].1 == borrow_args[j].1 {
-                        let name = borrow_args[i]
-                            .1
-                            .iter()
-                            .map(|n| n.as_str())
-                            .collect::<Vec<_>>()
-                            .join(".");
-                        self.errors.push(TypeError {
-                            location: func_decl.arena.locs[id],
-                            message: if borrow_positions.iter().all(|(_, is_slice)| *is_slice) {
-                                format!(
-                                    "cannot pass '{}' to multiple slice parameters \
-                                     (slices must not alias)",
-                                    name
-                                )
-                            } else {
-                                format!(
-                                    "cannot pass '{}' to multiple borrowed parameters \
-                                     (borrowed arguments must not alias)",
-                                    name
-                                )
-                            },
-                        });
+                    if !paths_may_overlap(&borrow_args[i].1, &borrow_args[j].1) {
+                        continue;
                     }
+                    let a = path_to_string(&borrow_args[i].1);
+                    let b = path_to_string(&borrow_args[j].1);
+                    let all_slices = borrow_positions.iter().all(|(_, is_slice)| *is_slice);
+                    let message = if a == b {
+                        if all_slices {
+                            format!(
+                                "cannot pass '{}' to multiple slice parameters \
+                                 (slices must not alias)",
+                                a
+                            )
+                        } else {
+                            format!(
+                                "cannot pass '{}' to multiple borrowed parameters \
+                                 (borrowed arguments must not alias)",
+                                a
+                            )
+                        }
+                    } else if all_slices {
+                        format!(
+                            "cannot pass '{}' and '{}' to slice parameters \
+                             (they may overlap; slices must not alias)",
+                            a, b
+                        )
+                    } else {
+                        format!(
+                            "cannot pass '{}' and '{}' to borrowed parameters \
+                             (they may overlap; borrowed arguments must not alias)",
+                            a, b
+                        )
+                    };
+                    self.errors.push(TypeError {
+                        location: func_decl.arena.locs[id],
+                        message,
+                    });
                 }
             }
         }
@@ -1775,26 +1791,83 @@ fn mark_value_positions(id: ExprID, arena: &ExprArena, used: bool, value_pos: &m
     }
 }
 
-/// Extract the "base path" of an expression — the chain of identifiers and field
-/// names that uniquely identifies the storage location. Returns None for complex
-/// expressions (calls, indexing, literals) where aliasing can't be determined
-/// syntactically.
+/// One step of a borrow path: a struct field, or an array/slice index.
+#[derive(Clone, Debug)]
+enum PathComp {
+    Field(Name),
+    /// `Some(n)` for an integer literal index, `None` for any other index
+    /// expression (which might be equal to any other index).
+    Index(Option<i64>, String),
+}
+
+impl PathComp {
+    /// Could these two steps reach the same storage?
+    fn may_equal(&self, other: &PathComp) -> bool {
+        match (self, other) {
+            (PathComp::Field(a), PathComp::Field(b)) => a == b,
+            (PathComp::Index(Some(a), _), PathComp::Index(Some(b), _)) => a == b,
+            (PathComp::Index(_, _), PathComp::Index(_, _)) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Extract the borrow path of an expression: a root variable followed by the
+/// chain of field accesses and indexes that identifies the storage location.
+/// Returns None for expressions that aren't places (calls, literals,
+/// arithmetic), which are passed as temporaries and can't alias anything.
 ///
 /// Examples:
-///   `x`       → Some(["x"])
-///   `s.arr`   → Some(["s", "arr"])
+///   `x`       → Some(x, [])
+///   `s.arr`   → Some(s, [.arr])
+///   `a[i].x`  → Some(a, [[?], .x])
+///   `a[1]`    → Some(a, [[1]])
 ///   `f(x)`    → None
-///   `a[i]`    → None
-fn expr_base_path(id: ExprID, arena: &ExprArena) -> Option<Vec<Name>> {
+fn expr_base_path(id: ExprID, arena: &ExprArena) -> Option<(Name, Vec<PathComp>)> {
     match &arena[id] {
-        Expr::Id(name) => Some(vec![*name]),
+        Expr::Id(name) => Some((*name, Vec::new())),
         Expr::Field(base, field) => {
             let mut path = expr_base_path(*base, arena)?;
-            path.push(*field);
+            path.1.push(PathComp::Field(*field));
+            Some(path)
+        }
+        Expr::ArrayIndex(base, index) => {
+            let mut path = expr_base_path(*base, arena)?;
+            let (lit, text) = match &arena[*index] {
+                Expr::Int(n, _) => (Some(*n), n.to_string()),
+                Expr::Id(name) => (None, name.to_string()),
+                _ => (None, "_".to_string()),
+            };
+            path.1.push(PathComp::Index(lit, text));
             Some(path)
         }
         _ => None,
     }
+}
+
+/// Could two borrow paths overlap? They do when they share a root and one is a
+/// prefix of the other, with every step along the common prefix possibly equal.
+fn paths_may_overlap(a: &(Name, Vec<PathComp>), b: &(Name, Vec<PathComp>)) -> bool {
+    a.0 == b.0 && a.1.iter().zip(b.1.iter()).all(|(x, y)| x.may_equal(y))
+}
+
+/// Render a borrow path as source-like text for diagnostics.
+fn path_to_string(path: &(Name, Vec<PathComp>)) -> String {
+    let mut s = path.0.to_string();
+    for comp in &path.1 {
+        match comp {
+            PathComp::Field(f) => {
+                s.push('.');
+                s.push_str(f.as_str());
+            }
+            PathComp::Index(_, text) => {
+                s.push('[');
+                s.push_str(text);
+                s.push(']');
+            }
+        }
+    }
+    s
 }
 
 /// Verify that no capturing lambda (one with free variables from the enclosing

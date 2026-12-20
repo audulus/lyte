@@ -1,0 +1,15 @@
+// A borrow of an element overlaps a slice of the whole array.
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_alias_elem_slice.lyte:14:5: cannot pass 'b[0]' and 'b' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//         elem(b[0], b)
+//         ^
+
+fn elem(p: &i32, s: [i32]) {
+    p = s[0]
+}
+
+main {
+    var b: [i32; 4]
+    elem(b[0], b)
+}

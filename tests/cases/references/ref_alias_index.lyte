@@ -1,0 +1,18 @@
+// Two borrows of array elements overlap unless both indices are distinct
+// integer literals.
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_alias_index.lyte:17:5: cannot pass 'a[i]' and 'a[j]' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//         two(a[i], a[j])
+//         ^
+
+fn two(p: &i32, q: &i32) {
+    p = q
+}
+
+main {
+    var a: [i32; 4]
+    var i = 0
+    var j = 1
+    two(a[i], a[j])
+}

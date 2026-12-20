@@ -1,0 +1,19 @@
+// A borrow of a struct overlaps a borrow of one of its fields.
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_alias_prefix.lyte:18:5: cannot pass 's' and 's.x' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//         whole(s, s.x)
+//         ^
+
+struct S {
+    x: i32
+}
+
+fn whole(p: &S, q: &i32) {
+    q = p.x
+}
+
+main {
+    var s: S
+    whole(s, s.x)
+}

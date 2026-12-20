@@ -1,0 +1,16 @@
+// A literal index may still equal a variable index.
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_alias_index_lit.lyte:15:5: cannot pass 'a[i]' and 'a[1]' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//         two(a[i], a[1])
+//         ^
+
+fn two(p: &i32, q: &i32) {
+    p = q
+}
+
+main {
+    var a: [i32; 4]
+    var i = 0
+    two(a[i], a[1])
+}
