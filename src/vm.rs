@@ -1601,7 +1601,7 @@ impl VM {
 
         #[cfg(debug_assertions)]
         {
-            self.debug_func_name = program.functions[func_idx as usize].name.clone();
+            self.debug_func_name.clone_from(&program.functions[func_idx as usize].name);
         }
 
         // === Dispatch loop: match on raw u8 tag → LLVM compiles to jump table ===
@@ -2341,7 +2341,7 @@ impl VM {
 
                         #[cfg(debug_assertions)]
                         {
-                            self.debug_func_name = program.functions[func as usize].name.clone();
+                            self.debug_func_name.clone_from(&program.functions[func as usize].name);
                         }
 
                         let needed = locals_base + linked.func_locals[func as usize] as usize;
@@ -2381,8 +2381,7 @@ impl VM {
 
                         #[cfg(debug_assertions)]
                         {
-                            self.debug_func_name =
-                                program.functions[func_idx as usize].name.clone();
+                            self.debug_func_name.clone_from(&program.functions[func_idx as usize].name);
                         }
                     }
 
@@ -2421,8 +2420,7 @@ impl VM {
 
                         #[cfg(debug_assertions)]
                         {
-                            self.debug_func_name =
-                                program.functions[func_idx as usize].name.clone();
+                            self.debug_func_name.clone_from(&program.functions[func_idx as usize].name);
                         }
 
                         let needed = locals_base + linked.func_locals[func_idx as usize] as usize;
@@ -2494,8 +2492,7 @@ impl VM {
 
                         #[cfg(debug_assertions)]
                         {
-                            self.debug_func_name =
-                                program.functions[frame.func_idx as usize].name.clone();
+                            self.debug_func_name.clone_from(&program.functions[frame.func_idx as usize].name);
                         }
                     }
 
@@ -2511,8 +2508,7 @@ impl VM {
 
                         #[cfg(debug_assertions)]
                         {
-                            self.debug_func_name =
-                                program.functions[frame.func_idx as usize].name.clone();
+                            self.debug_func_name.clone_from(&program.functions[frame.func_idx as usize].name);
                         }
                     }
 
