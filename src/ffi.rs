@@ -874,7 +874,8 @@ pub unsafe extern "C" fn lyte_entry_point_call(
 /// bounds or `require` check (with dynamic checks), `*line` and `*column`
 /// get the check's source location; otherwise they're set to 0. `line` and
 /// `column` may be NULL. The message is a static string: don't free it.
-/// Call it before calling the program again.
+/// Call it after the call returns and before calling the program on
+/// `globals` again, not while a call on `globals` is running.
 #[no_mangle]
 pub unsafe extern "C" fn lyte_program_get_trap(
     ptr: *const LyteProgram,
@@ -1290,9 +1291,13 @@ mod tests {
         }
     }
 
-    /// Another thread can read a buffer's trap while calls on it run, and
-    /// sees a whole trap from one call: never one call's reason with
-    /// another's site.
+    /// On the register VM, another thread can read a buffer's trap while
+    /// calls on it run, and sees a whole trap from one call: never one
+    /// call's reason with another's site. The LLVM and stack-VM builds keep
+    /// the trap in plain (non-atomic) header slots that the call clears and
+    /// rewrites, so there a trap must be read on the calling thread or after
+    /// the call returns, and this test doesn't apply.
+    #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
     #[test]
     fn get_trap_on_another_thread_sees_whole_traps() {
         unsafe {
