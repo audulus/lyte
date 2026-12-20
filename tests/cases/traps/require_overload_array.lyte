@@ -1,0 +1,25 @@
+// args: --dynamic-checks
+// With dynamic checks, an overloaded callee given an array for a slice
+// checks the clause the call can't prove (#175), so it traps before
+// `buf[idx]` is read.
+//
+// expected stdout:
+// compilation successful
+//
+// expected stderr:
+// trap: require clause failed at ../tests/cases/traps/require_overload_array.lyte:14:13
+
+read(buf: [i32], idx: i32) -> i32
+require idx >= 0
+require idx < buf.len
+{ buf[idx] }
+
+read(buf: [i32], idx: i32, s: i32) -> i32
+require idx >= 0
+require idx < buf.len
+{ buf[idx] * s }
+
+main {
+    var a: [i32; 4]
+    print(read(a, 1000))
+}

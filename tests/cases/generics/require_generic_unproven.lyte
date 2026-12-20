@@ -1,0 +1,20 @@
+// args: --check
+// A generic callee's `require` clauses are checked at a call that
+// instantiates it (#174): `7 < a.len` doesn't hold.
+//
+// expected stdout:
+// ❌ ../tests/cases/generics/require_generic_unproven.lyte:19:11: couldn't prove require clause `idx < buf.len` for call to `get`
+//         print(get(a, i))
+//               ^
+//    known: clause `i < a.len`; i = 7; a.len = 4
+
+get<T>(buf: [T], idx: i32) -> T
+require idx >= 0
+require idx < buf.len
+{ buf[idx] }
+
+main {
+    var a: [i32; 4]
+    var i = 7
+    print(get(a, i))
+}
