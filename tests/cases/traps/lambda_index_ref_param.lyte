@@ -7,11 +7,12 @@
 // `a[p]` is out of bounds even though `p < 4` was tested. (The VM backends
 // can't capture a reference parameter yet, and LLVM captures its value.)
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/lambda_index_ref_param.lyte:26:25
+// trap: index out of bounds at ../tests/cases/traps/lambda_index_ref_param.lyte:27:25
 
 var G: i32
 var a: [i32; 4]

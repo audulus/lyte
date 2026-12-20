@@ -1,12 +1,13 @@
 // Checked mode traps on an f32x4 lane index outside 0..4.
 //
 // args: --allow-assume --checked
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 1
 //
 // expected stderr:
-// trap: index out of bounds at <prelude>:17:15
+// trap: index out of bounds at <prelude>:18:15
 
 var n: i32
 assume n >= 5 && n < 8

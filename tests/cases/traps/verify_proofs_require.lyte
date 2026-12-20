@@ -3,11 +3,12 @@
 // checked on entry, and if it fails, the trap says the checker had proved
 // it couldn't. Here the `assume` that proves the call isn't true.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 //
 // expected stderr:
-// trap: require clause failed at <prelude>:13:13, which the safety checker proved can't happen
+// trap: require clause failed at <prelude>:14:13, which the safety checker proved can't happen
 
 read(buf: [i32], idx: i32) -> i32
 require idx < buf.len

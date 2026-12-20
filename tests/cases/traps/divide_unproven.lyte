@@ -3,6 +3,7 @@
 // checker can't prove non-zero compiles, and traps if the divisor is zero:
 // for `/` and `%`, signed and unsigned.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 3
@@ -10,7 +11,7 @@
 // 2
 //
 // expected stderr:
-// trap: division by zero at ../tests/cases/traps/divide_unproven.lyte:17:35
+// trap: division by zero at ../tests/cases/traps/divide_unproven.lyte:18:35
 
 div(a: i32, b: i32) -> i32 { a / b }
 rem(a: u32, b: u32) -> u32 { a % b }

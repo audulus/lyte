@@ -115,6 +115,14 @@ fn require_entry_points(compiler: &lyte::Compiler) -> bool {
     missing.is_empty()
 }
 
+/// Exit status after a compile error, a bad file or an internal compiler
+/// error. (clap exits 2 on a bad command line.)
+const EXIT_COMPILE_ERROR: i32 = 1;
+
+/// Exit status after the program traps: a failed check or assert, stack
+/// overflow, or cancellation.
+const EXIT_TRAP: i32 = 3;
+
 fn run(args: Args) -> i32 {
     let mut paths = vec![];
 
@@ -149,7 +157,12 @@ fn run(args: Args) -> i32 {
                         Stderr,
                     }
                     let mut mode = Mode::None;
+                    let mut status = 0;
                     for line in contents.lines() {
+                        if let Some(rest) = line.strip_prefix("// expected exit status:") {
+                            status = rest.trim().parse().unwrap_or(0);
+                            continue;
+                        }
                         if line.starts_with("// expected stdout:") {
                             mode = Mode::Stdout;
                             continue;
@@ -170,7 +183,7 @@ fn run(args: Args) -> i32 {
                             }
                         }
                     }
-                    return 0;
+                    return status;
                 }
             }
         }
@@ -194,11 +207,11 @@ fn run(args: Args) -> i32 {
                 path.as_str()
             };
             if !compiler.parse(&contents, parse_path) {
-                return 1;
+                return EXIT_COMPILE_ERROR;
             }
         } else {
             eprintln!("could not read file {:?}", path);
-            return 1;
+            return EXIT_COMPILE_ERROR;
         }
     }
 
@@ -212,7 +225,7 @@ fn run(args: Args) -> i32 {
     }
 
     if !compiler.check() {
-        return 1;
+        return EXIT_COMPILE_ERROR;
     }
 
     // For `--check`, also run monomorphization so the post-monomorph safety
@@ -222,18 +235,22 @@ fn run(args: Args) -> i32 {
     if args.check && compiler.has_decls() {
         if let Err(e) = compiler.specialize() {
             eprintln!("{}", e);
-            return 1;
+            return EXIT_COMPILE_ERROR;
         }
     }
 
     compiler.print_ir = args.ir;
+
+    // Set when the program traps on any backend, so the run exits with
+    // EXIT_TRAP. The backends print the trap themselves.
+    let mut trapped = false;
 
     // Handle AOT compile (writes a .o + .h and exits).
     #[cfg(feature = "llvm")]
     {
         if let Some(out) = args.aot.as_deref() {
             if !require_entry_points(&compiler) {
-                return 1;
+                return EXIT_COMPILE_ERROR;
             }
             return run_aot(
                 &mut compiler,
@@ -247,7 +264,7 @@ fn run(args: Args) -> i32 {
     {
         if args.aot.is_some() {
             eprintln!("--aot requires the `llvm` cargo feature");
-            return 1;
+            return EXIT_COMPILE_ERROR;
         }
     }
 
@@ -297,17 +314,17 @@ fn run(args: Args) -> i32 {
     {
         if !compiler.has_decls() {
             println!("{:?}", Err::<(), _>("No declarations to compile"));
-            return 1;
+            return EXIT_COMPILE_ERROR;
         }
 
         if !require_entry_points(&compiler) {
-            return 1;
+            return EXIT_COMPILE_ERROR;
         }
 
         let compile_start = Instant::now();
         if let Err(e) = compiler.specialize() {
             eprintln!("{}", e);
-            return 1;
+            return EXIT_COMPILE_ERROR;
         }
 
         if args.bytecode {
@@ -324,7 +341,7 @@ fn run(args: Args) -> i32 {
                 }
                 Err(e) => {
                     eprintln!("VM compilation error: {}", e);
-                    return 1;
+                    return EXIT_COMPILE_ERROR;
                 }
             }
         }
@@ -345,7 +362,7 @@ fn run(args: Args) -> i32 {
                 }
                 Err(e) => {
                     eprintln!("Stack IR compilation error: {}", e);
-                    return 1;
+                    return EXIT_COMPILE_ERROR;
                 }
             }
         }
@@ -358,7 +375,7 @@ fn run(args: Args) -> i32 {
                 }
                 Err(e) => {
                     eprintln!("Stack IR compilation error: {}", e);
-                    return 1;
+                    return EXIT_COMPILE_ERROR;
                 }
             }
         }
@@ -372,6 +389,7 @@ fn run(args: Args) -> i32 {
             }
             let start = Instant::now();
             compiler.run();
+            trapped |= compiler.last_trap.is_some();
             let elapsed = start.elapsed();
             if args.timing {
                 eprintln!("jit exec: {:.3}s", elapsed.as_secs_f64());
@@ -381,6 +399,7 @@ fn run(args: Args) -> i32 {
         #[cfg(feature = "llvm")]
         if run_llvm {
             let (llvm_compile, llvm_exec) = compiler.run_llvm();
+            trapped |= compiler.last_trap.is_some();
             if args.timing {
                 eprintln!(
                     "compile: {:.0}µs (front {:.0}µs + llvm {:.0}µs)",
@@ -415,7 +434,7 @@ fn run(args: Args) -> i32 {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("VM compilation error: {}", e);
-                    return 1;
+                    return EXIT_COMPILE_ERROR;
                 }
             };
             let vm_compile_elapsed = vm_compile_start.elapsed();
@@ -448,6 +467,7 @@ fn run(args: Args) -> i32 {
                 }
             }
             if let Some(msg) = vm.trap {
+                trapped = true;
                 let loc = program.check_sites.get(vm.trap_site);
                 eprintln!("trap: {}", lyte::cancel::trap_text(msg, loc));
             }
@@ -461,7 +481,7 @@ fn run(args: Args) -> i32 {
                     Ok(p) => p,
                     Err(e) => {
                         eprintln!("Stack VM compilation error: {}", e);
-                        return 1;
+                        return EXIT_COMPILE_ERROR;
                     }
                 };
                 let stack_compile_elapsed = stack_compile_start.elapsed();
@@ -477,7 +497,8 @@ fn run(args: Args) -> i32 {
 
                 println!("compilation successful");
                 let start = Instant::now();
-                let _result = lyte::stack_interp_bridge::run(&program);
+                // Prints the trap itself.
+                trapped |= lyte::stack_interp_bridge::run_reporting_trap(&program).is_some();
                 if args.timing {
                     eprintln!("stack exec: {:.3}s", start.elapsed().as_secs_f64());
                 }
@@ -485,12 +506,16 @@ fn run(args: Args) -> i32 {
             #[cfg(not(has_stack_interp))]
             {
                 eprintln!("Stack VM backend requires Clang (preserve_none + musttail)");
-                return 1;
+                return EXIT_COMPILE_ERROR;
             }
         }
     }
 
-    0
+    if trapped {
+        EXIT_TRAP
+    } else {
+        0
+    }
 }
 
 #[cfg(feature = "llvm")]
@@ -502,22 +527,22 @@ fn run_aot(
 ) -> i32 {
     if !compiler.no_recursion {
         eprintln!("--aot requires --no-recursion");
-        return 1;
+        return EXIT_COMPILE_ERROR;
     }
     if !compiler.has_decls() {
         eprintln!("--aot: no declarations to compile");
-        return 1;
+        return EXIT_COMPILE_ERROR;
     }
     let target = match lyte::llvm_aot::AotTarget::parse(target_str) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("{}", e);
-            return 1;
+            return EXIT_COMPILE_ERROR;
         }
     };
     if let Err(e) = compiler.specialize() {
         eprintln!("{}", e);
-        return 1;
+        return EXIT_COMPILE_ERROR;
     }
     let path = std::path::PathBuf::from(output);
     let prefix = match prefix_override {
@@ -530,13 +555,13 @@ fn run_aot(
     };
     if prefix.is_empty() {
         eprintln!("--aot: prefix is empty (use --aot-prefix to override)");
-        return 1;
+        return EXIT_COMPILE_ERROR;
     }
     match compiler.compile_aot(&path, &prefix, target) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("{}", e);
-            1
+            EXIT_COMPILE_ERROR
         }
     }
 }
@@ -578,7 +603,7 @@ fn main() {
                 "unknown error".to_string()
             };
             eprintln!("internal compiler error: {}", msg);
-            std::process::exit(1);
+            std::process::exit(EXIT_COMPILE_ERROR);
         }
     }
 }

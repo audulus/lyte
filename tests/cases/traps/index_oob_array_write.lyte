@@ -1,12 +1,13 @@
 // args: --dynamic-checks
 // With dynamic checks, writing a global array past its end traps.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 7
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/index_oob_array_write.lyte:14:7
+// trap: index out of bounds at ../tests/cases/traps/index_oob_array_write.lyte:15:7
 
 var g: [i32; 4]
 
