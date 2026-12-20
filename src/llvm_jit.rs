@@ -389,6 +389,72 @@ fn is_llvm_value_type(ty: crate::TypeID) -> bool {
     matches!(*ty, crate::Type::Float32x4)
 }
 
+/// Whether a value of type `a` and one of type `b` can share memory: one
+/// type is the other or holds it, in an array element, tuple member or
+/// struct field. Unknown and generic named types are assumed to.
+fn types_may_overlap(decls: &DeclTable, a: crate::TypeID, b: crate::TypeID) -> bool {
+    type_may_hold(decls, a, b, 0) || type_may_hold(decls, b, a, 0)
+}
+
+/// Whether a value of type `t` and the elements of a slice of `elem` can
+/// share memory. A slice's elements are an array of `elem`, so `t` must be
+/// inside an element or hold such an array.
+fn slice_may_overlap(decls: &DeclTable, t: crate::TypeID, elem: crate::TypeID) -> bool {
+    type_may_hold(decls, elem, t, 0) || holds_array_of(decls, t, elem, 0)
+}
+
+/// Whether `outer` is or holds an array whose elements have type `elem`.
+/// Unknown and generic named types are assumed to.
+fn holds_array_of(decls: &DeclTable, outer: crate::TypeID, elem: crate::TypeID, depth: u32) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match &*outer {
+        crate::Type::Array(e, _) => **e == *elem || holds_array_of(decls, *e, elem, depth + 1),
+        crate::Type::Tuple(members) => members
+            .iter()
+            .any(|m| holds_array_of(decls, *m, elem, depth + 1)),
+        crate::Type::Name(name, _) => {
+            let found = decls.find(*name);
+            match found.first() {
+                Some(crate::Decl::Enum { .. }) if found.len() == 1 => false,
+                Some(crate::Decl::Struct(st)) if found.len() == 1 && st.typevars.is_empty() => st
+                    .fields
+                    .iter()
+                    .any(|f| holds_array_of(decls, f.ty, elem, depth + 1)),
+                _ => true,
+            }
+        }
+        crate::Type::Var(_) | crate::Type::Anon(_) => true,
+        _ => false,
+    }
+}
+
+fn type_may_hold(decls: &DeclTable, outer: crate::TypeID, inner: crate::TypeID, depth: u32) -> bool {
+    if *outer == *inner || depth > 64 {
+        return true;
+    }
+    match &*outer {
+        crate::Type::Array(elem, _) => type_may_hold(decls, *elem, inner, depth + 1),
+        crate::Type::Tuple(members) => members
+            .iter()
+            .any(|m| type_may_hold(decls, *m, inner, depth + 1)),
+        crate::Type::Name(name, _) => {
+            let found = decls.find(*name);
+            match found.first() {
+                Some(crate::Decl::Enum { .. }) if found.len() == 1 => false,
+                Some(crate::Decl::Struct(st)) if found.len() == 1 && st.typevars.is_empty() => st
+                    .fields
+                    .iter()
+                    .any(|f| type_may_hold(decls, f.ty, inner, depth + 1)),
+                _ => true,
+            }
+        }
+        crate::Type::Var(_) | crate::Type::Anon(_) => true,
+        _ => false,
+    }
+}
+
 fn is_slice(ty: crate::TypeID) -> bool {
     matches!(&*ty, crate::Type::Slice(_))
 }
@@ -530,6 +596,7 @@ pub(crate) fn build_module<'ctx>(
         check_sites: Default::default(),
         extern_fns: Vec::new(),
         aot,
+        noalias_ok: crate::safety_checker::global_free_functions(decls),
     };
 
     let compile_start = Instant::now();
@@ -886,6 +953,9 @@ pub(crate) struct LLVMJITState<'ctx> {
     /// When `Some`, compile in AOT mode: emit libm-friendly externs and prefixed
     /// weak IO hooks instead of Rust-side shims; skip cancel-check.
     pub(crate) aot: Option<AotConfig>,
+    /// The functions whose reference and slice parameters may be `noalias`:
+    /// see `crate::safety_checker::global_free_functions`.
+    pub(crate) noalias_ok: HashSet<Name>,
 }
 
 impl<'ctx> LLVMJITState<'ctx> {
@@ -1209,6 +1279,40 @@ impl<'ctx> LLVMJITState<'ctx> {
             // closure vars are treated like var bindings (pointer-indirected)
         }
 
+        // Which reference parameters may be noalias. Slices always are: see
+        // the comment on the attribute below.
+        let noalias_refs = self.noalias_ok.contains(&decl.name)
+            && decl.closure_vars.is_empty()
+            && !decl.params.iter().any(|p| {
+                p.ty.map_or(true, |ty| {
+                    matches!(
+                        &*ty,
+                        crate::Type::Array(..) | crate::Type::Name(..) | crate::Type::Tuple(_)
+                    )
+                })
+            });
+        let noalias_param = |i: usize, ty: crate::TypeID| -> bool {
+            match &*ty {
+                crate::Type::Slice(_) => true,
+                crate::Type::Reference(t) => {
+                    noalias_refs
+                        && decl.params.iter().enumerate().all(|(j, other)| {
+                            j == i
+                                || match other.ty.as_deref() {
+                                    Some(crate::Type::Reference(u)) => {
+                                        !types_may_overlap(decls, *t, *u)
+                                    }
+                                    Some(crate::Type::Slice(u)) => {
+                                        !slice_may_overlap(decls, *t, *u)
+                                    }
+                                    _ => true,
+                                }
+                        })
+                }
+                _ => false,
+            }
+        };
+
         // Function parameters → let bindings.
         for (i, param) in decl.params.iter().enumerate() {
             let param_val = params[param_idx + i];
@@ -1219,12 +1323,24 @@ impl<'ctx> LLVMJITState<'ctx> {
                 ty
             };
 
-            // Slice parameters get noalias: the type checker enforces that no two
-            // slice arguments in a call can alias (Fortran-style restrict).
-            // Reference parameters must not: a `&T` can point at a global the
-            // callee (or a lambda capturing the parameter) also writes
-            // directly, and noalias would let LLVM reuse a stale load (#177).
-            if matches!(&*ty, crate::Type::Slice(_)) {
+            // Slice parameters get noalias. It covers the fat-pointer header
+            // only, not the element data loaded through it, and nothing
+            // writes a header during a call.
+            //
+            // A reference parameter gets it only where nothing else can
+            // reach what it points at during the call (#177):
+            // - no global, and no variable a closure the callee calls
+            //   captures: `noalias_ok` holds only functions that, counting
+            //   what they call, name no global and call no function value.
+            //   Lambdas aren't in it.
+            // - no by-value aggregate parameter: those are passed as a
+            //   pointer to the caller's storage, so `f(a, a)` with
+            //   `f(p: &[i32; 4], a: [i32; 4])` gives the callee two pointers
+            //   to one array.
+            // - no other borrowed parameter whose memory could overlap by
+            //   type. The checker rejects the same variable passed twice,
+            //   but not `f(s, s.x)` or `f(a[i], a[j])`.
+            if noalias_param(i, ty) {
                 let noalias = self.context.create_enum_attribute(
                     inkwell::attributes::Attribute::get_named_enum_kind_id("noalias"),
                     0,
@@ -4560,5 +4676,145 @@ fn collect_free_vars_rec_llvm(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod noalias_tests {
+    use super::*;
+
+    /// Whether each Lyte parameter of `func` got `noalias` (#177).
+    /// `func` must not be overloaded in `src`.
+    fn noalias_params(src: &str, func: &str) -> Vec<bool> {
+        let mut compiler = crate::Compiler::new();
+        assert!(compiler.parse(src, "test.lyte"), "parse failed");
+        assert!(compiler.check(), "type check failed");
+        compiler.specialize().expect("specialize failed");
+        let context = Context::create();
+        let (state, _) = build_module(
+            &context,
+            compiler.decls(),
+            &[Name::str("main")],
+            false,
+            false,
+            (false, false),
+            None,
+        )
+        .expect("LLVM build failed");
+        // Overloaded names are mangled: `step$&Biquad$f32`.
+        let function = state
+            .module
+            .get_functions()
+            .find(|f| {
+                let name = f.get_name().to_str().unwrap();
+                name == func || name.starts_with(&format!("{func}$"))
+            })
+            .expect("function not in module");
+        let kind = inkwell::attributes::Attribute::get_named_enum_kind_id("noalias");
+        // Skip the globals and closure pointers.
+        (2..function.count_params())
+            .map(|i| {
+                function
+                    .get_enum_attribute(inkwell::attributes::AttributeLoc::Param(i), kind)
+                    .is_some()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn global_free_reference_is_noalias() {
+        let src = r#"
+            struct Biquad { z1: f32, z2: f32 }
+            step(s: &Biquad, x: f32) -> f32 {
+                s.z2 = s.z1
+                s.z1 = x
+                s.z2
+            }
+            main { var b: Biquad; let y = step(b, 1.0) }
+        "#;
+        assert_eq!(noalias_params(src, "step"), vec![true, false]);
+    }
+
+    #[test]
+    fn reference_beside_slice_of_another_type_is_noalias() {
+        let src = r#"
+            struct State { n: f32 }
+            fill(s: &State, out: [f32]) {
+                s.n = s.n + 1.0
+                if out.len > 0 { out[0] = 1.0 }
+            }
+            main { var st: State; var a: [f32; 4]; fill(st, a) }
+        "#;
+        assert_eq!(noalias_params(src, "fill"), vec![true, true]);
+    }
+
+    #[test]
+    fn reference_in_function_naming_a_global_is_not_noalias() {
+        let src = r#"
+            var G: i32
+            f(p: &i32) { G = 7; print(p) }
+            main { f(G) }
+        "#;
+        assert_eq!(noalias_params(src, "f"), vec![false]);
+    }
+
+    #[test]
+    fn reference_in_function_calling_a_global_writer_is_not_noalias() {
+        let src = r#"
+            var G: i32
+            set() { G = 7 }
+            f(p: &i32) { set(); print(p) }
+            main { f(G) }
+        "#;
+        assert_eq!(noalias_params(src, "f"), vec![false]);
+    }
+
+    #[test]
+    fn reference_in_function_calling_a_function_value_is_not_noalias() {
+        let src = r#"
+            f(p: &i32, g: (i32) -> i32) { print(g(p)) }
+            main {
+                var x = 1
+                let g = |y: i32| { x = 5; y }
+                f(x, g)
+            }
+        "#;
+        assert_eq!(noalias_params(src, "f"), vec![false, false]);
+    }
+
+    #[test]
+    fn reference_beside_by_value_aggregate_is_not_noalias() {
+        let src = r#"
+            f(p: &[i32; 4], a: [i32; 4]) { p[0] = 5; print(a[0]) }
+            main { var arr: [i32; 4]; f(arr, arr) }
+        "#;
+        assert_eq!(noalias_params(src, "f"), vec![false, false]);
+    }
+
+    #[test]
+    fn references_that_may_overlap_are_not_noalias() {
+        let src = r#"
+            struct S { x: i32 }
+            two(p: &i32, q: &i32) { p = 7; print(q) }
+            whole(p: &S, q: &i32) { p.x = 8; print(q) }
+            struct H { v: [i32; 4] }
+            elem(p: &i32, s: [i32]) { p = 1 }
+            holder(p: &H, s: [i32]) { p.v[0] = 1 }
+            main {
+                var b: [i32; 4]
+                elem(b[0], b)
+                var h: H
+                holder(h, h.v)
+                var a: [i32; 4]
+                let i = 1
+                two(a[i], a[1])
+                var s: S
+                whole(s, s.x)
+            }
+        "#;
+        assert_eq!(noalias_params(src, "two"), vec![false, false]);
+        assert_eq!(noalias_params(src, "elem"), vec![false, true]);
+        assert_eq!(noalias_params(src, "holder"), vec![false, true]);
+        assert_eq!(noalias_params(src, "whole"), vec![false, false]);
     }
 }

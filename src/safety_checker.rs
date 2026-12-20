@@ -242,6 +242,24 @@ fn call_summaries(decls: &DeclTable) -> CallSummaries {
     }
 }
 
+/// The functions that, counting everything they call, name no global and
+/// make no call that can't be bounded (extern, macro, or through a function
+/// value). Only such a function's reference and slice parameters can be
+/// marked `noalias` by a backend: the checker keeps two borrowed arguments of
+/// one call apart, but a borrowed argument can be a global, or a variable a
+/// called closure captures, that the callee then reaches some other way
+/// (#177).
+///
+/// Lambdas aren't declarations, so they never appear: their bodies reach
+/// captured variables through the closure.
+pub(crate) fn global_free_functions(decls: &DeclTable) -> HashSet<Name> {
+    call_summaries(decls)
+        .mentions
+        .into_iter()
+        .filter_map(|(name, set)| set.filter(|s| s.is_empty()).map(|_| name))
+        .collect()
+}
+
 /// What `call_summaries` finds.
 struct CallSummaries {
     /// The globals some function in the program can assign.
