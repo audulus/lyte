@@ -44,6 +44,7 @@ pub enum Token {
     Var,
     Let,
     Defer,
+    Atomic,
     Return,
     Break,
     Continue,
@@ -229,6 +230,7 @@ impl Lexer {
                 "fn" => Token::Fn,
                 "_" => Token::Underscore,
                 "defer" => Token::Defer,
+                "atomic" => Token::Atomic,
                 "for" => Token::For,
                 "in" => Token::In,
                 "assume" => Token::Assume,
@@ -711,6 +713,7 @@ mod tests {
         assert_eq!(tokens("snake_case"), vec![id("snake_case")]);
         assert_eq!(tokens("fn"), vec![Fn]);
         assert_eq!(tokens("arena"), vec![Arena]);
+        assert_eq!(tokens("atomic"), vec![Atomic]);
         assert_eq!(tokens("true"), vec![True]);
         assert_eq!(tokens("false"), vec![False]);
         assert_eq!(tokens("bool"), vec![Bool]);
