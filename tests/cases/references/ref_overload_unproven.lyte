@@ -1,0 +1,26 @@
+// A by-reference argument to an overloaded function is assigned by the
+// callee, so what the caller knew about it is forgotten (#187). The recorded
+// callee type of an overloaded call is built from the arguments and shows
+// `&i32` as `i32`; the checker used to take that as by-value and accept the
+// index, which is out of bounds at run time.
+//
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_overload_unproven.lyte:25:11: couldn't prove index is >= 0
+//         print(a[i])
+//               ^
+//    known: i: no bounds known
+// ❌ ../tests/cases/references/ref_overload_unproven.lyte:25:11: couldn't prove index is less than array length
+//         print(a[i])
+//               ^
+//    known: i: no bounds known; a.len = 4
+
+bump(x: &i32) { x = 100 }
+bump(x: f32) { }
+
+main {
+    var a: [i32; 4]
+    var i = 0
+    bump(i)
+    print(a[i])
+}

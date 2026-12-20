@@ -1,0 +1,20 @@
+// A call to an overloaded function that resolves to an overload taking its
+// argument by value leaves what the caller knew about it, even though another
+// overload takes a reference there (#187).
+//
+// expected stdout:
+// compilation successful
+// 7
+
+bump(x: i32) { }
+bump(x: &f32) { x = 100.0 }
+
+main {
+    var a: [i32; 4]
+    a[2] = 7
+    var i = 2
+    var f = 1.0
+    bump(i)
+    bump(f)
+    print(a[i])
+}

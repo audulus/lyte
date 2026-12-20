@@ -1,0 +1,31 @@
+// expected stdout:
+// compilation successful
+// 4
+// 1
+// 42
+// 3
+
+// Generic operator overloads with a slice parameter (passed a sized array)
+// and a reference parameter. The rewritten call takes the reference and
+// slice parameters from the overload the operands fit, not the operand types.
+
+struct P { x: i32 }
+struct Q<T> { v: T }
+
+__add<T>(a: P, b: [T]) -> i32 { a.x + b.len }
+__mul<T>(a: P, b: &T) -> i32 { a.x }
+__sub(a: P, b: &i32) -> i32 { b = 42; a.x }
+__div<T>(a: Q<T>, b: Q<T>) -> i32 { 3 }
+
+main {
+    var p: P
+    p.x = 1
+    var arr: [i32; 3]
+    print(p + arr)
+    var n = 5
+    print(p * n)
+    let r = p - n
+    print(n)
+    var q: Q<i32>
+    print(q / q)
+}

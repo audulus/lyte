@@ -1,0 +1,15 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_shadowing_lambda_literal_arg.lyte:14:10: reference argument must be assignable
+//         bump(1)
+//              ^
+
+// A local lambda that shadows a declared function takes its own reference
+// parameter, so a literal argument is rejected (#207, #212).
+
+bump(x: f32) { print(7) }
+
+main {
+    let bump = |x: &i32| { print(x) }
+    bump(1)
+}

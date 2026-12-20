@@ -46,6 +46,13 @@ pub struct Checker {
     /// Constraints on types.
     constraints: Vec<Constraint>,
 
+    /// Expressions that name an overloaded function, each with the index in
+    /// `constraints` of the `Or` that picks the overload. The expression's
+    /// type is the call's type, built from its arguments, and a reference
+    /// parameter unifies with its pointee; once solved, the expression gets
+    /// the chosen declaration's own type instead (`use_chosen_overloads`).
+    overload_callees: Vec<(ExprID, usize)>,
+
     /// Current type variable instance.
     inst: Instance,
 
@@ -255,6 +262,7 @@ impl Checker {
             neg_overloads,
             cast_overloads,
             constraints: vec![],
+            overload_callees: vec![],
             errors: vec![],
             loop_depth: 0,
             ret_types: vec![],
@@ -607,6 +615,7 @@ impl Checker {
                     } else {
                         let t = self.fresh();
                         if !alts.is_empty() {
+                            self.overload_callees.push((id, self.constraints.len()));
                             self.add_constraint(Constraint::Or(t, alts, arena.locs[id], None));
                         }
                         t
@@ -648,6 +657,7 @@ impl Checker {
                         });
                     }
 
+                    self.overload_callees.push((id, self.constraints.len()));
                     self.add_constraint(Constraint::Or(
                         t,
                         alts,
@@ -1246,6 +1256,7 @@ impl Checker {
 
             self.inst.clear();
             self.constraints.clear();
+            self.overload_callees.clear();
 
             for param in &func_decl.params {
                 let ty = match param.ty {
@@ -1351,9 +1362,13 @@ impl Checker {
                 );
             }
 
+            if self.errors.len() == errors_before {
+                self.use_chosen_overloads();
+            }
+
             // Check lvalue validity now that types are solved.
             if self.errors.len() == errors_before {
-                self.check_lvalues(func_decl, decls);
+                self.check_lvalues(func_decl);
             }
 
             // Check that no two borrowed parameters alias (Fortran-style no-alias rule).
@@ -1365,7 +1380,7 @@ impl Checker {
 
     /// Check that all assignments have valid lvalue targets, using solved types
     /// to determine slice mutability.
-    fn check_lvalues(&mut self, func_decl: &FuncDecl, decls: &DeclTable) {
+    fn check_lvalues(&mut self, func_decl: &FuncDecl) {
         for id in 0..func_decl.arena.exprs.len() {
             if let Expr::Binop(Binop::Assign, lhs, _) = &func_decl.arena[id] {
                 if !self.is_lvalue(*lhs, func_decl) {
@@ -1377,7 +1392,7 @@ impl Checker {
             }
 
             if let Expr::Call(f, args) = &func_decl.arena[id] {
-                for pos in self.reference_arg_positions(*f, decls, func_decl) {
+                for pos in self.reference_arg_positions(*f) {
                     if pos < args.len() && !self.is_lvalue(args[pos], func_decl) {
                         self.errors.push(TypeError {
                             location: func_decl.arena.locs[args[pos]],
@@ -1389,38 +1404,12 @@ impl Checker {
         }
     }
 
-    fn reference_arg_positions(
-        &self,
-        callee: ExprID,
-        decls: &DeclTable,
-        func_decl: &FuncDecl,
-    ) -> Vec<usize> {
-        let mut positions = Vec::new();
-        let mut found_decl = false;
-
-        if let Expr::Id(callee_name) = &func_decl.arena[callee] {
-            for d in decls.find(*callee_name) {
-                if let Decl::Func(fd) = d {
-                    found_decl = true;
-                    for (i, param) in fd.params.iter().enumerate() {
-                        if let Some(ty) = param.ty {
-                            if matches!(*ty, Type::Reference(_)) && !positions.contains(&i) {
-                                positions.push(i);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if found_decl {
-            return positions;
-        }
-
-        // Indirect call through a fat pointer. There is no declaration to
-        // consult, so take the parameter types from the callee expression's
-        // solved type — the same source the backends use to decide which
-        // arguments to pass by address.
+    /// Positions at which `callee` takes a reference, from its solved type.
+    /// That is the declared type for a named function, and the chosen
+    /// overload's for an overloaded one (`use_chosen_overloads`), so a
+    /// by-value overload doesn't need an assignable argument because another
+    /// overload takes a reference there.
+    fn reference_arg_positions(&self, callee: ExprID) -> Vec<usize> {
         self.callee_param_types(callee)
             .iter()
             .enumerate()
@@ -1429,8 +1418,7 @@ impl Checker {
             .collect()
     }
 
-    /// Parameter types of a callee expression, from its solved type. Used for
-    /// indirect calls, where there is no declaration to consult.
+    /// Parameter types of a callee expression, from its solved type.
     fn callee_param_types(&self, callee: ExprID) -> Vec<TypeID> {
         if let Type::Func(from, _) = &*self.types[callee].subst(&self.inst) {
             if let Type::Tuple(params) = &**from {
@@ -1471,19 +1459,9 @@ impl Checker {
                     borrow_positions.push((i, is_slice));
                 }
             };
-            if let Expr::Id(callee_name) = &func_decl.arena[*f] {
-                for d in decls.find(*callee_name) {
-                    if let Decl::Func(fd) = d {
-                        for (i, param) in fd.params.iter().enumerate() {
-                            if let Some(ty) = param.ty {
-                                add(i, ty, type_carries_slice(ty, decls, 0));
-                            }
-                        }
-                    }
-                }
-            }
-            // The solved type also covers indirect calls through a fat
-            // pointer, whose parameters can be references.
+            // The callee's solved type: the declared one for a named
+            // function, the chosen overload's for an overloaded one, and the
+            // function value's for an indirect call.
             for (i, ty) in self.callee_param_types(*f).iter().enumerate() {
                 let ty = ty.subst(&self.inst);
                 add(i, ty, type_carries_slice(ty, decls, 0));
@@ -1790,6 +1768,22 @@ impl Checker {
     }
 
     /// Returns types we've solved for.
+    /// Give each expression that names an overloaded function the type of
+    /// the declaration the solver chose, so it keeps that declaration's
+    /// reference and slice parameters (see `overload_callees`). A name with
+    /// one declaration already has its declared type.
+    fn use_chosen_overloads(&mut self) {
+        for &(id, index) in &self.overload_callees {
+            if let Some(Constraint::Or(_, alts, _, _)) = self.constraints.get(index) {
+                if let [alt] = alts.as_slice() {
+                    if matches!(*alt.ty, Type::Func(..)) {
+                        self.types[id] = alt.ty;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn solved_types(&self) -> Vec<TypeID> {
         self.types.iter().map(|t| t.subst(&self.inst)).collect()
     }

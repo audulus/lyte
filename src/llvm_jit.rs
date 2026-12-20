@@ -3632,20 +3632,12 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
 
         let fn_type = decl.types[fn_id];
         if let crate::Type::Func(from, to) = *fn_type {
-            let param_types: Vec<crate::TypeID> = if let Expr::Id(callee_name) = &decl.arena[fn_id]
-            {
-                let callee_decls = self.decls.find(*callee_name);
-                if let Some(crate::Decl::Func(f)) = callee_decls.first() {
-                    f.param_types()
-                } else if let crate::Type::Tuple(pts) = &*from {
-                    pts.clone()
-                } else {
-                    vec![]
-                }
-            } else if let crate::Type::Tuple(pts) = &*from {
-                pts.clone()
-            } else {
-                vec![]
+            // The checker records a named function's declared type (for an
+            // overload, the chosen one's), so this has its reference and
+            // slice parameters.
+            let param_types: Vec<crate::TypeID> = match &*from {
+                crate::Type::Tuple(pts) => pts.clone(),
+                _ => vec![],
             };
 
             // Allocate output slot if returning via pointer.

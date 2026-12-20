@@ -1,0 +1,12 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_param_overload_not_assignable.lyte:11:10: reference argument must be assignable
+//         bump(1)
+//              ^
+
+bump(x: &i32) { x = 100 }
+bump(x: f32) -> f32 { x + 1.0 }
+
+main {
+    bump(1)
+}

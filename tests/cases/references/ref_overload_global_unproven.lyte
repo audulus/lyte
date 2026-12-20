@@ -1,0 +1,25 @@
+// A global passed by reference to an overloaded function may be assigned
+// by the callee, so it gets no invariant and nothing is known about it after
+// the call (#187).
+//
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_overload_global_unproven.lyte:24:11: couldn't prove index is >= 0
+//         print(a[g])
+//               ^
+//    known: g: no bounds known
+// ❌ ../tests/cases/references/ref_overload_global_unproven.lyte:24:11: couldn't prove index is less than array length
+//         print(a[g])
+//               ^
+//    known: g: no bounds known; a.len = 4
+
+var g: i32
+
+bump(x: &i32) { x = 100 }
+bump(x: f32) { }
+
+main {
+    var a: [i32; 4]
+    bump(g)
+    print(a[g])
+}

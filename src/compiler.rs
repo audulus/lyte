@@ -698,7 +698,46 @@ fn rewrite_qualified_enums(arena: &mut ExprArena, decls: &DeclTable) {
 ///
 /// Float `%` is rewritten the same way: no backend has a primitive float
 /// remainder instruction, so it lowers to the stdlib's `__mod` overloads.
-fn rewrite_overloaded_binops(fdecl: &mut FuncDecl) {
+/// The types of the operator overloads (`__add` and so on), by name, for
+/// `rewrite_overloaded_binops`. Generic ones keep their type variables.
+fn operator_overload_types(decls: &DeclTable) -> HashMap<Name, Vec<TypeID>> {
+    let mut types: HashMap<Name, Vec<TypeID>> = HashMap::new();
+    for d in &decls.decls {
+        if let Decl::Func(f) = d {
+            if f.name.starts_with("__") {
+                types.entry(f.name).or_default().push(f.ty());
+            }
+        }
+    }
+    types
+}
+
+/// The callee type for an operator call on `operands` returning `result`,
+/// given the declared type `decl_ty` of the overload it resolves to: each
+/// operand's type, as a reference where the overload takes one and as a
+/// slice where it takes a slice. The operand types are concrete, so this
+/// needs no instantiation of a generic overload's type or size variables.
+fn operator_call_type(decl_ty: TypeID, operands: &[TypeID], result: TypeID) -> TypeID {
+    let Type::Func(from, _) = &*decl_ty else {
+        return func(tuple(operands.to_vec()), result);
+    };
+    let Type::Tuple(params) = &**from else {
+        return func(tuple(operands.to_vec()), result);
+    };
+    let args = operands
+        .iter()
+        .zip(params)
+        .map(|(&arg, &param)| match (&*param, &*arg) {
+            (Type::Reference(_), Type::Reference(_)) => arg,
+            (Type::Reference(_), _) => mk_type(Type::Reference(arg)),
+            (Type::Slice(_), Type::Array(elem, _)) => mk_type(Type::Slice(*elem)),
+            _ => arg,
+        })
+        .collect();
+    func(tuple(args), result)
+}
+
+fn rewrite_overloaded_binops(fdecl: &mut FuncDecl, operator_types: &HashMap<Name, Vec<TypeID>>) {
     let n = fdecl.arena.exprs.len();
     for i in 0..n {
         if let Expr::Binop(op, lhs, rhs) = fdecl.arena.exprs[i].clone() {
@@ -725,6 +764,23 @@ fn rewrite_overloaded_binops(fdecl: &mut FuncDecl) {
                 let fn_ty = func(tuple(vec![lhs_ty, rhs_ty]), result_ty);
 
                 let overload = Name::new(op.overload_name().into());
+                // The backends take the callee's parameter types from its
+                // type, but the operand types show a `&T` parameter as `T`
+                // and a slice parameter as the array passed to it. So find
+                // the overload the operands fit (a generic one with its
+                // type variables fresh) and give the call its reference
+                // and slice parameters.
+                let fn_ty = operator_types
+                    .get(&overload)
+                    .and_then(|tys| {
+                        tys.iter().copied().find(|ty| {
+                            let mut index = 0;
+                            let fresh = ty.fresh_aux(&mut index, &mut crate::Instance::new());
+                            crate::types::unify(fn_ty, fresh, &mut crate::Instance::new())
+                        })
+                    })
+                    .map(|ty| operator_call_type(ty, &[lhs_ty, rhs_ty], result_ty))
+                    .unwrap_or(fn_ty);
                 let fn_id = fdecl.arena.add(Expr::Id(overload), fdecl.arena.locs[i]);
                 // Extend types array to cover the new expression
                 while fdecl.types.len() <= fn_id {
@@ -1348,9 +1404,10 @@ impl Compiler {
             }
     
             // Rewrite overloaded binary ops (e.g. Point + Point) to function calls.
+            let operator_types = operator_overload_types(&self.decls);
             for decl in &mut self.decls.decls {
                 if let Decl::Func(ref mut fdecl) = decl {
-                    rewrite_overloaded_binops(fdecl);
+                    rewrite_overloaded_binops(fdecl, &operator_types);
                 }
             }
     
