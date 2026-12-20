@@ -692,8 +692,9 @@ fn rewrite_qualified_enums(arena: &mut ExprArena, decls: &DeclTable) {
 
 /// After type-checking, rewrite `Binop(op, lhs, rhs)` into
 /// `Call(__add/__sub/__mul/__div/__and/..., [lhs, rhs])` when the operand
-/// type is a named (struct) type. The checker resolves the overload through its Or
-/// constraint, but the JIT/VM only handle primitive types in binop codegen.
+/// type is an aggregate (struct, tuple, array or slice). The checker resolves
+/// the overload through its Or constraint, but the JIT/VM only handle
+/// primitive types in binop codegen.
 ///
 /// Float `%` is rewritten the same way: no backend has a primitive float
 /// remainder instruction, so it lowers to the stdlib's `__mod` overloads.
@@ -707,11 +708,18 @@ fn rewrite_overloaded_binops(fdecl: &mut FuncDecl) {
             let lhs_ty = fdecl.types[lhs];
             let rhs_ty = fdecl.types[rhs];
             let is_float_mod = op == Binop::Mod && matches!(*lhs_ty, Type::Float32 | Type::Float64);
-            // The named type may be on either side: `__shl(i32, Flags)` is
-            // as legitimate an overload as `__shl(Flags, i32)`.
-            let has_named =
-                matches!(*lhs_ty, Type::Name(_, _)) || matches!(*rhs_ty, Type::Name(_, _));
-            if has_named || is_float_mod {
+            // No backend has a builtin arithmetic or bitwise op on an
+            // aggregate, so one on either side means a user overload:
+            // `__shl(i32, Flags)` is as legitimate as `__shl(Flags, i32)`,
+            // and `__add([i32; 4], [i32; 4])` as `__add(Point, Point)`.
+            let is_aggregate = |t: TypeID| {
+                matches!(
+                    *t,
+                    Type::Name(_, _) | Type::Tuple(_) | Type::Array(_, _) | Type::Slice(_)
+                )
+            };
+            let has_aggregate = is_aggregate(lhs_ty) || is_aggregate(rhs_ty);
+            if has_aggregate || is_float_mod {
                 let result_ty = fdecl.types[i];
                 // Build the function type: (lhs_ty, rhs_ty) -> result_ty
                 let fn_ty = func(tuple(vec![lhs_ty, rhs_ty]), result_ty);

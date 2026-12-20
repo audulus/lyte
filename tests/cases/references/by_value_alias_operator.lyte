@@ -1,0 +1,22 @@
+// An overloaded operator's by-value array operands are values even when the
+// overload assigns to the global they name (#192, following #190).
+//
+// expected stdout:
+// compilation successful
+// 1
+// 1
+// 5
+
+var G: [i32; 4]
+
+__add(a: [i32; 4], b: [i32; 4]) → i32 {
+    G[0] = 5
+    print(a[0])
+    b[0]
+}
+
+main {
+    G[0] = 1
+    print(G + G)
+    print(G[0])
+}
