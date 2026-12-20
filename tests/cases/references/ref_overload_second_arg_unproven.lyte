@@ -1,0 +1,23 @@
+// Only some overloads take a reference at a position: the call resolves to
+// the one that does, so its second argument is assigned (#187).
+//
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_overload_second_arg_unproven.lyte:22:11: couldn't prove index is >= 0
+//         print(a[j])
+//               ^
+//    known: j: no bounds known
+// ❌ ../tests/cases/references/ref_overload_second_arg_unproven.lyte:22:11: couldn't prove index is less than array length
+//         print(a[j])
+//               ^
+//    known: j: no bounds known; a.len = 4
+
+set(x: i32, y: &i32) { y = x }
+set(x: f32, y: i32) { }
+
+main {
+    var a: [i32; 4]
+    var j = 1
+    set(100, j)
+    print(a[j])
+}

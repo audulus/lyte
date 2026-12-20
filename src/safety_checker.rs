@@ -33,16 +33,82 @@ fn collect_size_subst(param_ty: TypeID, arg_ty: TypeID, out: &mut Vec<(Name, i64
     }
 }
 
+/// Every function's declarations, by name: each one's type (`None` if a
+/// parameter has no type annotation) and, for each parameter, whether it may
+/// take its argument by reference (a `&T` one, or one without a type
+/// annotation). See `ref_args`.
+pub(crate) type RefParamTable = HashMap<Name, Vec<(Option<TypeID>, Vec<bool>)>>;
+
+pub(crate) fn ref_param_table(decls: &DeclTable) -> RefParamTable {
+    let mut table: RefParamTable = HashMap::new();
+    for d in &decls.decls {
+        let (Decl::Func(f) | Decl::Macro(f)) = d else { continue };
+        let by_ref = f
+            .params
+            .iter()
+            .map(|p| p.ty.map_or(true, |ty| matches!(*ty, Type::Reference(_))))
+            .collect();
+        let ty = f.params.iter().all(|p| p.ty.is_some()).then(|| f.ty());
+        table.entry(f.name).or_default().push((ty, by_ref));
+    }
+    table
+}
+
 /// The arguments of the call `callee(args)` that may be passed by reference,
 /// and so assigned by the callee. A `&T` parameter takes its argument by
 /// reference without any marker at the call site, so unless the callee's
 /// type shows a parameter isn't a reference, assume it is.
-fn ref_args(callee: ExprID, args: &[ExprID], decl: &FuncDecl) -> Vec<ExprID> {
-    let param_tys = match decl.types.get(callee).map(|t| &**t) {
+///
+/// When the callee is overloaded, its recorded type is built from the
+/// arguments, so it shows a `&T` parameter as `T` (#187). So for a call by
+/// name, an argument is also by reference if the declaration it resolves to
+/// (as `SafetyChecker::resolve_callee` resolves) takes it by reference, or,
+/// if the call doesn't resolve to exactly one, any same-arity declaration of
+/// that name does. A local holding a function value can shadow the name;
+/// then this only adds arguments.
+fn ref_args(callee: ExprID, args: &[ExprID], decl: &FuncDecl, table: &RefParamTable) -> Vec<ExprID> {
+    let recorded = decl.types.get(callee).copied();
+    let param_tys = match recorded.as_deref() {
         Some(Type::Func(dom, _)) => match &**dom {
             Type::Tuple(tys) => Some(tys.clone()),
             _ => Some(vec![*dom]),
         },
+        _ => None,
+    };
+    let declared: Option<Vec<bool>> = match &decl.arena[callee] {
+        Expr::Id(name) => table.get(name).and_then(|overloads| {
+            let same: Vec<&Vec<bool>> = overloads
+                .iter()
+                .filter(|(_, by_ref)| by_ref.len() == args.len())
+                .map(|(_, by_ref)| by_ref)
+                .collect();
+            let first = *same.first()?;
+            // Only resolve if it matters which one is called.
+            let pick: Vec<&Vec<bool>> = if same.iter().all(|r| *r == first) {
+                vec![first]
+            } else {
+                let fits: Vec<&Vec<bool>> = match recorded {
+                    Some(cty) => overloads
+                        .iter()
+                        .filter(|(fty, by_ref)| {
+                            // One whose type isn't known may be the one.
+                            by_ref.len() == args.len()
+                                && fty.map_or(true, |fty| {
+                                    // Fresh variables numbered far from any
+                                    // the checker made, as in `resolve_callee`.
+                                    let mut next_anon = usize::MAX / 2;
+                                    let fty = fty.fresh(&mut next_anon);
+                                    unify_succeeds(cty, fty, &mut Instance::new())
+                                })
+                        })
+                        .map(|(_, by_ref)| by_ref)
+                        .collect(),
+                    None => vec![],
+                };
+                if fits.len() == 1 { fits } else { same }
+            };
+            Some((0..args.len()).map(|i| pick.iter().any(|r| r[i])).collect())
+        }),
         _ => None,
     };
     args.iter()
@@ -52,7 +118,8 @@ fn ref_args(callee: ExprID, args: &[ExprID], decl: &FuncDecl) -> Vec<ExprID> {
                 .as_ref()
                 .and_then(|tys| tys.get(*i))
                 .is_some_and(|ty| ty.solved() && !matches!(**ty, Type::Reference(_)));
-            !by_value
+            let declared_ref = declared.as_ref().is_some_and(|d| d[*i]);
+            !by_value || declared_ref
         })
         .map(|(_, arg)| *arg)
         .collect()
@@ -99,12 +166,13 @@ fn int_type_bounds(ty: &Type) -> Option<(i64, i64)> {
 /// specialized it.
 pub(crate) fn trackable_globals(decls: &DeclTable) -> Vec<(Name, (i64, i64))> {
     let mut excluded: HashSet<Name> = HashSet::new();
+    let table = ref_param_table(decls);
     for d in &decls.decls {
         let (Decl::Func(f) | Decl::Macro(f)) = d else { continue };
         for e in &f.arena.exprs {
             match e {
                 Expr::Call(callee, args) => {
-                    for place in ref_args(*callee, args, f) {
+                    for place in ref_args(*callee, args, f, &table) {
                         excluded.extend(root_name(place, &f.arena));
                     }
                 }
@@ -138,7 +206,7 @@ pub(crate) fn trackable_globals(decls: &DeclTable) -> Vec<(Name, (i64, i64))> {
 
 /// Whether `f`'s body assigns one of `globals` itself (a local that
 /// shadows it doesn't count), directly or through a reference argument.
-pub(crate) fn writes_global(f: &FuncDecl, globals: &HashSet<Name>) -> bool {
+pub(crate) fn writes_global(f: &FuncDecl, globals: &HashSet<Name>, table: &RefParamTable) -> bool {
     let Some(body) = f.body else { return false };
     let no_function = |_: &Name| false;
     let mut walk = SummaryWalk {
@@ -146,6 +214,7 @@ pub(crate) fn writes_global(f: &FuncDecl, globals: &HashSet<Name>) -> bool {
         func: f,
         scope: f.params.iter().map(|p| p.name).collect(),
         global_names: globals,
+        ref_table: table,
         is_function: &no_function,
         assigned: BTreeSet::new(),
         mentioned: BTreeSet::new(),
@@ -182,6 +251,7 @@ fn call_summaries(decls: &DeclTable) -> CallSummaries {
         })
         .collect();
     let mut all_assigned: BTreeSet<Name> = BTreeSet::new();
+    let ref_table = ref_param_table(decls);
     let is_function = |n: &Name| {
         decls.find(*n).iter().any(|d| {
             matches!(d, Decl::Func(f) | Decl::Macro(f) if f.body.is_some() || f.is_extern)
@@ -212,6 +282,7 @@ fn call_summaries(decls: &DeclTable) -> CallSummaries {
             func: f,
             scope: f.params.iter().map(|p| p.name).collect(),
             global_names: &global_names,
+            ref_table: &ref_table,
             is_function: &is_function,
             assigned: BTreeSet::new(),
             mentioned: BTreeSet::new(),
@@ -335,6 +406,7 @@ struct SummaryWalk<'a, F: Fn(&Name) -> bool> {
     /// blocks, `for` variables and lambda parameters.
     scope: Vec<Name>,
     global_names: &'a HashSet<Name>,
+    ref_table: &'a RefParamTable,
     is_function: &'a F,
     assigned: BTreeSet<Name>,
     /// Every global the body names, read or assigned.
@@ -401,7 +473,7 @@ impl<F: Fn(&Name) -> bool> SummaryWalk<'_, F> {
                     // A call through a function value can run anything.
                     _ => self.unbounded = true,
                 }
-                for place in ref_args(*callee, args, self.func) {
+                for place in ref_args(*callee, args, self.func, self.ref_table) {
                     self.record_place(place);
                 }
             }
@@ -970,6 +1042,10 @@ pub struct SafetyChecker {
     /// Computed when the first function is checked.
     global_names: HashSet<Name>,
 
+    /// Which parameters of each declared function may take their argument
+    /// by reference (see `ref_args`). Computed with `globals`.
+    ref_table: std::rc::Rc<RefParamTable>,
+
     /// The functions (with a body, or extern) and globals the program
     /// declares, so a call to any other name is a builtin. Computed with
     /// `globals`.
@@ -1033,6 +1109,7 @@ impl SafetyChecker {
             fn_params: vec![],
             ref_params: vec![],
             global_names: HashSet::new(),
+            ref_table: Default::default(),
             declared: vec![],
             lambda_assigned: vec![],
             dry_run: false,
@@ -3215,7 +3292,7 @@ impl SafetyChecker {
         let globals = candidates.filter(|g| !self.vars.iter().any(|v| v.name == **g));
         let mut assigned: Vec<Name> =
             globals.chain(&self.lambda_assigned).filter(|_| !builtin).copied().collect();
-        for arg in ref_args(*callee, args, decl) {
+        for arg in ref_args(*callee, args, decl, &self.ref_table) {
             if let Some(name) = expr_constraint_name(arg, &decl.arena) {
                 assigned.push(name);
             } else {
@@ -3449,6 +3526,7 @@ impl SafetyChecker {
         let mut sub = SafetyChecker::new();
         sub.global_names = self.global_names.clone();
         sub.globals = self.globals.clone();
+        sub.ref_table = self.ref_table.clone();
         sub.call_summaries = self.call_summaries.clone();
         sub.declared = self.declared.clone();
         sub.global_invariants = self.global_invariants.clone();
@@ -3948,6 +4026,7 @@ impl SafetyChecker {
                 self.call_summaries = summaries.assigns;
                 self.call_mentions = summaries.mentions;
                 self.globals = Some(summaries.globals);
+                self.ref_table = std::rc::Rc::new(ref_param_table(decls));
                 self.declared = decls
                     .decls
                     .iter()

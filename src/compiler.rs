@@ -1445,6 +1445,7 @@ impl Compiler {
                             _ => None,
                         })
                         .collect();
+                    let ref_table = crate::safety_checker::ref_param_table(&self.decls);
                     let dropped_writes = !global_names.is_empty()
                         && self.decls.decls.iter().any(|d| match d {
                             Decl::Func(f) => {
@@ -1454,7 +1455,7 @@ impl Compiler {
                                     && f.arena.exprs.iter().any(
                                         |e| matches!(e, Expr::Id(n) if global_names.contains(n)),
                                     )
-                                    && crate::safety_checker::writes_global(f, &global_names)
+                                    && crate::safety_checker::writes_global(f, &global_names, &ref_table)
                             }
                             _ => false,
                         });
