@@ -1,0 +1,30 @@
+// Writing a global forgets what's known about a reference parameter, but
+// not about a copy of its value made before the write, and writing a local
+// forgets nothing about it. (#173)
+
+// args: --check
+// expected stdout:
+
+var G: i32
+var a: [i32; 4]
+
+copied(p: &i32) {
+    if p >= 0 && p < 4 {
+        let j = p
+        G = 9
+        print(a[j])
+    }
+}
+
+local_write(p: &i32) {
+    if p >= 0 && p < 4 {
+        var k = 0
+        k = 3
+        print(a[p] + k)
+    }
+}
+
+main {
+    copied(G)
+    local_write(G)
+}

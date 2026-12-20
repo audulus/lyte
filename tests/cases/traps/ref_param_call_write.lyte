@@ -1,0 +1,23 @@
+// args: --dynamic-checks
+// `p` aliases the global `G`, which `bump` writes, so `a[p]` is out of
+// bounds after the call even though `p < 4` was tested. (#173)
+//
+// expected stdout:
+// compilation successful
+//
+// expected stderr:
+// trap: index out of bounds at ../tests/cases/traps/ref_param_call_write.lyte:19:17
+
+var G: i32
+var a: [i32; 4]
+
+bump() { G = 9 }
+
+use(p: &i32) {
+    if p >= 0 && p < 4 {
+        bump()
+        print(a[p])
+    }
+}
+
+main { use(G) }
