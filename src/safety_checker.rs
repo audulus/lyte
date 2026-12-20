@@ -1001,11 +1001,12 @@ impl SafetyChecker {
         if self.contradictory() {
             return;
         }
-        if self
-            .errors
-            .iter()
-            .any(|e| e.location == err.location && e.message == err.message)
-        {
+        // Two calls can share a location and message (a macro expanded in
+        // two functions): each is kept, since dynamic checks need every
+        // call's `require_of`. `Compiler` reports them once.
+        if self.errors.iter().any(|e| {
+            e.location == err.location && e.message == err.message && e.require_of == err.require_of
+        }) {
             return;
         }
         self.errors.push(err);

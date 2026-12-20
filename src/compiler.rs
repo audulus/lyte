@@ -975,6 +975,9 @@ struct CheckProofs {
     unproven_requires: Vec<RequireOf>,
     /// The init entry the checker used (`SafetyChecker::init_entry`).
     init_entry: Option<Name>,
+    /// The settings `check` ran with: the requested init entry and entry
+    /// points. The results only hold if `specialize` has the same.
+    settings: (Option<Name>, Vec<Name>),
 }
 
 /// Native stack the compiler's passes run on. The parser and every later
@@ -1339,6 +1342,7 @@ impl Compiler {
                         .filter_map(|e| e.require_of)
                         .collect(),
                     init_entry: safety_checker.init_entry,
+                    settings: (self.init_entry, self.effective_entry_points()),
                 });
             }
             if !self.report_safety_errors(safety_checker.errors) {
@@ -1392,7 +1396,10 @@ impl Compiler {
             // With dynamic checks, the functions `check`'s results still
             // hold for, found while `self.decls` is still what it checked.
             let reuse = match self.check_proofs.take() {
-                Some(proofs) if self.dynamic_checks => {
+                Some(proofs)
+                    if self.dynamic_checks
+                        && proofs.settings == (self.init_entry, entry_points.clone()) =>
+                {
                     let unchanged = unchanged_functions(&self.decls, &all_decls, &specialized_names);
                     // The callees of `require` failures that were the only
                     // declaration of their name.
@@ -1487,7 +1494,20 @@ impl Compiler {
     /// `last_safety_hints`, unprinted, since it's checked at runtime.
     fn report_safety_errors(&mut self, errors: Vec<SafetyError>) -> bool {
         let mut ok = true;
+        let mut errors_seen: Vec<(Loc, String)> = vec![];
         for err in errors {
+            // The checker keeps errors that differ only in `require_of`;
+            // they read the same, so they're reported once.
+            if errors_seen
+                .iter()
+                .any(|&(loc, ref msg)| loc == err.location && *msg == err.message)
+            {
+                if !(self.dynamic_checks && (err.bounds || err.divisor || err.require_of.is_some())) {
+                    ok = false;
+                }
+                continue;
+            }
+            errors_seen.push((err.location, err.message.clone()));
             if self.dynamic_checks && (err.bounds || err.divisor || err.require_of.is_some()) {
                 self.last_safety_hints.push(err);
                 continue;
@@ -2847,6 +2867,103 @@ mod tests {
             assert!(reused.iter().any(|(_, proven, _)| !proven.is_empty()));
             assert!(reused.iter().any(|(_, _, checked)| checked.iter().any(|&(_, p)| !p)));
         }
+    }
+
+    /// A macro expanded in two functions puts a failed call at the same
+    /// location in both. Dynamic checks still see the call in the one that
+    /// stays in the program, even when the other (dead here) came first.
+    #[test]
+    fn dynamic_checks_require_in_macro_used_twice() {
+        let code = "
+            inv(x: i32) -> i32
+            require x >= 1
+            { 100 / x }
+
+            macro m(x) { inv(x) }
+
+            dead(k: i32) -> i32 { @m(k) }
+
+            live(k: i32) -> i32 { @m(k) }
+
+            main {
+                var k = 0
+                print(live(k))
+            }
+        ";
+        for dynamic in [false, true] {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.dynamic_checks = dynamic;
+            compiler.parse(code, "macro_require.lyte");
+            let ok = compiler.check();
+            if !dynamic {
+                // Reported once.
+                assert!(!ok);
+                assert_eq!(compiler.last_safety_errors.len(), 1);
+                continue;
+            }
+            assert!(ok, "{:?}", compiler.last_errors);
+            assert_eq!(compiler.last_safety_hints.len(), 1);
+            compiler.specialize().expect("specialize failed");
+            let inv = compiler
+                .decls
+                .decls
+                .iter()
+                .find_map(|d| match d {
+                    Decl::Func(f) if &*f.name == "inv" => Some(f.clone()),
+                    _ => None,
+                })
+                .expect("inv");
+            assert_eq!(inv.checked_requires, vec![(inv.requires[0], false)]);
+            let program = compiler.compile_vm().expect("VM compile failed");
+            let mut vm = VM::new();
+            vm.run(&program);
+            assert_eq!(vm.trap, Some("require clause failed"));
+        }
+    }
+
+    /// `check`'s results aren't reused if the entry points or init entry
+    /// changed since: they were found for a different program start.
+    #[test]
+    fn dynamic_checks_reuse_needs_same_entry_points() {
+        let code = "
+            var n: i32
+
+            init { n = 1 }
+
+            process { print(10 / n) }
+        ";
+        let plan = |change: bool| {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.dynamic_checks = true;
+            compiler.set_entry_points(&["init", "process"]);
+            compiler.set_init_entry("init");
+            // The host writes no global of the program's.
+            compiler.add_host_global("unused");
+            compiler.parse(code, "entries.lyte");
+            assert!(compiler.check(), "{:?}", compiler.last_errors);
+            if change {
+                compiler.set_entry_points(&["process"]);
+            }
+            compiler.specialize().expect("specialize failed");
+            let process = compiler
+                .decls
+                .decls
+                .iter()
+                .find_map(|d| match d {
+                    Decl::Func(f) if &*f.name == "process" => Some(f.clone()),
+                    _ => None,
+                })
+                .expect("process");
+            (compiler.reused_for.is_some(), process.proven_indices)
+        };
+        let (reused, proven) = plan(false);
+        assert!(reused);
+        assert!(!proven.is_empty(), "the division is proven");
+        let (reused, proven) = plan(true);
+        assert!(!reused);
+        assert!(proven.is_empty(), "nothing runs `init` first now");
     }
 
     #[cfg(target_arch = "aarch64")]
