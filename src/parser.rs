@@ -1752,11 +1752,22 @@ pub fn parse_program(lex: &mut Lexer, errors: &mut Vec<ParseError>) -> Vec<Decl>
 
 /// File-level settings a script asks for with directives: lines like
 /// `@dynamic_checks` before its first declaration.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Directives {
     /// `@dynamic_checks`: compile with dynamic checks
     /// (`Compiler::dynamic_checks`, docs/CHECKED_INDEXING.md).
     pub dynamic_checks: bool,
+}
+
+impl Directives {
+    /// The directive lines that set these, as a script would write them.
+    pub fn pretty_print(&self) -> Vec<&'static str> {
+        let mut lines = vec![];
+        if self.dynamic_checks {
+            lines.push("@dynamic_checks");
+        }
+        lines
+    }
 }
 
 /// Like `parse_program`, also returning the file's directives. A directive
@@ -2073,6 +2084,8 @@ mod tests {
             directives_of("main { }\n@dynamic_checks\n"),
             (Directives::default(), 1)
         );
+        assert_eq!(on.pretty_print(), vec!["@dynamic_checks"]);
+        assert!(Directives::default().pretty_print().is_empty());
         assert_eq!(directives_of("@bogus\nmain { }").1, 1);
         assert_eq!(directives_of("@\nmain { }").1, 1);
         assert_eq!(directives_of("@ 3\nmain { }").1 > 0, true);

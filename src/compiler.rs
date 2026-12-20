@@ -661,6 +661,8 @@ fn builtin_decls() -> Vec<Decl> {
 pub struct Tree {
     pub decls: Vec<Decl>,
     pub errors: Vec<ParseError>,
+    /// The file's directives (`@dynamic_checks`, ...).
+    pub directives: crate::parser::Directives,
 }
 
 const STDLIB: &str = include_str!("../stdlib.lyte");
@@ -1158,6 +1160,9 @@ impl Compiler {
     pub fn print_ast(&self) {
         with_compiler_stack(|| {
             for tree in self.ast.iter().skip(self.stdlib_trees) {
+                for directive in tree.directives.pretty_print() {
+                    println!("{}", directive);
+                }
                 for decl in &tree.decls {
                     println!("{}", decl.pretty_print());
                 }
@@ -1183,6 +1188,7 @@ impl Compiler {
             let (decls, directives) =
                 parse_program_with_directives(&mut lexer, &mut tree.errors);
             tree.decls = decls;
+            tree.directives = directives;
             self.script_dynamic_checks |= directives.dynamic_checks;
     
             self.last_errors.clear();
