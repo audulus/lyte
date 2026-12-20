@@ -131,6 +131,10 @@ pub struct JIT {
     /// (`Compiler::dynamic_checks`).
     pub dynamic_checks: bool,
 
+    /// With dynamic checks, check proven indices and `require` clauses too
+    /// (`Compiler::verify_proofs`).
+    pub verify_proofs: bool,
+
     /// The locations of the runtime checks compiled so far; a failed check
     /// reports its index here (see `crate::cancel::read_trap_site`).
     pub check_sites: crate::cancel::CheckSites,
@@ -175,6 +179,7 @@ impl Default for JIT {
             print_ir: false,
             no_recursion: false,
             dynamic_checks: false,
+            verify_proofs: false,
             check_sites: Default::default(),
             lambda_counter: 0,
         }
@@ -434,6 +439,7 @@ impl JIT {
             self.no_recursion,
         );
         trans.dynamic_checks = self.dynamic_checks;
+        trans.verify_proofs = self.verify_proofs;
         trans.site_base = self.check_sites.0.len() as u32;
 
         // Set up captured variables from the closure pointer.
@@ -649,9 +655,12 @@ struct FunctionTranslator<'a> {
     /// Emit a runtime bounds check at every array and slice index.
     dynamic_checks: bool,
 
+    /// Check proven indices too (see `JIT::verify_proofs`).
+    verify_proofs: bool,
+
     /// The locations of the checks this function adds, which get the sites
     /// `site_base`, `site_base + 1`, ...; appended to `JIT::check_sites`.
-    check_sites: Vec<crate::Loc>,
+    check_sites: Vec<crate::cancel::CheckSite>,
     site_base: u32,
 
     /// How much of the call-depth budget this function's frame takes; see
@@ -695,6 +704,7 @@ impl<'a> FunctionTranslator<'a> {
             loop_stack: Vec::new(),
             no_recursion,
             dynamic_checks: false,
+            verify_proofs: false,
             check_sites: Vec::new(),
             site_base: 0,
             call_depth_cost: 1,
@@ -720,19 +730,20 @@ impl<'a> FunctionTranslator<'a> {
         }
         self.emit_cancel_check();
         // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
-        for &req in &decl.checked_requires {
+        for &(req, proven) in &decl.checked_requires {
             let holds = self.translate_expr(req, decl, decls);
-            self.emit_check(holds, lyte_require_trap as *const (), decl.arena.locs[req]);
+            let site = crate::cancel::CheckSite { loc: decl.arena.locs[req], proven };
+            self.emit_check(holds, lyte_require_trap as *const (), site);
         }
         self.translate_expr(decl.body.unwrap(), decl, decls)
     }
 
     /// Unless `ok` is non-zero, longjmp out through the trap helper `trap`,
     /// which takes the globals pointer and the check's site (its index in
-    /// `check_sites`, where this adds `loc`) and never returns.
-    fn emit_check(&mut self, ok: Value, trap: *const (), loc: crate::Loc) {
+    /// `check_sites`, where this adds `check`) and never returns.
+    fn emit_check(&mut self, ok: Value, trap: *const (), check: crate::cancel::CheckSite) {
         let site = self.site_base + self.check_sites.len() as u32;
-        self.check_sites.push(loc);
+        self.check_sites.push(check);
         let trap_block = self.builder.create_block();
         let continue_block = self.builder.create_block();
         self.builder.set_cold_block(trap_block);
@@ -809,7 +820,13 @@ impl<'a> FunctionTranslator<'a> {
     /// length field of the slice whose fat pointer `arr` is. The compare is
     /// unsigned, so a negative i32 index traps too. `loc` is the location of
     /// the index (inside the brackets), for the trap.
-    fn emit_index_check(&mut self, arr: Value, idx: Value, arr_ty: &crate::Type, loc: crate::Loc) {
+    fn emit_index_check(
+        &mut self,
+        arr: Value,
+        idx: Value,
+        arr_ty: &crate::Type,
+        check: crate::cancel::CheckSite,
+    ) {
         if !self.dynamic_checks {
             return;
         }
@@ -819,7 +836,7 @@ impl<'a> FunctionTranslator<'a> {
             _ => return,
         };
         let in_bounds = self.builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
-        self.emit_check(in_bounds, lyte_index_trap as *const (), loc);
+        self.emit_check(in_bounds, lyte_index_trap as *const (), check);
     }
 
     /// Give this function's cost back to the call-depth budget at function
@@ -976,8 +993,10 @@ impl<'a> FunctionTranslator<'a> {
                         lhs_ty
                     ),
                 };
-                if !decl.index_proven(expr) {
-                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty, decl.arena.locs[*rhs]);
+                let proven = decl.index_proven(expr);
+                if !proven || self.verify_proofs {
+                    let check = crate::cancel::CheckSite { loc: decl.arena.locs[*rhs], proven };
+                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty, check);
                 }
                 let data_ptr = if is_sl {
                     self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
@@ -1606,8 +1625,10 @@ impl<'a> FunctionTranslator<'a> {
                         lhs_ty
                     ),
                 };
-                if !decl.index_proven(expr) {
-                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty, decl.arena.locs[*rhs]);
+                let proven = decl.index_proven(expr);
+                if !proven || self.verify_proofs {
+                    let check = crate::cancel::CheckSite { loc: decl.arena.locs[*rhs], proven };
+                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty, check);
                 }
                 let data_ptr = if is_sl {
                     self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)

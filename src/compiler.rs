@@ -841,6 +841,9 @@ pub struct Compiler {
     /// With dynamic checks, the indices the last check couldn't prove in
     /// bounds. They aren't errors: each gets a runtime bounds check.
     pub last_safety_hints: Vec<SafetyError>,
+    /// What stopped the last `run` or `run_llvm`, as the CLI prints it after
+    /// `trap: ` ("index out of bounds at file.lyte:3:5"), or `None`.
+    pub last_trap: Option<String>,
     /// When true, suppress all stdout output (for LSP usage).
     pub quiet: bool,
     /// When true, continue checking all declarations even after errors (for LSP).
@@ -856,10 +859,11 @@ pub struct Compiler {
     /// errors, such as an unproven divisor, are still errors. Not supported
     /// by AOT.
     pub dynamic_checks: bool,
-    /// With dynamic checks, keep the runtime check at indices the safety
-    /// checker proved too. For testing: an `assume` can get a bad index
-    /// past the checker, and with this the check still catches it.
-    pub keep_proven_checks: bool,
+    /// With dynamic checks, keep the runtime checks the safety checker proved
+    /// can't fail too, and report one that does as the checker's mistake
+    /// (`crate::cancel::CheckSite::proven`). For testing the checker, and
+    /// for catching an `assume` that isn't true.
+    pub verify_proofs: bool,
     /// The globals the host writes (see `add_host_global`), or `None` if the
     /// host hasn't said, in which case every global is host-written.
     host_globals: Option<HashSet<Name>>,
@@ -906,11 +910,12 @@ impl Compiler {
             last_type_errors: Vec::new(),
             last_safety_errors: Vec::new(),
             last_safety_hints: Vec::new(),
+            last_trap: None,
             quiet: false,
             check_all: false,
             no_recursion: false,
             dynamic_checks: false,
-            keep_proven_checks: false,
+            verify_proofs: false,
             host_globals: None,
             init_entry: None,
             global_invariants: HashMap::new(),
@@ -1352,8 +1357,8 @@ impl Compiler {
     /// (`FuncDecl::proven_indices`) and the `require` clauses some call
     /// couldn't be proved at (`FuncDecl::checked_requires`). Its errors are
     /// otherwise ignored: `check` already reported the program's. With
-    /// `keep_proven_checks`, no index counts as proven and every clause is
-    /// checked.
+    /// `verify_proofs`, every clause is checked, each marked with whether
+    /// every call proved it.
     fn plan_dynamic_checks(&mut self) {
         let mut sc = SafetyChecker::new();
         sc.init_entry = self
@@ -1362,7 +1367,7 @@ impl Compiler {
         sc.check(&self.decls);
         let unproven_requires: HashSet<(Name, ExprID)> =
             sc.errors.iter().filter_map(|e| e.require_of).collect();
-        let keep_proven_checks = self.keep_proven_checks;
+        let verify_proofs = self.verify_proofs;
         for decl in &mut self.decls.decls {
             if let Decl::Func(f) = decl {
                 // A clause is named by its function; if two functions shared
@@ -1370,15 +1375,12 @@ impl Compiler {
                 f.checked_requires = f
                     .requires
                     .iter()
-                    .copied()
-                    .filter(|&req| {
-                        keep_proven_checks || unproven_requires.contains(&(f.name, req))
+                    .filter_map(|&req| {
+                        let proven = !unproven_requires.contains(&(f.name, req));
+                        (verify_proofs || !proven).then_some((req, proven))
                     })
                     .collect();
             }
-        }
-        if self.keep_proven_checks {
-            return;
         }
         let mut proven = sc.proven_indices();
         // Sites are keyed by function name and expression id, which only
@@ -1455,16 +1457,20 @@ impl Compiler {
 
     #[cfg(feature = "llvm")]
     pub fn run_llvm(&mut self) -> (std::time::Duration, std::time::Duration) {
+        self.last_trap = None;
         with_compiler_stack(|| {
             let mut jit = LLVMJIT::new();
             jit.print_ir = self.print_ir;
             jit.no_recursion = self.no_recursion;
             jit.dynamic_checks = self.dynamic_checks;
+            jit.verify_proofs = self.verify_proofs;
             let entry_points = self.effective_entry_points();
             match jit.compile_and_run_multi(&self.decls, &entry_points) {
                 Ok((trap_reason, trap_loc, compile_time, exec_time)) => {
-                    if let Some(msg) = crate::cancel::trap_reason_message(trap_reason) {
-                        eprintln!("trap: {}", crate::cancel::trap_text(msg, trap_loc));
+                    self.last_trap = crate::cancel::trap_reason_message(trap_reason)
+                        .map(|msg| crate::cancel::trap_text(msg, trap_loc));
+                    if let Some(text) = &self.last_trap {
+                        eprintln!("trap: {}", text);
                     }
                     (compile_time, exec_time)
                 }
@@ -1528,6 +1534,7 @@ impl Compiler {
             jit.ir_only = true;
             jit.no_recursion = self.no_recursion;
             jit.dynamic_checks = self.dynamic_checks;
+            jit.verify_proofs = self.verify_proofs;
             let entry_points = self.effective_entry_points();
             match jit.compile_and_run_multi(&self.decls, &entry_points) {
                 Ok(_) => {}
@@ -1548,6 +1555,7 @@ impl Compiler {
             jit.print_ir = self.print_ir;
             jit.no_recursion = self.no_recursion;
             jit.dynamic_checks = self.dynamic_checks;
+            jit.verify_proofs = self.verify_proofs;
             if self.decls.decls.is_empty() {
                 return Err(String::from("No declarations to compile"));
             }
@@ -1572,6 +1580,7 @@ impl Compiler {
             jit.print_ir = self.print_ir;
             jit.no_recursion = self.no_recursion;
             jit.dynamic_checks = self.dynamic_checks;
+            jit.verify_proofs = self.verify_proofs;
             if self.decls.decls.is_empty() {
                 return Err(String::from("No declarations to compile"));
             }
@@ -1583,6 +1592,7 @@ impl Compiler {
 
     #[cfg(feature = "cranelift")]
     pub fn run(&mut self) {
+        self.last_trap = None;
         with_compiler_stack(|| {
             let r = self.jit();
             if let Ok((code_ptr, globals_size, jit)) = r {
@@ -1608,9 +1618,11 @@ impl Compiler {
                         crate::cancel::read_trap_reason(globals.as_ptr())
                     }
                 };
-                if let Some(msg) = crate::cancel::trap_reason_message(trap_reason) {
-                    let site = unsafe { crate::cancel::read_trap_site(globals.as_ptr()) };
-                    eprintln!("trap: {}", crate::cancel::trap_text(msg, jit.check_sites.get(site)));
+                let site = unsafe { crate::cancel::read_trap_site(globals.as_ptr()) };
+                self.last_trap = crate::cancel::trap_reason_message(trap_reason)
+                    .map(|msg| crate::cancel::trap_text(msg, jit.check_sites.get(site)));
+                if let Some(text) = &self.last_trap {
+                    eprintln!("trap: {}", text);
                 }
                 jit.free_memory();
             } else if let Err(e) = r {
@@ -1627,6 +1639,7 @@ impl Compiler {
             }
             let mut codegen = VMCodegen::new();
             codegen.dynamic_checks = self.dynamic_checks;
+            codegen.verify_proofs = self.verify_proofs;
             let entry_points = self.effective_entry_points();
             codegen.compile_multi(&self.decls, &entry_points)
         })
@@ -1655,6 +1668,7 @@ impl Compiler {
             }
             let mut codegen = crate::stack_codegen::StackCodegen::new();
             codegen.dynamic_checks = self.dynamic_checks;
+            codegen.verify_proofs = self.verify_proofs;
             let entry_points = self.effective_entry_points();
             let mut program = codegen.compile_multi(&self.decls, &entry_points)?;
             // Inline trivial leaf functions (like cmp(a, b) -> a - b) so their
@@ -1695,6 +1709,7 @@ impl Compiler {
             }
             let mut codegen = crate::stack_codegen::StackCodegen::new();
             codegen.dynamic_checks = self.dynamic_checks;
+            codegen.verify_proofs = self.verify_proofs;
             let entry_points = self.effective_entry_points();
             codegen.compile_multi(&self.decls, &entry_points)
         })
@@ -1751,6 +1766,7 @@ impl Compiler {
                 jit.print_ir = self.print_ir;
                 jit.no_recursion = self.no_recursion;
                 jit.dynamic_checks = self.dynamic_checks;
+                jit.verify_proofs = self.verify_proofs;
                 let llvm_prog = jit.compile_only(&self.decls, &entry_points)?;
                 return Ok(CompiledProgram::Llvm(llvm_prog));
             }
@@ -1759,6 +1775,7 @@ impl Compiler {
             {
                 let mut codegen = VMCodegen::new();
                 codegen.dynamic_checks = self.dynamic_checks;
+                codegen.verify_proofs = self.verify_proofs;
                 let program = codegen.compile_multi(&self.decls, &entry_points)?;
                 let linked = LinkedProgram::from_program(&program);
                 let vm = VM::new();
@@ -2397,7 +2414,7 @@ mod tests {
             })
             .expect("inv");
         // Only `x >= 1`: every call proves `x < 100`.
-        assert_eq!(inv.checked_requires, vec![inv.requires[0]]);
+        assert_eq!(inv.checked_requires, vec![(inv.requires[0], false)]);
 
         let program = compiler.compile_vm().expect("VM compile failed");
         let require_checks = program
@@ -2423,7 +2440,7 @@ mod tests {
     }
 
     /// With dynamic checks, an index the safety checker proves gets no
-    /// runtime check, unless `keep_proven_checks` asks for one anyway.
+    /// runtime check, unless `verify_proofs` asks for one anyway.
     #[test]
     fn dynamic_checks_skip_proven_indices() {
         let code = "
@@ -2445,11 +2462,11 @@ mod tests {
                 print(g[2])
             }
         ";
-        let compile = |keep_proven_checks: bool| {
+        let compile = |verify_proofs: bool| {
             let mut compiler = Compiler::new();
             compiler.quiet = true;
             compiler.dynamic_checks = true;
-            compiler.keep_proven_checks = keep_proven_checks;
+            compiler.verify_proofs = verify_proofs;
             compiler.parse(code, "proven.lyte");
             assert!(compiler.check(), "check failed: {:?}", compiler.last_errors);
             compiler.specialize().expect("specialize failed");

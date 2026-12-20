@@ -112,20 +112,30 @@ pub unsafe fn write_trap_site(globals: *mut u8, site: Option<u32>) {
     *(globals.add(TRAP_SITE_OFFSET as usize) as *mut u32) = site.map_or(0, |s| s + 1);
 }
 
-/// The source locations of a program's runtime checks (bounds and
-/// `require` checks, with dynamic checks or checked mode). A check refers to
-/// its location by index, which is what a failed check reports.
+/// A runtime check (a bounds or `require` check, with dynamic checks or
+/// checked mode): where it is, and whether the safety checker proved it
+/// can't fail. A proven check is only compiled with `--verify-proofs` (or in
+/// checked mode, which doesn't record proofs), and if it fails, the checker
+/// proved something false.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CheckSite {
+    pub loc: crate::Loc,
+    pub proven: bool,
+}
+
+/// The runtime checks of a program. A check refers to its entry by index,
+/// its site, which is what a failed check reports.
 #[derive(Clone, Debug, Default)]
-pub struct CheckSites(pub Vec<crate::Loc>);
+pub struct CheckSites(pub Vec<CheckSite>);
 
 impl CheckSites {
-    /// Add `loc` and return its index.
-    pub fn add(&mut self, loc: crate::Loc) -> u32 {
-        self.0.push(loc);
+    /// Add a check and return its site.
+    pub fn add(&mut self, site: CheckSite) -> u32 {
+        self.0.push(site);
         (self.0.len() - 1) as u32
     }
 
-    pub fn get(&self, site: Option<u32>) -> Option<crate::Loc> {
+    pub fn get(&self, site: Option<u32>) -> Option<CheckSite> {
         site.and_then(|s| self.0.get(s as usize).copied())
     }
 }
@@ -145,10 +155,22 @@ pub fn trap_reason_for_message(message: &str) -> Option<u32> {
 }
 
 /// The text for a trap: its message, then where it happened, if known
-/// ("index out of bounds at file.lyte:3:5").
-pub fn trap_text(message: &str, loc: Option<crate::Loc>) -> String {
-    match loc {
-        Some(loc) => format!("{} at {}:{}:{}", message, loc.file, loc.line, loc.col),
+/// ("index out of bounds at file.lyte:3:5"), and for a check the safety
+/// checker proved can't fail, that it did.
+pub fn trap_text(message: &str, site: Option<CheckSite>) -> String {
+    match site {
+        Some(CheckSite { loc, proven }) => format!(
+            "{} at {}:{}:{}{}",
+            message,
+            loc.file,
+            loc.line,
+            loc.col,
+            if proven {
+                ", which the safety checker proved can't happen"
+            } else {
+                ""
+            }
+        ),
         None => message.to_string(),
     }
 }

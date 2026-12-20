@@ -69,6 +69,10 @@ pub struct VMCodegen {
     /// (`Compiler::dynamic_checks`). Unlike checked mode, f32x4 lanes and
     /// divisors stay unchecked.
     pub dynamic_checks: bool,
+
+    /// With dynamic checks, check proven indices and `require` clauses too
+    /// (`Compiler::verify_proofs`).
+    pub verify_proofs: bool,
 }
 
 impl Default for VMCodegen {
@@ -90,6 +94,7 @@ impl VMCodegen {
             lambda_counter: 0,
             checked: false,
             dynamic_checks: false,
+            verify_proofs: false,
         }
     }
 
@@ -233,6 +238,7 @@ impl VMCodegen {
         );
         translator.checked = self.checked;
         translator.dynamic_checks = self.dynamic_checks;
+        translator.verify_proofs = self.verify_proofs;
         translator.site_base = self.program.check_sites.0.len() as u32;
         translator.translate(&mut func);
         let sites = std::mem::take(&mut translator.check_sites);
@@ -510,10 +516,13 @@ struct FunctionTranslator<'a> {
     /// Dynamic bounds checks (see `VMCodegen::dynamic_checks`).
     dynamic_checks: bool,
 
+    /// Check proven indices too (see `VMCodegen::verify_proofs`).
+    verify_proofs: bool,
+
     /// The locations of the checks this function adds, which get the sites
     /// `site_base`, `site_base + 1`, ...; appended to the program's
     /// `check_sites`.
-    check_sites: Vec<crate::Loc>,
+    check_sites: Vec<crate::cancel::CheckSite>,
     site_base: u32,
 }
 
@@ -582,6 +591,7 @@ impl<'a> FunctionTranslator<'a> {
             extern_funcs: Vec::new(),
             checked: false,
             dynamic_checks: false,
+            verify_proofs: false,
             check_sites: Vec::new(),
             site_base: 0,
         }
@@ -600,9 +610,10 @@ impl<'a> FunctionTranslator<'a> {
         idx: Reg,
         func: &mut VMFunction,
     ) {
+        let proven = self.decl.index_proven(site);
         let dynamic = self.dynamic_checks
             && matches!(&*arr_ty, Type::Array(..) | Type::Slice(_))
-            && !self.decl.index_proven(site);
+            && (!proven || self.verify_proofs);
         if !self.checked && !dynamic {
             return;
         }
@@ -632,14 +643,14 @@ impl<'a> FunctionTranslator<'a> {
             Expr::ArrayIndex(_, index) => self.decl.arena.locs[*index],
             _ => self.decl.arena.locs[site],
         };
-        let site = self.add_check_site(loc);
+        let site = self.add_check_site(crate::cancel::CheckSite { loc, proven });
         func.emit(Opcode::CheckIndex { idx, len, site });
     }
 
-    /// Record a runtime check at `loc` and return its site: its index in
-    /// the program's `check_sites`, which a failed check reports.
-    fn add_check_site(&mut self, loc: crate::Loc) -> u32 {
-        self.check_sites.push(loc);
+    /// Record a runtime check and return its site: its index in the
+    /// program's `check_sites`, which a failed check reports.
+    fn add_check_site(&mut self, check: crate::cancel::CheckSite) -> u32 {
+        self.check_sites.push(check);
         self.site_base + self.check_sites.len() as u32 - 1
     }
 
@@ -774,9 +785,10 @@ impl<'a> FunctionTranslator<'a> {
 
         // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
         if self.decl.body.is_some() {
-            for &req in &self.decl.checked_requires {
+            for &(req, proven) in &self.decl.checked_requires {
                 let holds = self.translate_expr(req, func);
-                let site = self.add_check_site(self.decl.arena.locs[req]);
+                let loc = self.decl.arena.locs[req];
+                let site = self.add_check_site(crate::cancel::CheckSite { loc, proven });
                 func.emit(Opcode::CheckRequire { src: holds, site });
             }
         }

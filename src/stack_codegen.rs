@@ -83,6 +83,10 @@ pub struct StackCodegen {
     /// Emit a runtime bounds check at every array and slice index
     /// (`Compiler::dynamic_checks`).
     pub dynamic_checks: bool,
+
+    /// With dynamic checks, check proven indices and `require` clauses too
+    /// (`Compiler::verify_proofs`).
+    pub verify_proofs: bool,
 }
 
 /// The length of a fixed-size array type, for a checked local-array op.
@@ -111,6 +115,7 @@ impl StackCodegen {
             globals: HashMap::new(),
             lambda_counter: 0,
             dynamic_checks: false,
+            verify_proofs: false,
         }
     }
 
@@ -238,6 +243,7 @@ impl StackCodegen {
             &self.globals,
         );
         translator.dynamic_checks = self.dynamic_checks;
+        translator.verify_proofs = self.verify_proofs;
         translator.site_base = self.program.check_sites.0.len() as u32;
         translator.translate(&mut func);
         let sites = std::mem::take(&mut translator.check_sites);
@@ -327,10 +333,13 @@ struct FunctionTranslator<'a> {
     /// the `Checked*` variants of the index ops.
     dynamic_checks: bool,
 
+    /// Check proven indices too (see `StackCodegen::verify_proofs`).
+    verify_proofs: bool,
+
     /// The locations of the checks this function adds, which get the sites
     /// `site_base`, `site_base + 1`, ...; appended to the program's
     /// `check_sites`.
-    check_sites: Vec<crate::Loc>,
+    check_sites: Vec<crate::cancel::CheckSite>,
     site_base: u32,
 
     /// Declaration table for looking up types and functions.
@@ -407,6 +416,7 @@ impl<'a> FunctionTranslator<'a> {
         Self {
             decl,
             dynamic_checks: false,
+            verify_proofs: false,
             check_sites: Vec::new(),
             site_base: 0,
             decls,
@@ -587,9 +597,10 @@ impl<'a> FunctionTranslator<'a> {
         let returns_void_no_sret = !has_sret && matches!(&*self.decl.ret, Type::Void);
         // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
         if self.decl.body.is_some() {
-            for &req in &self.decl.checked_requires {
+            for &(req, proven) in &self.decl.checked_requires {
                 self.translate_expr(req, func);
-                let site = self.add_check_site(self.decl.arena.locs[req]);
+                let loc = self.decl.arena.locs[req];
+                let site = self.add_check_site(crate::cancel::CheckSite { loc, proven });
                 func.emit(StackOp::CheckRequire(site));
             }
         }
@@ -2957,20 +2968,21 @@ impl<'a> FunctionTranslator<'a> {
     /// checks are on and the safety checker didn't prove it), the check's
     /// site, at the index inside the brackets.
     fn index_check_site(&mut self, site: ExprID) -> Option<u32> {
-        if !self.dynamic_checks || self.decl.index_proven(site) {
+        let proven = self.decl.index_proven(site);
+        if !self.dynamic_checks || (proven && !self.verify_proofs) {
             return None;
         }
         let loc = match &self.decl.arena.exprs[site] {
             Expr::ArrayIndex(_, index) => self.decl.arena.locs[*index],
             _ => self.decl.arena.locs[site],
         };
-        Some(self.add_check_site(loc))
+        Some(self.add_check_site(crate::cancel::CheckSite { loc, proven }))
     }
 
-    /// Record a runtime check at `loc` and return its site: its index in
-    /// the program's `check_sites`, which a failed check reports.
-    fn add_check_site(&mut self, loc: crate::Loc) -> u32 {
-        self.check_sites.push(loc);
+    /// Record a runtime check and return its site: its index in the
+    /// program's `check_sites`, which a failed check reports.
+    fn add_check_site(&mut self, check: crate::cancel::CheckSite) -> u32 {
+        self.check_sites.push(check);
         self.site_base + self.check_sites.len() as u32 - 1
     }
 

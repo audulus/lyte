@@ -7,11 +7,14 @@ use std::os::unix::io::AsRawFd;
 struct Gen<'a> {
     data: &'a [u8],
     pos: usize,
+    /// Generate for `--dynamic-checks`: array indices computed from any
+    /// expression, which can be out of bounds and get runtime checks.
+    dynamic: bool,
 }
 
 impl<'a> Gen<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+    fn new(data: &'a [u8], dynamic: bool) -> Self {
+        Self { data, pos: 0, dynamic }
     }
 
     fn next(&mut self) -> u8 {
@@ -109,6 +112,16 @@ impl<'a> Gen<'a> {
                 main_lines.push(format!("    {}[{}] = {}", name, j, self.format_int(val)));
             }
             vars.push((name, VarType::Array(size)));
+        }
+
+        // With dynamic checks, 0-2 stores at computed indices, which may be
+        // out of bounds.
+        if self.dynamic && has_array {
+            for _ in 0..self.next() % 3 {
+                let idx = self.gen_expr(&vars, has_func, 2);
+                let val = self.gen_expr(&vars, has_func, 1);
+                main_lines.push(format!("    arr[{}] = {}", idx, val));
+            }
         }
 
         // Optionally declare an enum variable
@@ -296,6 +309,12 @@ impl<'a> Gen<'a> {
                 if let Some((name, VarType::Array(size))) =
                     vars.iter().find(|(_, t)| matches!(t, VarType::Array(_)))
                 {
+                    if self.dynamic && self.next() % 2 == 0 {
+                        // Any index: with dynamic checks it's checked.
+                        let name = name.clone();
+                        let idx = self.gen_expr(vars, has_func, depth - 1);
+                        return format!("{}[{}]", name, idx);
+                    }
                     let idx = self.next() as usize % size;
                     format!("{}[{}]", name, idx)
                 } else {
@@ -520,9 +539,12 @@ fn capture_stdout<F: FnOnce()>(f: F) -> String {
     std::fs::read_to_string(&tmp).unwrap_or_default()
 }
 
-/// Run a program on a given backend, return stdout or None if compilation fails.
-fn run_backend(program: &str, backend: &str) -> Option<String> {
+/// Run a program on a given backend, return stdout or None if compilation
+/// fails. If the program traps, its trap as the CLI prints it (with the
+/// failed check's location) follows on a `trap: ` line.
+fn run_backend(program: &str, backend: &str, dynamic: bool) -> Option<String> {
     let mut compiler = lyte::Compiler::new();
+    compiler.dynamic_checks = dynamic;
     if !compiler.parse(program, "fuzz") {
         return None;
     }
@@ -540,34 +562,38 @@ fn run_backend(program: &str, backend: &str) -> Option<String> {
                 compiler.run();
             });
             let output = strip_prefix_line(&output, "compilation successful");
-            Some(output)
+            Some(with_trap(output, compiler.last_trap.clone()))
         }
         "vm" => {
+            let mut trap = None;
             let output = capture_stdout(|| {
-                let _ = compiler.run_vm();
+                if let Ok(program) = compiler.compile_vm() {
+                    trap = run_vm_program(&program, false);
+                }
             });
-            Some(output)
+            Some(with_trap(output, trap))
         }
         #[cfg(has_stack_interp)]
         "stack" => {
             // Compile to the stack VM and run it through the C interpreter
             // (the same path cli/src/main.rs uses for `--backend stack`).
+            let mut trap = None;
             let output = capture_stdout(|| {
                 if let Ok(program) = compiler.compile_stack() {
-                    let _ = lyte::stack_interp_bridge::run(&program);
+                    trap = lyte::stack_interp_bridge::run_reporting_trap(&program);
                 }
             });
-            Some(output)
+            Some(with_trap(output, trap))
         }
         #[cfg(target_arch = "aarch64")]
         "asm" => {
+            let mut trap = None;
             let output = capture_stdout(|| {
                 if let Ok(program) = compiler.compile_vm() {
-                    let mut vm = lyte::vm::VM::new();
-                    vm.run_asm(&program);
+                    trap = run_vm_program(&program, true);
                 }
             });
-            Some(output)
+            Some(with_trap(output, trap))
         }
         #[cfg(feature = "llvm")]
         "llvm" => {
@@ -575,9 +601,34 @@ fn run_backend(program: &str, backend: &str) -> Option<String> {
                 compiler.run_llvm();
             });
             let output = strip_prefix_line(&output, "compilation successful");
-            Some(output)
+            Some(with_trap(output, compiler.last_trap.clone()))
         }
         _ => None,
+    }
+}
+
+/// Run a VM program on the Rust interpreter or, with `asm`, the ARM64 one;
+/// return its trap as the CLI prints it, if it trapped.
+#[allow(unused_variables)]
+fn run_vm_program(program: &lyte::vm::VMProgram, asm: bool) -> Option<String> {
+    let mut vm = lyte::vm::VM::new();
+    #[cfg(target_arch = "aarch64")]
+    if asm {
+        vm.run_asm(program);
+    } else {
+        vm.run(program);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    vm.run(program);
+    vm.trap
+        .map(|msg| lyte::cancel::trap_text(msg, program.check_sites.get(vm.trap_site)))
+}
+
+/// `output`, then the trap on a line of its own, if there was one.
+fn with_trap(output: String, trap: Option<String>) -> String {
+    match trap {
+        Some(t) => format!("{}trap: {}\n", output, t),
+        None => output,
     }
 }
 
@@ -629,44 +680,63 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    let mut gen = Gen::new(data);
+    // The first byte picks the mode: with dynamic checks, indices can be
+    // out of bounds, and every backend must trap the same way, at the same
+    // check.
+    let dynamic = data[0] & 1 == 1;
+    let mut gen = Gen::new(&data[1..], dynamic);
     let program = gen.gen_program();
 
     // Quick parse+check to filter out invalid programs in-process (fast).
     {
         let mut compiler = lyte::Compiler::new();
-        if !compiler.parse(&program, "fuzz") {
-            return;
-        }
-        if !compiler.check() {
+        compiler.dynamic_checks = dynamic;
+        compiler.quiet = true;
+        if !compiler.parse(&program, "fuzz") || !compiler.check() {
+            if std::env::var_os("LYTE_DIFF_DUMP").is_some() {
+                eprintln!(
+                    "=== rejected (dynamic checks: {}) ===\n{}\n=== errors ===\n{}",
+                    dynamic,
+                    program,
+                    compiler.last_errors.join("\n")
+                );
+            }
             return;
         }
     }
 
     // Run on all backends.
-    let vm_output = run_backend(&program, "vm");
+    let vm_output = run_backend(&program, "vm", dynamic);
+    if std::env::var_os("LYTE_DIFF_DUMP").is_some() {
+        eprintln!(
+            "=== program (dynamic checks: {}) ===\n{}\n=== VM output ===\n{}",
+            dynamic,
+            program,
+            vm_output.as_deref().unwrap_or("(didn't compile)")
+        );
+    }
 
     #[cfg(feature = "cranelift")]
     {
-        let jit_output = run_backend(&program, "jit");
+        let jit_output = run_backend(&program, "jit", dynamic);
         assert_same("JIT", &jit_output, "VM", &vm_output, &program);
     }
 
     #[cfg(target_arch = "aarch64")]
     {
-        let asm_output = run_backend(&program, "asm");
+        let asm_output = run_backend(&program, "asm", dynamic);
         assert_same("VM", &vm_output, "ASM", &asm_output, &program);
     }
 
     #[cfg(feature = "llvm")]
     {
-        let llvm_output = run_backend(&program, "llvm");
+        let llvm_output = run_backend(&program, "llvm", dynamic);
         assert_same("VM", &vm_output, "LLVM", &llvm_output, &program);
     }
 
     #[cfg(has_stack_interp)]
     {
-        let stack_output = run_backend(&program, "stack");
+        let stack_output = run_backend(&program, "stack", dynamic);
         assert_same("VM", &vm_output, "STACK", &stack_output, &program);
     }
 });

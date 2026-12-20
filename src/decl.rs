@@ -93,7 +93,9 @@ pub struct FuncDecl {
     /// only with dynamic checks: the clauses some call couldn't be proved
     /// at. The body's own proofs assume every clause, so a function with any
     /// listed mustn't be inlined without checking them.
-    pub checked_requires: Vec<ExprID>,
+    /// Each comes with whether every call proved it (checked only with
+    /// `Compiler::verify_proofs`).
+    pub checked_requires: Vec<(ExprID, bool)>,
 }
 
 impl FuncDecl {

@@ -169,7 +169,7 @@ pub fn compile_aot(
         // trap helper that isn't available at link time.
         /* no_recursion */ true,
         // Dynamic checks need a trap helper too; compile_aot refuses them.
-        /* dynamic_checks */ false,
+        /* dynamic_checks, verify_proofs */ (false, false),
         Some(AotConfig {
             prefix: prefix.to_string(),
         }),

@@ -190,7 +190,8 @@ prefer a per-script pragma over a host-only setting.
    (see "Step 5 as built" below).
 6. Trap locations (which index failed). **Done** (see "Step 6 as built"
    below).
-7. `--verify-proofs` and the fuzzer changes.
+7. `--verify-proofs` and the fuzzer changes. **Done** (see "Step 7 as
+   built" below).
 8. Division by zero, once that decision is made.
 9. AOT support: the trap needs a helper the host links in.
 
@@ -272,10 +273,9 @@ these back to the default mode's times.
 - **What a proof trusts.** The same things the default mode does: `assume`
   statements, `require` clauses (proven at every call site, until step 5),
   and the host's promises about the globals it writes and the init entry.
-- **`--keep-proven-checks`** (hidden) keeps the checks at proven sites, so
-  an index an `assume` lied about still traps
-  (`tests/cases/traps/index_oob_keep_proven.lyte`). It's also most of
-  step 7's `--verify-proofs`.
+- **`--verify-proofs`** (step 7) keeps the checks at proven sites, so an
+  index an `assume` lied about still traps
+  (`tests/cases/traps/verify_proofs_assume.lyte`).
 - **Results.** With `--dynamic-checks` forced on, every golden test gives
   the same output as without it, including the ones that print bytecode and
   stack IR: every program in the suite compiles to exactly its default-mode
@@ -320,7 +320,7 @@ Where it differs from section 4's sketch:
   in the stack VM) and a trap helper in the JIT and LLVM.
 - **Which clauses.** The final-program checker run from step 3 records, for
   each unproven clause, the callee and the clause
-  (`SafetyError::require_of`). With `--keep-proven-checks` every clause is
+  (`SafetyError::require_of`). With `--verify-proofs` every clause is
   checked.
 - **Inlining.** The body's proofs assume every clause, so the register VM
   doesn't inline a function that checks any. The stack VM's leaf inliner
@@ -370,6 +370,38 @@ Where it differs from section 4's sketch:
   without LLVM) it reads the trap from the VM, since that build's globals
   have no header; there, `lyte_entry_point_call` now also returns false on
   a trap, as the other builds do. The Swift wrapper doesn't expose it yet.
+
+## Step 7 as built
+
+- **`--verify-proofs`** (`Compiler::verify_proofs`), with
+  `--dynamic-checks`, keeps the runtime check at every index and `require`
+  clause the checker proved, as well as at the ones it didn't. Each entry in
+  a program's `CheckSites` records whether the checker proved it
+  (`CheckSite::proven`), and a proven check that fails reports it: `trap:
+  index out of bounds at f.lyte:3:5, which the safety checker proved can't
+  happen`. That means the checker proved something false, or an `assume`
+  isn't true. It replaces step 3's `--keep-proven-checks`.
+- **Not a separate trap code.** Section 6 sketched `TRAP_PROOF_UNSOUND`.
+  Instead the backends trap as before, and the report looks the site up,
+  which needs no backend changes; `lyte_program_get_trap` still returns
+  "index out of bounds" for it. Hosts don't run with `--verify-proofs`.
+- **`checker_soundness` fuzzer:** besides checked mode (for programs the
+  checker accepts), it now compiles every program, accepted or not, with
+  dynamic checks and `--verify-proofs`, runs it as the host would, and
+  fails if a proven check fails. That tests the proofs dynamic checks rely
+  on (`proven_indices`, `require` clauses proven at every call), in rejected
+  programs too. `LYTE_SOUNDNESS_STATS=1` counts these runs: in a 3-minute
+  run about two thirds of programs compiled this way, with about 7 proven
+  checks each, and none failed.
+- **`differential` fuzzer:** the first input byte now picks dynamic-checks
+  mode. In it, array reads and some stores use computed indices that can be
+  out of bounds, and every backend must print the same output and the same
+  trap, at the same check (`Compiler::last_trap` for the JIT and LLVM,
+  `stack_interp_bridge::run_reporting_trap` for the stack VM).
+  `LYTE_DIFF_DUMP=1` prints each program and its VM output, and the
+  programs the quick check rejects. Of 285 random dynamic-mode inputs, 124
+  trapped, all alike on every backend. (The fuzz crate has no `cranelift`
+  feature, so this target has never compared the Cranelift JIT.)
 
 ## Open questions
 

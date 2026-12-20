@@ -459,6 +459,9 @@ pub struct LLVMJIT {
     /// Emit a runtime bounds check at every array and slice index
     /// (`Compiler::dynamic_checks`).
     pub dynamic_checks: bool,
+    /// With dynamic checks, check proven indices and `require` clauses too
+    /// (`Compiler::verify_proofs`).
+    pub verify_proofs: bool,
 }
 
 /// Compile entry points and prepare the LLVM module (shared by compile_and_run and compile-only).
@@ -469,7 +472,8 @@ fn compile_with_context<'ctx>(
     entry_points: &[Name],
     print_ir: bool,
     no_recursion: bool,
-    dynamic_checks: bool,
+    // (dynamic checks, verify proofs): see `LLVMJIT::dynamic_checks`.
+    dynamic_checks: (bool, bool),
 ) -> Result<(LLVMJITState<'ctx>, Duration), String> {
     let (state, build_elapsed) = build_module(
         context,
@@ -498,7 +502,8 @@ pub(crate) fn build_module<'ctx>(
     entry_points: &[Name],
     print_ir: bool,
     no_recursion: bool,
-    dynamic_checks: bool,
+    // (dynamic checks, verify proofs): see `LLVMJIT::dynamic_checks`.
+    dynamic_checks: (bool, bool),
     aot: Option<AotConfig>,
 ) -> Result<(LLVMJITState<'ctx>, Duration), String> {
     let mut state = LLVMJITState {
@@ -511,7 +516,8 @@ pub(crate) fn build_module<'ctx>(
         lambda_counter: 0,
         print_ir,
         no_recursion,
-        dynamic_checks,
+        dynamic_checks: dynamic_checks.0,
+        verify_proofs: dynamic_checks.1,
         check_sites: Default::default(),
         extern_fns: Vec::new(),
         aot,
@@ -631,8 +637,9 @@ fn compile_and_run_with_context(
     print_ir: bool,
     ir_only: bool,
     no_recursion: bool,
-    dynamic_checks: bool,
-) -> Result<(u32, Option<crate::Loc>, Duration, Duration), String> {
+    // (dynamic checks, verify proofs): see `LLVMJIT::dynamic_checks`.
+    dynamic_checks: (bool, bool),
+) -> Result<(u32, Option<crate::cancel::CheckSite>, Duration, Duration), String> {
     let (state, compile_elapsed) = compile_with_context(
         context,
         decls,
@@ -738,6 +745,7 @@ impl LLVMJIT {
             ir_only: false,
             no_recursion: false,
             dynamic_checks: false,
+            verify_proofs: false,
         }
     }
 
@@ -762,7 +770,7 @@ impl LLVMJIT {
             entry_points,
             self.print_ir,
             self.no_recursion,
-            self.dynamic_checks,
+            (self.dynamic_checks, self.verify_proofs),
         )?;
 
         let ee = state
@@ -803,12 +811,12 @@ impl LLVMJIT {
     }
 
     /// Compile and execute main. Returns Ok((trap_reason, trap_loc,
-    /// compile_time, exec_time)) or Err; `trap_loc` is the failed check's
-    /// location, for a bounds or `require` trap.
+    /// compile_time, exec_time)) or Err; `trap_loc` is the failed check, for a
+    /// bounds or `require` trap.
     pub fn compile_and_run(
         &self,
         decls: &DeclTable,
-    ) -> Result<(u32, Option<crate::Loc>, Duration, Duration), String> {
+    ) -> Result<(u32, Option<crate::cancel::CheckSite>, Duration, Duration), String> {
         let main = Name::new("main".into());
         self.compile_and_run_multi(decls, &[main])
     }
@@ -820,7 +828,7 @@ impl LLVMJIT {
         &self,
         decls: &DeclTable,
         entry_points: &[Name],
-    ) -> Result<(u32, Option<crate::Loc>, Duration, Duration), String> {
+    ) -> Result<(u32, Option<crate::cancel::CheckSite>, Duration, Duration), String> {
         Target::initialize_native(&InitializationConfig::default())
             .map_err(|e| format!("LLVM target init failed: {}", e))?;
 
@@ -832,7 +840,7 @@ impl LLVMJIT {
             self.print_ir,
             self.ir_only,
             self.no_recursion,
-            self.dynamic_checks,
+            (self.dynamic_checks, self.verify_proofs),
         )
     }
 }
@@ -860,6 +868,8 @@ pub(crate) struct LLVMJITState<'ctx> {
     pub(crate) no_recursion: bool,
     /// When true, emit a runtime bounds check at every array and slice index.
     pub(crate) dynamic_checks: bool,
+    /// With dynamic checks, check proven indices and `require` clauses too.
+    pub(crate) verify_proofs: bool,
     /// The locations of the runtime checks; a failed check reports its
     /// index here (see `crate::cancel::read_trap_site`).
     pub(crate) check_sites: crate::cancel::CheckSites,
@@ -1256,9 +1266,10 @@ impl<'ctx> LLVMJITState<'ctx> {
         }
         trans.emit_cancel_check();
         // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
-        for &req in &decl.checked_requires {
+        for &(req, proven) in &decl.checked_requires {
             let holds = trans.translate_expr(req, decl).into_int_value();
-            trans.emit_require_check(holds, decl.arena.locs[req]);
+            let check = crate::cancel::CheckSite { loc: decl.arena.locs[req], proven };
+            trans.emit_require_check(holds, check);
         }
 
         let result = trans.translate_expr(body_id, decl);
@@ -1546,7 +1557,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
 
     /// Call llvm_lyte_require_trap (which longjmps out) unless the `require`
     /// clause value `holds` is non-zero.
-    fn emit_require_check(&mut self, holds: IntValue<'ctx>, loc: crate::Loc) {
+    fn emit_require_check(&mut self, holds: IntValue<'ctx>, check: crate::cancel::CheckSite) {
         let zero = holds.get_type().const_zero();
         let failed = self
             .builder()
@@ -1563,7 +1574,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             .ctx()
             .void_type()
             .fn_type(&[self.ptr_ty().into(), self.i32_ty().into()], false);
-        let site = self.state.check_sites.add(loc);
+        let site = self.state.check_sites.add(check);
         let site = self.i32_ty().const_int(site as u64, false);
         let trap_fn = self.state.get_or_declare_extern(
             "__llvm_lyte_require_trap",
@@ -1594,7 +1605,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
         arr: PointerValue<'ctx>,
         idx: IntValue<'ctx>,
         arr_ty: TypeID,
-        loc: crate::Loc,
+        check: crate::cancel::CheckSite,
     ) {
         if !self.state.dynamic_checks {
             return;
@@ -1625,7 +1636,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             .ctx()
             .void_type()
             .fn_type(&[self.ptr_ty().into(), self.i32_ty().into()], false);
-        let site = self.state.check_sites.add(loc);
+        let site = self.state.check_sites.add(check);
         let site = self.i32_ty().const_int(site as u64, false);
         let trap_fn = self.state.get_or_declare_extern(
             "__llvm_lyte_index_trap",
@@ -2062,8 +2073,10 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 let lhs_ty = decl.types[*lhs_id];
                 let lhs_ptr = self.translate_lvalue(*lhs_id, decl);
                 let idx_val = self.translate_expr(*idx_id, decl).into_int_value();
-                if !decl.index_proven(expr) {
-                    self.emit_index_check(lhs_ptr, idx_val, lhs_ty, decl.arena.locs[*idx_id]);
+                let proven = decl.index_proven(expr);
+                if !proven || self.state.verify_proofs {
+                    let check = crate::cancel::CheckSite { loc: decl.arena.locs[*idx_id], proven };
+                    self.emit_index_check(lhs_ptr, idx_val, lhs_ty, check);
                 }
                 self.compute_array_elem_ptr(lhs_ptr, lhs_ty, idx_val)
             }
@@ -2410,8 +2423,10 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
 
                 let lhs_val = self.translate_expr(lhs_id, decl).into_pointer_value();
                 let rhs_val = self.translate_expr(rhs_id, decl).into_int_value();
-                if !decl.index_proven(expr) {
-                    self.emit_index_check(lhs_val, rhs_val, lhs_ty, decl.arena.locs[rhs_id]);
+                let proven = decl.index_proven(expr);
+                if !proven || self.state.verify_proofs {
+                    let check = crate::cancel::CheckSite { loc: decl.arena.locs[rhs_id], proven };
+                    self.emit_index_check(lhs_val, rhs_val, lhs_ty, check);
                 }
                 let elem_ptr = self.compute_array_elem_ptr(lhs_val, lhs_ty, rhs_val);
                 let result_ty = decl.types[expr];

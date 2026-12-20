@@ -825,7 +825,7 @@ pub unsafe extern "C" fn lyte_program_get_trap(
     let Some((reason, site)) = last_trap(program, globals) else {
         return ptr::null();
     };
-    if let Some(loc) = program_check_sites(program).get(site) {
+    if let Some(crate::cancel::CheckSite { loc, .. }) = program_check_sites(program).get(site) {
         if !line.is_null() {
             *line = loc.line;
         }

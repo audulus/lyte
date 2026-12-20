@@ -1056,6 +1056,22 @@ fn encode_imm(op: &StackOp, func_idx: u32) -> [u64; 3] {
 }
 
 /// Convert a StackProgram to C instruction format and run it.
+/// Like `run`, but returns what stopped the program, as the CLI prints it
+/// after `trap: ` ("index out of bounds at file.lyte:3:5"), or `None`.
+pub fn run_reporting_trap(program: &StackProgram) -> Option<String> {
+    if !program.has_entry() {
+        return None;
+    }
+    let mut backend = StackBackend::new(program);
+    let mut owned_globals: Vec<u8> = vec![0u8; program.globals_size];
+    backend.call_entry(program.entry, owned_globals.as_mut_ptr());
+    if backend.ctx.error.is_null() {
+        return None;
+    }
+    let msg = unsafe { std::ffi::CStr::from_ptr(backend.ctx.error) }.to_string_lossy();
+    Some(crate::cancel::trap_text(&msg, backend.check_sites.get(backend.trap_site())))
+}
+
 pub fn run(program: &StackProgram) -> i64 {
     // Nothing to run: no entry point was resolved at compile time, so
     // program.entry is a meaningless default.
