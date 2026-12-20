@@ -1,0 +1,47 @@
+// Overlapping borrows from issue #195: a field or element overlaps its
+// container (including through nested paths and overloaded callees), and a
+// variable index may equal any other index.
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_alias_overlap_195.lyte:36:5: cannot pass 's.x' and 's' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//         h(s.x, s)
+//         ^
+// ❌ ../tests/cases/references/ref_alias_overlap_195.lyte:38:5: cannot pass 'arr[0]' and 'arr' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//         k(arr[0], arr)
+//         ^
+// ❌ ../tests/cases/references/ref_alias_overlap_195.lyte:40:5: cannot pass 't.s' and 't.s.x' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//         ps(t.s, t.s.x)
+//         ^
+// ❌ ../tests/cases/references/ref_alias_overlap_195.lyte:43:5: cannot pass 'm[i]' and 'm[1][1]' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//         pa(m[i], m[1][1])
+//         ^
+// ❌ ../tests/cases/references/ref_alias_overlap_195.lyte:44:5: cannot pass 'm[i][0]' and 'm[1][0]' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//         two(m[i][0], m[1][0])
+//         ^
+// ❌ ../tests/cases/references/ref_alias_overlap_195.lyte:46:5: cannot pass 'tp' and 'tp.0' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//         tup(tp, tp.0)
+//         ^
+
+struct S { x: i32, y: i32 }
+fn h(p: &i32, s: &S) { p = 1 }
+fn h(p: &f32, s: &S) { }
+fn k(p: &i32, a: &[i32; 4]) { p = 2 }
+fn two(p: &i32, q: &i32) { p = q }
+fn ps(p: &S, q: &i32) { q = p.x }
+fn pa(p: &[i32; 4], q: &i32) { q = p[0] }
+fn tup(p: &(i32, i32), q: &i32) { q = 1 }
+struct T { s: S }
+main {
+    var s: S
+    h(s.x, s)
+    var arr: [i32; 4]
+    k(arr[0], arr)
+    var t: T
+    ps(t.s, t.s.x)
+    var m: [[i32; 4]; 2]
+    var i = 0
+    pa(m[i], m[1][1])
+    two(m[i][0], m[1][0])
+    var tp = (1, 2)
+    tup(tp, tp.0)
+}

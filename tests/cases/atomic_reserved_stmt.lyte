@@ -1,0 +1,8 @@
+// args: --check
+// expected stdout:
+// ../tests/cases/atomic_reserved_stmt.lyte:6:5: atomic is reserved for future use
+
+main {
+    atomic {
+    }
+}

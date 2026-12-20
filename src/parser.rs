@@ -1070,15 +1070,23 @@ fn parse_atom(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -
 
             let mut tup = vec![];
             loop {
+                let start = cx.lex.i;
                 let rr = parse_lambda(arena, typevars, cx);
                 tup.push(rr);
                 if cx.lex.tok == Token::Rparen || cx.lex.tok == Token::End {
+                    cx.next();
+                    break;
+                }
+                if cx.lex.i == start {
+                    // The element consumed nothing: the current token
+                    // belongs to an enclosing construct (say a `}` left
+                    // after the nesting limit skipped this element).
+                    // Looping would report the same error forever.
+                    expect(Token::Rparen, cx);
                     break;
                 }
                 expect(Token::Comma, cx);
             }
-
-            cx.next();
 
             if tup.len() > 1 {
                 let e = Expr::Tuple(tup);
@@ -1262,6 +1270,11 @@ fn parse_stmt(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -
         }
         Token::Defer => {
             cx.err(String::from("defer is reserved for future use"));
+            skip_reserved(cx);
+            arena.add(Expr::Error, cx.lex.loc)
+        }
+        Token::Atomic => {
+            cx.err(String::from("atomic is reserved for future use"));
             skip_reserved(cx);
             arena.add(Expr::Error, cx.lex.loc)
         }
@@ -1704,11 +1717,11 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
             Decl::Const { name, value }
         }
         Token::Interface => parse_interface(cx),
-        Token::Defer | Token::Arena => {
-            let name = if cx.lex.tok == Token::Defer {
-                "defer"
-            } else {
-                "arena"
+        Token::Defer | Token::Arena | Token::Atomic => {
+            let name = match cx.lex.tok {
+                Token::Defer => "defer",
+                Token::Arena => "arena",
+                _ => "atomic",
             };
             cx.err(format!("{} is reserved for future use", name));
             skip_reserved(cx);
@@ -1739,11 +1752,22 @@ pub fn parse_program(lex: &mut Lexer, errors: &mut Vec<ParseError>) -> Vec<Decl>
 
 /// File-level settings a script asks for with directives: lines like
 /// `@dynamic_checks` before its first declaration.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Directives {
     /// `@dynamic_checks`: compile with dynamic checks
     /// (`Compiler::dynamic_checks`, docs/CHECKED_INDEXING.md).
     pub dynamic_checks: bool,
+}
+
+impl Directives {
+    /// The directive lines that set these, as a script would write them.
+    pub fn pretty_print(&self) -> Vec<&'static str> {
+        let mut lines = vec![];
+        if self.dynamic_checks {
+            lines.push("@dynamic_checks");
+        }
+        lines
+    }
 }
 
 /// Like `parse_program`, also returning the file's directives. A directive
@@ -2060,6 +2084,8 @@ mod tests {
             directives_of("main { }\n@dynamic_checks\n"),
             (Directives::default(), 1)
         );
+        assert_eq!(on.pretty_print(), vec!["@dynamic_checks"]);
+        assert!(Directives::default().pretty_print().is_empty());
         assert_eq!(directives_of("@bogus\nmain { }").1, 1);
         assert_eq!(directives_of("@\nmain { }").1, 1);
         assert_eq!(directives_of("@ 3\nmain { }").1 > 0, true);
@@ -2199,6 +2225,32 @@ mod tests {
     #[test]
     fn round_trip_const_with_array() {
         assert_round_trip("const N = 10\nfn fill(a: [i32; 10]) → i32 {\n    a[0]\n}");
+    }
+
+    #[test]
+    fn tuple_stops_at_enclosing_bracket_past_nesting_limit() {
+        // Past the nesting limit, an element of `(` that starts at the
+        // enclosing block's `}` is skipped without consuming anything. The
+        // tuple loop used to report "expected Comma" forever there
+        // (fuzz/regressions/parser/tuple-past-nesting-limit).
+        // The `(` opens level MAX_NESTING_DEPTH + 1 (counting f's braces),
+        // so its element is the first thing past the limit.
+        let depth = MAX_NESTING_DEPTH as usize;
+        let src = format!("fn f() {}({}", "{".repeat(depth), "}".repeat(depth));
+        // The parser recurses once per level: give it the large stack the
+        // compiler entry points do.
+        let errors = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut errors = vec![];
+                parse_program_str(&src, &mut errors);
+                errors
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(!errors.is_empty());
+        assert!(errors.len() < 10, "{} errors: {:?}", errors.len(), &errors[..10]);
     }
 
     #[test]

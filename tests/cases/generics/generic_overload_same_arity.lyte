@@ -1,0 +1,17 @@
+// Generic overloads with the same number of parameters, where only one
+// fits the argument types (#208).
+
+pick<T>(v: T, w: i32) → i32 { w }
+pick<T>(v: T, w: bool) → i32 { if w { 10 } else { 20 } }
+
+main {
+    print(pick(1.5, 3))
+    print(pick(1.5, true))
+    print(pick(2, false))
+}
+
+// expected stdout:
+// compilation successful
+// 3
+// 10
+// 20
