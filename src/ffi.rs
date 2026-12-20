@@ -1,3 +1,5 @@
+#[cfg(not(feature = "llvm"))]
+use std::cell::UnsafeCell;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
@@ -348,7 +350,11 @@ pub struct LyteProgram {
 pub struct LyteProgram {
     vm_program: VMProgram,
     linked: LinkedProgram,
-    vm: VM,
+    /// The VM's mutable state. lyte_entry_point_call mutates it through the
+    /// cell rather than through a `&mut LyteProgram`, so other threads may
+    /// hold a `&LyteProgram` during a call (lyte_program_get_trap reading
+    /// another buffer's trap, which reads only fields outside the cell).
+    vm: UnsafeCell<VM>,
     /// The size of the globals the VM uses, which start at offset 0. The
     /// buffer's trap trailer (see `vm_trap_trailer_offset`) follows them.
     vm_globals_size: usize,
@@ -420,7 +426,13 @@ unsafe fn read_vm_trap(trailer: *const u8) -> (u32, Option<u32>) {
 
 #[cfg(all(not(feature = "llvm"), target_os = "ios"))]
 pub struct LyteProgram {
-    backend: StackBackend,
+    /// The interpreter's mutable state, mutated by lyte_entry_point_call
+    /// through the cell so a `&LyteProgram` may exist during a call (see
+    /// the register VM's `vm` field).
+    backend: UnsafeCell<StackBackend>,
+    /// The program's check sites, kept outside `backend` so
+    /// lyte_program_get_trap can read them while a call is running.
+    check_sites: crate::cancel::CheckSites,
     globals_size: usize,
     globals_info: Vec<GlobalInfo>,
     entry_points: Vec<Option<EntryPointInfo>>,
@@ -544,7 +556,7 @@ pub unsafe extern "C" fn lyte_compiler_compile(ptr: *mut LyteCompiler) -> *mut L
                     let program = Box::new(LyteProgram {
                         vm_program,
                         linked,
-                        vm,
+                        vm: UnsafeCell::new(vm),
                         vm_globals_size,
                         globals_size,
                         globals_info,
@@ -585,7 +597,8 @@ pub unsafe extern "C" fn lyte_compiler_compile(ptr: *mut LyteCompiler) -> *mut L
                     let backend = StackBackend::new(&stack_program);
 
                     let program = Box::new(LyteProgram {
-                        backend,
+                        backend: UnsafeCell::new(backend),
+                        check_sites: stack_program.check_sites.clone(),
                         globals_size,
                         globals_info,
                         entry_points,
@@ -765,7 +778,12 @@ pub unsafe extern "C" fn lyte_entry_point_call(
     if ptr.is_null() || globals.is_null() {
         return false;
     }
-    let program = &mut *ptr;
+    // Only a shared reference: lyte_program_get_trap may read this program
+    // on another thread while the call runs, so a `&mut LyteProgram` here
+    // would alias its `&LyteProgram` (UB, #196). The state a call mutates
+    // lives in an UnsafeCell (`vm`, `backend`), and lyte_program_get_trap
+    // reads only fields outside it.
+    let program = &*ptr;
     let ep = match program.entry_points.get(entry_point) {
         Some(Some(ep)) => ep,
         _ => return false,
@@ -800,15 +818,17 @@ pub unsafe extern "C" fn lyte_entry_point_call(
     #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
     {
         let func_idx = ep.func_idx;
+        // Calls on one program must not overlap (they share this VM, as
+        // the `LyteProgram*` parameter implies), so this is the only
+        // reference to it.
+        let vm = &mut *program.vm.get();
         if let Some(cb) = program.cancel_callback {
-            program
-                .vm
-                .set_cancel_callback(Some(cb), program.cancel_userdata);
+            vm.set_cancel_callback(Some(cb), program.cancel_userdata);
         }
         let gs = program.vm_globals_size;
         #[cfg(target_arch = "aarch64")]
         {
-            program.vm.call_with_external_globals_asm(
+            vm.call_with_external_globals_asm(
                 &program.linked,
                 &program.vm_program,
                 func_idx,
@@ -818,7 +838,7 @@ pub unsafe extern "C" fn lyte_entry_point_call(
         }
         #[cfg(not(target_arch = "aarch64"))]
         {
-            program.vm.call_with_external_globals(
+            vm.call_with_external_globals(
                 &program.linked,
                 &program.vm_program,
                 func_idx,
@@ -828,7 +848,6 @@ pub unsafe extern "C" fn lyte_entry_point_call(
         }
         // Record the trap in the buffer's trailer for lyte_program_get_trap:
         // one atomic store, no lock, no allocation.
-        let vm = &program.vm;
         let reason = match vm.trap {
             None if vm.cancelled => crate::cancel::TRAP_CANCELLED,
             None => crate::cancel::TRAP_NONE,
@@ -845,19 +864,20 @@ pub unsafe extern "C" fn lyte_entry_point_call(
 
     #[cfg(all(not(feature = "llvm"), target_os = "ios"))]
     {
-        program
-            .backend
-            .set_cancel_callback(program.cancel_callback, program.cancel_userdata);
+        // Calls on one program must not overlap (they share this backend),
+        // so this is the only reference to it.
+        let backend = &mut *program.backend.get();
+        backend.set_cancel_callback(program.cancel_callback, program.cancel_userdata);
         // Clear any prior trap reason so read_trap_reason() reflects only
         // this invocation even if the caller reuses the globals buffer.
         *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
             crate::cancel::TRAP_NONE;
-        program.backend.call_entry(ep.func_idx, globals);
-        let reason = program.backend.trap_reason();
+        backend.call_entry(ep.func_idx, globals);
+        let reason = backend.trap_reason();
         // Mirror the structural trap reason into the globals header so
         // read_trap_reason() works uniformly across JIT/LLVM/VM/stack.
         *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) = reason;
-        crate::cancel::write_trap_site(globals, program.backend.trap_site());
+        crate::cancel::write_trap_site(globals, backend.trap_site());
         // Any trap (cancelled / call-stack-overflow / assertion-failed)
         // surfaces as a failed call, matching the LLVM setjmp path.
         result = reason == crate::cancel::TRAP_NONE;
@@ -955,7 +975,7 @@ fn program_check_sites(program: &LyteProgram) -> &crate::cancel::CheckSites {
     }
     #[cfg(all(not(feature = "llvm"), target_os = "ios"))]
     {
-        program.backend.check_sites()
+        &program.check_sites
     }
 }
 
