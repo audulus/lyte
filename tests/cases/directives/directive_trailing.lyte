@@ -1,0 +1,8 @@
+// args: --check
+// A directive is alone on its line.
+//
+// expected stdout:
+// ../tests/cases/directives/directive_trailing.lyte:7:17: expected end of line after directive, got Id("main")
+
+@dynamic_checks main {
+}

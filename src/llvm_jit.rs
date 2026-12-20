@@ -4405,23 +4405,8 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                     })
                     .collect();
 
-                let lambda_decl = FuncDecl {
-                    name: lambda_name,
-                    typevars: vec![],
-                    size_vars: vec![],
-                    params: lambda_params,
-                    body: Some(body),
-                    ret: rng,
-                    constraints: vec![],
-                    requires: vec![],
-                    loc: decl.loc,
-                    arena: decl.arena.clone(),
-                    types: decl.types.clone(),
-                    closure_vars,
-                    proven_indices: Vec::new(),
-                    checked_requires: Vec::new(),
-                    is_extern: false,
-                };
+                let lambda_decl =
+                    decl.lambda(lambda_name, lambda_params, body, rng, closure_vars);
 
                 self.pending_lambdas.push(lambda_decl);
 

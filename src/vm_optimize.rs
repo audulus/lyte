@@ -114,7 +114,11 @@ pub(crate) fn dead_code_elimination(code: &mut Vec<Opcode>) {
                     | Opcode::Putc { .. }
                     | Opcode::CheckIndex { .. }
                     | Opcode::CheckRequire { .. }
-                    | Opcode::CheckNonZero { .. } => {}
+                    | Opcode::CheckNonZero { .. }
+                    // The checked index ops trap on a bad index.
+                    | Opcode::SliceLoad32Checked { .. }
+                    | Opcode::ArrayIndexAddrChecked { .. }
+                    | Opcode::SliceIndexAddrChecked { .. } => {}
                     _ => {
                         code[i] = Opcode::Nop;
                     }
@@ -1553,6 +1557,10 @@ mod tests {
             Opcode::StoreSlot32 { slot: 0, src: 10 },
             Opcode::SliceLoad32 { dst: 10, slice: 11, index: 12 },
             Opcode::SliceStore32 { slice: 10, index: 11, src: 12 },
+            Opcode::SliceLoad32Checked { dst: 10, slice: 11, index: 12, site: 0 },
+            Opcode::SliceStore32Checked { slice: 10, index: 11, src: 12, site: 0 },
+            Opcode::ArrayIndexAddrChecked { dst: 10, base: 11, index: 12, len: 4, elem_size: 8, site: 0 },
+            Opcode::SliceIndexAddrChecked { dst: 10, slice: 11, index: 12, elem_size: 8, site: 0 },
             Opcode::Call { func: 0, args_start: 10, arg_count: 0 },
             Opcode::CallIndirect { func_reg: 10, args_start: 11, arg_count: 0 },
             Opcode::CallClosure { fat_ptr: 10, args_start: 11, arg_count: 0 },

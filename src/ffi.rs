@@ -349,6 +349,12 @@ pub struct LyteProgram {
     vm_program: VMProgram,
     linked: LinkedProgram,
     vm: VM,
+    /// The trap (reason, site) of the last call on each globals buffer
+    /// that trapped, keyed by the buffer's address. The register VM's
+    /// globals have no trap header, so lyte_program_get_trap reads this.
+    /// A mutex, since hosts may allocate buffers or read traps on another
+    /// thread while the audio thread calls the program.
+    traps: std::sync::Mutex<std::collections::HashMap<usize, (u32, Option<u32>)>>,
     globals_size: usize,
     globals_info: Vec<GlobalInfo>,
     entry_points: Vec<Option<EntryPointInfo>>,
@@ -488,6 +494,7 @@ pub unsafe extern "C" fn lyte_compiler_compile(ptr: *mut LyteCompiler) -> *mut L
                         vm_program,
                         linked,
                         vm,
+                        traps: Default::default(),
                         globals_size,
                         globals_info,
                         entry_points,
@@ -769,8 +776,21 @@ pub unsafe extern "C" fn lyte_entry_point_call(
             );
         }
         // The register VM's globals have no trap header (they start at
-        // offset 0), so lyte_program_get_trap reads the trap from `vm`.
-        result = !program.vm.cancelled && program.vm.trap.is_none();
+        // offset 0), so record the trap under this buffer for
+        // lyte_program_get_trap.
+        let vm = &program.vm;
+        let reason = match vm.trap {
+            None if vm.cancelled => crate::cancel::TRAP_CANCELLED,
+            None => crate::cancel::TRAP_NONE,
+            Some(msg) => crate::cancel::trap_reason_for_message(msg).unwrap_or(u32::MAX),
+        };
+        let mut traps = program.traps.lock().unwrap_or_else(|e| e.into_inner());
+        if reason == crate::cancel::TRAP_NONE {
+            traps.remove(&(globals as usize));
+        } else {
+            traps.insert(globals as usize, (reason, vm.trap_site));
+        }
+        result = reason == crate::cancel::TRAP_NONE;
     }
 
     #[cfg(all(not(feature = "llvm"), target_os = "ios"))]
@@ -848,18 +868,20 @@ pub unsafe extern "C" fn lyte_program_get_trap(
 
 /// The trap reason and check site of the last call on `globals`. The
 /// native backends and the stack VM keep them in the globals header; the
-/// register VM's globals have none, so its own state has them.
+/// register VM's globals have none, so the program keeps them per buffer.
 unsafe fn last_trap(program: &LyteProgram, globals: *const u8) -> Option<(u32, Option<u32>)> {
     #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
     {
-        let _ = globals;
-        let vm = &program.vm;
-        let reason = match vm.trap {
-            None if vm.cancelled => crate::cancel::TRAP_CANCELLED,
-            None => crate::cancel::TRAP_NONE,
-            Some(msg) => crate::cancel::trap_reason_for_message(msg).unwrap_or(u32::MAX),
-        };
-        Some((reason, vm.trap_site))
+        if globals.is_null() {
+            return None;
+        }
+        let traps = program.traps.lock().unwrap_or_else(|e| e.into_inner());
+        Some(
+            traps
+                .get(&(globals as usize))
+                .copied()
+                .unwrap_or((crate::cancel::TRAP_NONE, None)),
+        )
     }
     #[cfg(any(feature = "llvm", target_os = "ios"))]
     {
@@ -920,6 +942,13 @@ pub unsafe extern "C" fn lyte_globals_alloc(ptr: *const LyteProgram) -> *mut u8 
     }
     let layout = std::alloc::Layout::from_size_align(size, 16).unwrap();
     let mem = std::alloc::alloc_zeroed(layout);
+    // A new buffer may reuse a freed one's address: forget that one's trap.
+    #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
+    (*ptr)
+        .traps
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(mem as usize));
     // Initialize cancel counter.
     if !mem.is_null() {
         *(mem as *mut i32) = crate::cancel::CANCEL_CHECK_INTERVAL;
@@ -1051,6 +1080,64 @@ mod tests {
             assert!(!lyte_program_get_trap(prog, globals, ptr::null_mut(), ptr::null_mut()).is_null());
 
             lyte_globals_free(globals, lyte_program_get_globals_size(prog));
+            lyte_program_free(prog);
+            lyte_compiler_free(c);
+        }
+    }
+
+    /// The trap lyte_program_get_trap reports belongs to the globals
+    /// buffer it's asked about: a call on another buffer neither hides it
+    /// nor lends it to a buffer that never trapped.
+    #[test]
+    fn get_trap_is_per_globals_buffer() {
+        unsafe {
+            let main = CString::new("main").unwrap();
+            let entries = [main.as_ptr()];
+            let c = lyte_compiler_new(entries.as_ptr(), 1);
+            assert!(lyte_compiler_set_dynamic_checks(c, true));
+            // Indexes out of bounds unless `i` is set below 2.
+            let src = CString::new(
+                "get(s: [i32], i: i32) -> i32 { s[i] }\nmain {\n    var a: [i32; 2]\n    n = get(a, i)\n}\nvar i: i32\nvar n: i32\n",
+            )
+            .unwrap();
+            let fname = CString::new("trap.lyte").unwrap();
+            assert!(lyte_compiler_add_source(c, src.as_ptr(), fname.as_ptr()));
+            let prog = lyte_compiler_compile(c);
+            assert!(!prog.is_null());
+            let i_index = (0..lyte_program_get_globals_count(prog))
+                .find(|&k| CStr::from_ptr(lyte_program_get_global_name(prog, k)).to_bytes() == b"i")
+                .unwrap();
+            let i_offset = lyte_program_get_global_offset(prog, i_index);
+            let a = lyte_globals_alloc(prog);
+            let b = lyte_globals_alloc(prog);
+            let never_called = lyte_globals_alloc(prog);
+            assert!(!a.is_null() && !b.is_null() && !never_called.is_null());
+            *(a.add(i_offset) as *mut i32) = 2;
+            *(b.add(i_offset) as *mut i32) = 0;
+
+            let trap = |g: *const u8| {
+                let msg = lyte_program_get_trap(prog, g, ptr::null_mut(), ptr::null_mut());
+                (!msg.is_null()).then(|| CStr::from_ptr(msg).to_str().unwrap().to_owned())
+            };
+            assert!(!lyte_entry_point_call(prog, 0, a));
+            assert!(lyte_entry_point_call(prog, 0, b));
+            // a's trap survives a successful call on b.
+            assert_eq!(trap(a).as_deref(), Some("index out of bounds"));
+            let (mut line, mut column) = (0, 0);
+            assert!(!lyte_program_get_trap(prog, a, &mut line, &mut column).is_null());
+            assert_eq!((line, column), (1, 34));
+            // Neither b nor a buffer never called reports a's trap.
+            assert_eq!(trap(b), None);
+            assert_eq!(trap(never_called), None);
+            // A successful call on a clears its trap.
+            *(a.add(i_offset) as *mut i32) = 1;
+            assert!(lyte_entry_point_call(prog, 0, a));
+            assert_eq!(trap(a), None);
+
+            let size = lyte_program_get_globals_size(prog);
+            lyte_globals_free(a, size);
+            lyte_globals_free(b, size);
+            lyte_globals_free(never_called, size);
             lyte_program_free(prog);
             lyte_compiler_free(c);
         }

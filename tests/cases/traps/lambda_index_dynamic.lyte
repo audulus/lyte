@@ -1,0 +1,30 @@
+// args: --dynamic-checks
+// A lambda keeps the safety checker's proofs for its body (#158): `a[2]`
+// and `12 / 3` are proven and compile without a check, while `a[i]` and
+// `12 / i` aren't and still trap when out of bounds or zero, also in a
+// lambda nested in another.
+//
+// expected stdout:
+// compilation successful
+// 31
+// 30
+//
+// expected stderr:
+// trap: index out of bounds at ../tests/cases/traps/lambda_index_dynamic.lyte:28:32
+
+apply(f: i32 -> i32, x: i32) -> i32 { f(x) }
+
+main {
+    var a: [i32; 4]
+    a[1] = 5
+    a[2] = 10
+    let g = |i| { a[2] + a[i] + 12 / 3 + 12 / i }
+    print(apply(g, 1))
+    let h = |j| {
+        let k = |i| { a[2] + a[i] + 12 / 3 + 12 / i }
+        apply(k, j)
+    }
+    print(apply(h, 2))
+    print(apply(|i| { a[2] + a[i] }, 4))
+    print(99)
+}
