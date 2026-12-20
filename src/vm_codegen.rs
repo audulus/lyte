@@ -654,11 +654,19 @@ impl<'a> FunctionTranslator<'a> {
         self.site_base + self.check_sites.len() as u32 - 1
     }
 
-    /// In checked mode, trap if the integer divisor `b` is zero.
-    fn emit_divisor_check(&mut self, b: Reg, func: &mut VMFunction) {
-        if self.checked {
-            func.emit(Opcode::CheckNonZero { src: b });
+    /// Trap if the integer divisor `b`, the expression `divisor_id` of the
+    /// division `site`, is zero: in checked mode always, and with dynamic
+    /// checks unless the safety checker proved it non-zero (and
+    /// `verify_proofs` is off).
+    fn emit_divisor_check(&mut self, site: ExprID, divisor_id: ExprID, b: Reg, func: &mut VMFunction) {
+        let proven = self.decl.index_proven(site);
+        let dynamic = self.dynamic_checks && (!proven || self.verify_proofs);
+        if !self.checked && !dynamic {
+            return;
         }
+        let loc = self.decl.arena.locs[divisor_id];
+        let site = self.add_check_site(crate::cancel::CheckSite { loc, proven });
+        func.emit(Opcode::CheckNonZero { src: b, site });
     }
 
     /// Translate the function body.
@@ -1208,7 +1216,9 @@ impl<'a> FunctionTranslator<'a> {
                 }
             }
 
-            Expr::Binop(op, lhs_id, rhs_id) => self.translate_binop(*op, *lhs_id, *rhs_id, func),
+            Expr::Binop(op, lhs_id, rhs_id) => {
+                self.translate_binop(*op, *lhs_id, *rhs_id, expr, func)
+            }
 
             Expr::Unop(op, arg_id) => self.translate_unop(*op, *arg_id, func),
 
@@ -1816,11 +1826,13 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Translate a binary operation.
+    /// Translate the binary operation `expr`, `lhs_id op rhs_id`.
     fn translate_binop(
         &mut self,
         op: Binop,
         lhs_id: ExprID,
         rhs_id: ExprID,
+        expr: ExprID,
         func: &mut VMFunction,
     ) -> Reg {
         // Handle assignment specially.
@@ -2011,7 +2023,7 @@ impl<'a> FunctionTranslator<'a> {
 
             Binop::Div => match &*ty {
                 Type::Int32 | Type::Int8 => {
-                    self.emit_divisor_check(rhs, func);
+                    self.emit_divisor_check(expr, rhs_id, rhs, func);
                     func.emit(Opcode::IDiv {
                         dst,
                         a: lhs,
@@ -2019,7 +2031,7 @@ impl<'a> FunctionTranslator<'a> {
                     });
                 }
                 Type::UInt32 | Type::UInt8 => {
-                    self.emit_divisor_check(rhs, func);
+                    self.emit_divisor_check(expr, rhs_id, rhs, func);
                     func.emit(Opcode::UDiv {
                         dst,
                         a: lhs,
@@ -2041,7 +2053,7 @@ impl<'a> FunctionTranslator<'a> {
                     });
                 }
                 _ => {
-                    self.emit_divisor_check(rhs, func);
+                    self.emit_divisor_check(expr, rhs_id, rhs, func);
                     func.emit(Opcode::IDiv {
                         dst,
                         a: lhs,
@@ -2057,7 +2069,7 @@ impl<'a> FunctionTranslator<'a> {
                     unreachable!("type {:?} not supported for modulo", ty)
                 }
                 _ => {
-                    self.emit_divisor_check(rhs, func);
+                    self.emit_divisor_check(expr, rhs_id, rhs, func);
                     func.emit(Opcode::IRem {
                         dst,
                         a: lhs,

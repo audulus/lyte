@@ -125,6 +125,7 @@ pub mod trap {
     pub const ASSERTION_FAILED: u64 = 3;
     pub const INDEX_OUT_OF_BOUNDS: u64 = 4;
     pub const REQUIRE_FAILED: u64 = 5;
+    pub const DIVISION_BY_ZERO: u64 = 6;
 }
 
 // ============ Assembly entry point ============
@@ -229,15 +230,6 @@ impl VM {
     /// dispatch loop that pins VM state in callee-saved registers.
     pub fn run_asm(&mut self, program: &VMProgram) -> i64 {
         let linked = LinkedProgram::from_program(program);
-        // CHECK_INDEX has a handler; CHECK_NON_ZERO (checked mode only)
-        // doesn't.
-        debug_assert!(
-            !program.functions.iter().flat_map(|f| &f.code).any(|op| matches!(
-                op,
-                crate::opcode::Opcode::CheckNonZero { .. }
-            )),
-            "the ARM64 interpreter can't run checked-mode programs: use VM::run"
-        );
 
         // Initialize VM state
         self.current_func = program.entry;
@@ -311,10 +303,14 @@ impl VM {
             trap::ASSERTION_FAILED => Some("assertion failed"),
             trap::INDEX_OUT_OF_BOUNDS => Some("index out of bounds"),
             trap::REQUIRE_FAILED => Some("require clause failed"),
+            trap::DIVISION_BY_ZERO => Some("division by zero"),
             _ => Some("unknown trap"),
         };
-        self.trap_site = matches!(ctx.trap_reason, trap::INDEX_OUT_OF_BOUNDS | trap::REQUIRE_FAILED)
-            .then_some(ctx.trap_site as u32);
+        self.trap_site = matches!(
+            ctx.trap_reason,
+            trap::INDEX_OUT_OF_BOUNDS | trap::REQUIRE_FAILED | trap::DIVISION_BY_ZERO
+        )
+        .then_some(ctx.trap_site as u32);
 
         result
     }
@@ -393,10 +389,14 @@ impl VM {
             trap::ASSERTION_FAILED => Some("assertion failed"),
             trap::INDEX_OUT_OF_BOUNDS => Some("index out of bounds"),
             trap::REQUIRE_FAILED => Some("require clause failed"),
+            trap::DIVISION_BY_ZERO => Some("division by zero"),
             _ => Some("unknown trap"),
         };
-        self.trap_site = matches!(ctx.trap_reason, trap::INDEX_OUT_OF_BOUNDS | trap::REQUIRE_FAILED)
-            .then_some(ctx.trap_site as u32);
+        self.trap_site = matches!(
+            ctx.trap_reason,
+            trap::INDEX_OUT_OF_BOUNDS | trap::REQUIRE_FAILED | trap::DIVISION_BY_ZERO
+        )
+        .then_some(ctx.trap_site as u32);
 
         result
     }

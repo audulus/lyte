@@ -289,9 +289,9 @@ pub unsafe extern "C" fn lyte_compiler_set_init_entry(
 /// default). See docs/CHECKED_INDEXING.md. A failed check stops the call
 /// like a failed assert, with TRAP_INDEX_OUT_OF_BOUNDS. Proven indices get
 /// no check. A `require` clause the checker can't prove at a call is checked
-/// on entry to the function instead (TRAP_REQUIRE_FAILED). Other safety
-/// errors, such as an unproven divisor, are still errors. Call before
-/// lyte_compiler_check or
+/// on entry to the function instead (TRAP_REQUIRE_FAILED), and an integer
+/// divisor it can't prove non-zero is checked before the division
+/// (TRAP_DIVISION_BY_ZERO). Call before lyte_compiler_check or
 /// lyte_compiler_compile. Returns true on success.
 #[no_mangle]
 pub unsafe extern "C" fn lyte_compiler_set_dynamic_checks(
@@ -839,6 +839,7 @@ pub unsafe extern "C" fn lyte_program_get_trap(
         crate::cancel::TRAP_ASSERTION_FAILED => b"assertion failed\0",
         crate::cancel::TRAP_INDEX_OUT_OF_BOUNDS => b"index out of bounds\0",
         crate::cancel::TRAP_REQUIRE_FAILED => b"require clause failed\0",
+        crate::cancel::TRAP_DIVISION_BY_ZERO => b"division by zero\0",
         crate::cancel::TRAP_NONE => return ptr::null(),
         _ => b"unknown trap\0",
     };

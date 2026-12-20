@@ -261,13 +261,22 @@ impl<'a> Gen<'a> {
             // Variable reference — int only (20%)
             2..=4 => self.gen_int_var(vars),
 
-            // Binary arithmetic and bitwise ops (20%) — no division or
-            // shifts, to avoid safety errors and runaway magnitudes
+            // Binary arithmetic and bitwise ops (20%) — no shifts, to avoid
+            // runaway magnitudes, and division only with dynamic checks,
+            // which check a divisor the safety checker can't prove non-zero
             5..=7 => {
-                let ops = ["+", "-", "*", "&", "|", "~"];
+                let ops: &[&str] = if self.dynamic {
+                    &["+", "-", "*", "&", "|", "~", "/", "%"]
+                } else {
+                    &["+", "-", "*", "&", "|", "~"]
+                };
                 let op = ops[self.next() as usize % ops.len()];
                 let l = self.gen_expr(vars, has_func, depth - 1);
-                let r = self.gen_expr(vars, has_func, depth - 1);
+                let mut r = self.gen_expr(vars, has_func, depth - 1);
+                if (op == "/" || op == "%") && self.next() % 2 == 0 {
+                    // Zero about half the time, so divisor checks fire.
+                    r = format!("({} & 1)", r);
+                }
                 format!("({} {} {})", l, op, r)
             }
 

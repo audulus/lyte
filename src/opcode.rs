@@ -814,9 +814,11 @@ pub enum Opcode {
         site: u32,
     },
 
-    /// Trap with "division by zero" if `src` is zero.
+    /// Trap with "division by zero" if `src` is zero: an integer divisor
+    /// (checked mode, or dynamic checks). `site` as for `CheckIndex`.
     CheckNonZero {
         src: Reg,
+        site: u32,
     },
 
     /// Trap with "require clause failed" if `src` is zero: a `require`
@@ -1556,7 +1558,7 @@ impl Opcode {
             | Opcode::Assert { src }
             | Opcode::Putc { src }
             | Opcode::CheckRequire { src, .. }
-            | Opcode::CheckNonZero { src } => *src == reg,
+            | Opcode::CheckNonZero { src, .. } => *src == reg,
             Opcode::CheckIndex { idx, len, .. } => *idx == reg || *len == reg,
 
             Opcode::SinF32 { src, .. }
@@ -1857,7 +1859,7 @@ impl Opcode {
             | Opcode::Assert { src }
             | Opcode::Putc { src }
             | Opcode::CheckRequire { src, .. }
-            | Opcode::CheckNonZero { src } => {
+            | Opcode::CheckNonZero { src, .. } => {
                 if *src == old {
                     *src = new;
                 }
@@ -2222,7 +2224,7 @@ impl Opcode {
             | Opcode::Assert { src }
             | Opcode::Putc { src }
             | Opcode::CheckRequire { src, .. }
-            | Opcode::CheckNonZero { src } => f(*src),
+            | Opcode::CheckNonZero { src, .. } => f(*src),
             Opcode::CheckIndex { idx, len, .. } => {
                 f(*idx);
                 f(*len);
@@ -2535,7 +2537,7 @@ impl Opcode {
             | Opcode::Assert { src }
             | Opcode::Putc { src }
             | Opcode::CheckRequire { src, .. }
-            | Opcode::CheckNonZero { src } => {
+            | Opcode::CheckNonZero { src, .. } => {
                 *src = map[*src as usize];
             }
             Opcode::CheckIndex { idx, len, .. } => {

@@ -102,8 +102,9 @@ Nothing it proves reaches the backends.
   monomorphization and renaming, so the field comes along. The second checker
   run on specialized functions (in `specialize`) clears bits on those
   functions.
-- Other safety errors (unproven divisors, recursion when it's disallowed)
-  stay errors in dynamic mode until section 5 is decided.
+- Other safety errors (unproven f32x4 lane indices, recursion when it's
+  disallowed) stay errors in dynamic mode. Unproven divisors became runtime
+  checks in step 8.
 
 ## 2. Trap plumbing
 
@@ -192,7 +193,7 @@ prefer a per-script pragma over a host-only setting.
    below).
 7. `--verify-proofs` and the fuzzer changes. **Done** (see "Step 7 as
    built" below).
-8. Division by zero, once that decision is made.
+8. Division by zero. **Done**, as a trap (see "Step 8 as built" below).
 9. AOT support: the trap needs a helper the host links in.
 
 ## Step 2 as built
@@ -287,8 +288,8 @@ these back to the default mode's times.
   bounds error (`SafetyError::bounds`). In dynamic mode,
   `Compiler::report_safety_errors` moves those to `last_safety_hints`
   instead of failing the compile. Everything else stays an error: unproven
-  divisors, and recursion with `--no-recursion` (unproven `require`
-  clauses too, until step 5). f32x4 lane indices also stay errors,
+  divisors (until step 8), and recursion with `--no-recursion` (unproven
+  `require` clauses too, until step 5). f32x4 lane indices also stay errors,
   since they never get runtime checks.
 - **Output.** The CLI doesn't print hints. The LSP shows them as hints
   ("checked at runtime: ..."), but it never turns dynamic mode on yet, so
@@ -297,7 +298,8 @@ these back to the default mode's times.
 - **Tests.** The trap tests now use plain unproven indices, with no
   `assume`: they compile only in dynamic mode, and each bad index traps. A
   unit test checks that an unproven index is a hint in dynamic mode and an
-  error otherwise, and that an unproven divisor is an error either way.
+  error otherwise, and (until step 8) that an unproven divisor is an error
+  either way.
 - **What it means for the pro patches.** A guard around a direct `buf[i]`
   can now be deleted in a script that opts in. A guard around a call to a
   helper like `read_mem(buf, idx) require idx < buf.len` can't, until
@@ -402,6 +404,33 @@ Where it differs from section 4's sketch:
   programs the quick check rejects. Of 285 random dynamic-mode inputs, 124
   trapped, all alike on every backend. (The fuzz crate has no `cranelift`
   feature, so this target has never compared the Cranelift JIT.)
+
+## Step 8 as built
+
+Section 5's first option: in dynamic mode, an integer `/` or `%` whose
+divisor the checker can't prove non-zero is a hint, not an error, and gets
+a runtime check that traps with "division by zero" (`TRAP_DIVISION_BY_ZERO
+= 6`) at the divisor's location. Float division is unchanged (IEEE).
+
+- **Checker.** An unproven divisor's error is marked
+  `SafetyError::divisor`, and each integer division is recorded as a site
+  alongside the index sites, so a proven divisor gets no check
+  (`FuncDecl::proven_indices` holds both kinds of site).
+- **Backends.**
+  - JIT and LLVM: a compare and a branch to a cold trap helper, before the
+    divide (whose `MIN / -1` handling is unchanged).
+  - Register VM: checked mode's `CheckNonZero` op, now with a site word.
+    It's emitted for dynamic checks too, and the ARM64 interpreter now
+    implements it, so checked-mode division tests run there as well.
+  - Stack VM: a `check.divisor` op that reads the divisor in place before
+    `i32.div_s` / `div_u` / `rem`. Division isn't hot enough to need fused
+    checked twins.
+- **Fuzzing.** The differential fuzzer's dynamic mode generates `/` and
+  `%`, with the divisor masked to `(e & 1)` half the time so it's often
+  zero. Of 300 random dynamic-mode inputs, 60 trapped on division and 116 on
+  an index, alike on every backend. In the soundness fuzzer every program
+  now compiles in verify mode (unproven divisors no longer stop it), with
+  about 8 proven checks each, and in 3,000 programs none failed.
 
 ## Open questions
 

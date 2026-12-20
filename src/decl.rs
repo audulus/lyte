@@ -82,8 +82,8 @@ pub struct FuncDecl {
     /// a {fn_ptr, context} pair stored in the globals buffer.
     pub is_extern: bool,
 
-    /// The `ArrayIndex` expressions the safety checker proved in bounds,
-    /// sorted. Filled in only with dynamic checks (`Compiler::dynamic_checks`),
+    /// The `ArrayIndex` expressions the safety checker proved in bounds, and
+    /// the integer divisions whose divisor it proved non-zero, sorted. Filled in only with dynamic checks (`Compiler::dynamic_checks`),
     /// whose codegen skips the runtime check at these sites. Empty means
     /// nothing is known, so every index is checked.
     pub proven_indices: Vec<ExprID>,

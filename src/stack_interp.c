@@ -1317,6 +1317,19 @@ HANDLER(op_assert) {
     NEXT();
 }
 
+// Trap if the integer divisor on TOS is zero; leaves it there (dynamic
+// checks only).
+HANDLER(op_check_divisor) {
+    if (__builtin_expect(t0 == 0, 0)) {
+        ctx->error = "division by zero";
+        ctx->trap_reason = STACK_TRAP_DIVISION_BY_ZERO;
+        ctx->trap_pc = pc;
+        ctx->done = 1;
+        return; // Break the tail-call chain back to stack_interp_run.
+    }
+    NEXT();
+}
+
 // Pop a `require` clause's value; trap if it's false (dynamic checks only).
 HANDLER(op_check_require) {
     uint64_t holds = t0;

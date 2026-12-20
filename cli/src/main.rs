@@ -69,10 +69,11 @@ struct Args {
     #[clap(long)]
     no_recursion: bool,
 
-    /// Give array indices the safety checker can't prove in bounds a
-    /// runtime bounds check instead of rejecting them (see
+    /// Give array indices, `require` clauses and integer divisors the safety
+    /// checker can't prove a runtime check instead of rejecting them (see
     /// docs/CHECKED_INDEXING.md). A failed check stops the program with
-    /// "index out of bounds".
+    /// "index out of bounds", "require clause failed" or "division by
+    /// zero".
     #[clap(long)]
     dynamic_checks: bool,
 

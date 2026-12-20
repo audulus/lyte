@@ -335,11 +335,9 @@ pub(crate) mod tags {
     pub const PTR_ADD: u8 = 187;
     pub const PTR_MUL: u8 = 188;
     pub const PTR_ADD_IMM: u8 = 189; // ABC: A=dst, B=src, C=imm (i8)
-    // Checked mode and dynamic checks only (see `Opcode::CheckIndex`). The
-    // ARM64 interpreter implements CHECK_INDEX but not CHECK_NON_ZERO: run
-    // checked-mode programs on `VM::run`.
+    // Checked mode and dynamic checks only (see `Opcode::CheckIndex`).
     pub const CHECK_INDEX: u8 = 190; // AB+data: A=idx, B=len, next word=site
-    pub const CHECK_NON_ZERO: u8 = 191; // A: A=src
+    pub const CHECK_NON_ZERO: u8 = 191; // A+data: A=src, next word=site
     pub const CHECK_REQUIRE: u8 = 192; // A+data: A=src, next word=site (dynamic checks only)
 }
 
@@ -1049,7 +1047,11 @@ impl LinkedProgram {
                 ops.push(PackedOp::data(site));
                 return;
             }
-            Opcode::CheckNonZero { src } => PackedOp::abc(tags::CHECK_NON_ZERO, r(src), 0, 0),
+            Opcode::CheckNonZero { src, site } => {
+                ops.push(PackedOp::abc(tags::CHECK_NON_ZERO, r(src), 0, 0));
+                ops.push(PackedOp::data(site));
+                return;
+            }
             Opcode::CheckRequire { src, site } => {
                 ops.push(PackedOp::abc(tags::CHECK_REQUIRE, r(src), 0, 0));
                 ops.push(PackedOp::data(site));
@@ -2569,8 +2571,11 @@ impl VM {
                         }
                     }
                     tags::CHECK_NON_ZERO => {
+                        let site = (*ops.add(ip)).0;
+                        ip += 1;
                         if r!(op.a()) == 0 {
                             self.trap = Some("division by zero");
+                            self.trap_site = Some(site);
                             return 0;
                         }
                     }

@@ -177,6 +177,7 @@ extern "C" {
     fn op_putc();
     fn op_assert();
     fn op_check_require();
+    fn op_check_divisor();
     fn op_checked_slice_load32();
     fn op_checked_slice_store32();
     fn op_checked_slice_load32_f();
@@ -527,6 +528,7 @@ fn handler_for(op: &StackOp) -> *const () {
         StackOp::Putc => op_putc as *const (),
         StackOp::Assert => op_assert as *const (),
         StackOp::CheckRequire(_) => op_check_require as *const (),
+        StackOp::CheckDivisor(_) => op_check_divisor as *const (),
         StackOp::CheckedSliceLoad32(_) => op_checked_slice_load32 as *const (),
         StackOp::CheckedSliceStore32(_) => op_checked_slice_store32 as *const (),
         StackOp::CheckedSliceLoad32F(_) => op_checked_slice_load32_f as *const (),

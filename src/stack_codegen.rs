@@ -1527,7 +1527,7 @@ impl<'a> FunctionTranslator<'a> {
         op: Binop,
         lhs_id: ExprID,
         rhs_id: ExprID,
-        _expr: ExprID,
+        expr: ExprID,
         func: &mut StackFunction,
     ) {
         // Handle assignment specially.
@@ -1610,8 +1610,14 @@ impl<'a> FunctionTranslator<'a> {
             Binop::Div => match &*ty {
                 Type::Float32 => func.emit(StackOp::FDivF),
                 Type::Float64 => func.emit(StackOp::DDivD),
-                Type::UInt32 | Type::UInt8 => func.emit(StackOp::UDiv),
-                _ => func.emit(StackOp::IDiv),
+                Type::UInt32 | Type::UInt8 => {
+                    self.emit_divisor_check(expr, rhs_id, func);
+                    func.emit(StackOp::UDiv)
+                }
+                _ => {
+                    self.emit_divisor_check(expr, rhs_id, func);
+                    func.emit(StackOp::IDiv)
+                }
             },
             // Float `%` is lowered to a call to the stdlib's `__mod` before
             // codegen, so only integer operands reach here.
@@ -1619,7 +1625,10 @@ impl<'a> FunctionTranslator<'a> {
                 Type::Float32 | Type::Float64 | Type::Float32x4 => {
                     unreachable!("type {:?} not supported for modulo", ty)
                 }
-                _ => func.emit(StackOp::IRem),
+                _ => {
+                    self.emit_divisor_check(expr, rhs_id, func);
+                    func.emit(StackOp::IRem)
+                }
             },
             // Stack slots hold i32 values sign-extended and u32 values
             // zero-extended to 64 bits; and/or/xor preserve either form.
@@ -2977,6 +2986,19 @@ impl<'a> FunctionTranslator<'a> {
             _ => self.decl.arena.locs[site],
         };
         Some(self.add_check_site(crate::cancel::CheckSite { loc, proven }))
+    }
+
+    /// With the integer divisor `divisor_id` of the division `site` on TOS:
+    /// with dynamic checks, trap if it's zero, unless the safety checker
+    /// proved it isn't (and `verify_proofs` is off).
+    fn emit_divisor_check(&mut self, site: ExprID, divisor_id: ExprID, func: &mut StackFunction) {
+        let proven = self.decl.index_proven(site);
+        if !self.dynamic_checks || (proven && !self.verify_proofs) {
+            return;
+        }
+        let loc = self.decl.arena.locs[divisor_id];
+        let site = self.add_check_site(crate::cancel::CheckSite { loc, proven });
+        func.emit(StackOp::CheckDivisor(site));
     }
 
     /// Record a runtime check and return its site: its index in the

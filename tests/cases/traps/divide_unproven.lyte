@@ -1,0 +1,25 @@
+// args: --dynamic-checks
+// With dynamic checks, an integer division whose divisor the safety
+// checker can't prove non-zero compiles, and traps if the divisor is zero:
+// for `/` and `%`, signed and unsigned.
+//
+// expected stdout:
+// compilation successful
+// 3
+// 1
+// 2
+//
+// expected stderr:
+// trap: division by zero at ../tests/cases/traps/divide_unproven.lyte:17:35
+
+div(a: i32, b: i32) -> i32 { a / b }
+rem(a: u32, b: u32) -> u32 { a % b }
+umod(a: i32, b: i32) -> i32 { a % b }
+
+main {
+    print(div(7, 2))
+    print(rem(7 as u32, 3 as u32) as i32)
+    print(umod(8, 3))
+    print(umod(1, 0))
+    print(99)
+}

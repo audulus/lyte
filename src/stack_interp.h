@@ -25,6 +25,7 @@ typedef bool (*CancelCallback)(void* user_data);
 #define STACK_TRAP_ASSERTION_FAILED    3u
 #define STACK_TRAP_INDEX_OUT_OF_BOUNDS 4u
 #define STACK_TRAP_REQUIRE_FAILED      5u
+#define STACK_TRAP_DIVISION_BY_ZERO    6u
 
 // Instruction encoding: 32 bytes (4 x u64).
 // [0] handler function pointer

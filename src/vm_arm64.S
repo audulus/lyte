@@ -63,6 +63,7 @@
 .set TRAP_ASSERTION_FAILED,    3
 .set TRAP_INDEX_OUT_OF_BOUNDS, 4
 .set TRAP_REQUIRE_FAILED,      5
+.set TRAP_DIVISION_BY_ZERO,    6
 
 // Maximum call stack depth (must match MAX_CALL_DEPTH in vm_arm64.rs).
 .set MAX_CALL_DEPTH,      4096
@@ -1600,6 +1601,25 @@ Lindex_out_of_bounds:
     b       Lexit
 
 // =============================================================================
+// 191: CHECK_NON_ZERO — trap unless regs[A] != 0 (an integer divisor)
+// A+data: A=src, next word=site
+// =============================================================================
+Lop_check_non_zero:
+    extract_a w0
+    ldr     x2, [x20, x0, lsl #3]
+    ldr     w4, [x19, x21, lsl #2]      // site from next word
+    add     x21, x21, #1
+    cbz     x2, Lcheck_non_zero_failed
+    next
+Lcheck_non_zero_failed:
+    // Decoded by run_asm into vm.trap = "division by zero".
+    str     x4, [x24, #CTX_TRAP_SITE]
+    mov     x0, #TRAP_DIVISION_BY_ZERO
+    str     x0, [x24, #CTX_TRAP_REASON]
+    mov     x0, #0
+    b       Lexit
+
+// =============================================================================
 // 192: CHECK_REQUIRE — trap unless regs[A] != 0 (a `require` clause)
 // =============================================================================
 Lop_check_require:
@@ -2490,7 +2510,7 @@ Ljump_table:
     .quad Lop_ptr_mul           // 188: PTR_MUL
     .quad Lop_ptr_add_imm       // 189: PTR_ADD_IMM
     .quad Lop_check_index       // 190: CHECK_INDEX
-    .quad 0                     // 191: CHECK_NON_ZERO (checked mode; no handler)
+    .quad Lop_check_non_zero    // 191: CHECK_NON_ZERO
     .quad Lop_check_require     // 192: CHECK_REQUIRE
     // 193-255: invalid
     .fill 63, 8, 0             // will be Lop_invalid pointers

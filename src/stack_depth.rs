@@ -364,6 +364,9 @@ pub fn stack_delta(op: &StackOp) -> i32 {
         | StackOp::Atan2F64D
         | StackOp::PrintF64D => 0,
 
+        // Reads the divisor in place.
+        StackOp::CheckDivisor(_) => 0,
+
         // Bounds-checked indexing. The F fused variants read their operands
         // from locals and push or pop only the float window.
         StackOp::CheckedFusedAddrGetSliceLoad32F(_, _, _)

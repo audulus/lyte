@@ -67,6 +67,9 @@ pub const TRAP_INDEX_OUT_OF_BOUNDS: u32 = 4;
 /// A `require` clause checked on entry to a function was false (only with
 /// `Compiler::dynamic_checks`).
 pub const TRAP_REQUIRE_FAILED: u32 = 5;
+/// An integer divisor checked at runtime was zero (dynamic checks, or the
+/// register VM's checked mode).
+pub const TRAP_DIVISION_BY_ZERO: u32 = 6;
 
 /// Cancel callback type: returns true to cancel execution.
 pub type CancelCallback = unsafe extern "C" fn(user_data: *mut u8) -> bool;
@@ -142,7 +145,7 @@ impl CheckSites {
 
 /// The trap reason code for a register-VM trap message (`VM::trap`), so a
 /// host reads the same codes from every backend. A message with no code of
-/// its own (checked mode's "division by zero") maps to `None`.
+/// its own maps to `None`.
 pub fn trap_reason_for_message(message: &str) -> Option<u32> {
     match message {
         "cancelled" => Some(TRAP_CANCELLED),
@@ -150,6 +153,7 @@ pub fn trap_reason_for_message(message: &str) -> Option<u32> {
         "assertion failed" => Some(TRAP_ASSERTION_FAILED),
         "index out of bounds" => Some(TRAP_INDEX_OUT_OF_BOUNDS),
         "require clause failed" => Some(TRAP_REQUIRE_FAILED),
+        "division by zero" => Some(TRAP_DIVISION_BY_ZERO),
         _ => None,
     }
 }
@@ -191,6 +195,7 @@ pub fn trap_reason_message(reason: u32) -> Option<&'static str> {
         TRAP_ASSERTION_FAILED => Some("assertion failed"),
         TRAP_INDEX_OUT_OF_BOUNDS => Some("index out of bounds"),
         TRAP_REQUIRE_FAILED => Some("require clause failed"),
+        TRAP_DIVISION_BY_ZERO => Some("division by zero"),
         _ => Some("unknown trap"),
     }
 }

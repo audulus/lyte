@@ -88,9 +88,9 @@ bool lyte_compiler_set_init_entry(LyteCompiler* compiler, const char* name);
 /// gets a runtime bounds check (`enabled`) or is a compile error (the
 /// default). A failed check stops the call like a failed assert. Proven
 /// indices get no check. A `require` clause the checker can't prove at a
-/// call is checked on entry to the function instead. Other safety errors,
-/// such as an unproven divisor, are still errors. Call before
-/// lyte_compiler_check or lyte_compiler_compile.
+/// call is checked on entry to the function instead, and an integer divisor
+/// it can't prove non-zero is checked before the division ("division by
+/// zero"). Call before lyte_compiler_check or lyte_compiler_compile.
 /// Returns true on success.
 bool lyte_compiler_set_dynamic_checks(LyteCompiler* compiler, bool enabled);
 

@@ -470,6 +470,9 @@ pub struct SafetyError {
     /// checks (`Compiler::dynamic_checks`) that's a hint, not an error: the
     /// index gets a runtime check instead.
     pub bounds: bool,
+    /// An integer divisor that wasn't proven non-zero. With dynamic checks
+    /// that's a hint, not an error: the division gets a runtime check.
+    pub divisor: bool,
     /// For a `require` clause that couldn't be proved at a call, the
     /// function called and the clause (an expression in its arena). With
     /// dynamic checks that's a hint, not an error: the function checks the
@@ -934,9 +937,9 @@ pub struct SafetyChecker {
 
     pub errors: Vec<SafetyError>,
 
-    /// Every array or slice index the checker visited for real: the
-    /// function, the `ArrayIndex` expression, and whether it was proven in
-    /// bounds there. Kept in step with `errors` (dry runs and `eval_pure`
+    /// Every array or slice index and integer division the checker visited
+    /// for real: the function, the `ArrayIndex` or division expression, and
+    /// whether it was proven in bounds, or the divisor non-zero, there. Kept in step with `errors` (dry runs and `eval_pure`
     /// truncate both), so a site is proven if every visit that counts proved
     /// it. See `proven_indices`.
     index_sites: Vec<(Name, ExprID, bool)>,
@@ -1673,6 +1676,7 @@ impl SafetyChecker {
                     self.push_index_error(&mut failed, checkable, SafetyError {
                         location: decl.arena.locs[expr],
                         bounds: false,
+                        divisor: false,
                         require_of: None,
                         message: format!("couldn't prove index is >= 0"),
                         known,
@@ -1707,6 +1711,7 @@ impl SafetyChecker {
                             self.push_index_error(&mut failed, checkable, SafetyError {
                                 location: decl.arena.locs[expr],
                                 bounds: false,
+                                divisor: false,
                                 require_of: None,
                                 message: format!("couldn't prove index is less than array length"),
                                 known,
@@ -1747,6 +1752,7 @@ impl SafetyChecker {
                             self.push_index_error(&mut failed, checkable, SafetyError {
                                 location: decl.arena.locs[expr],
                                 bounds: false,
+                                divisor: false,
                                 require_of: None,
                                 message: format!("couldn't prove index is less than array length"),
                                 known,
@@ -1787,6 +1793,7 @@ impl SafetyChecker {
                         self.push_index_error(&mut failed, checkable, SafetyError {
                             location: decl.arena.locs[expr],
                             bounds: false,
+                            divisor: false,
                             require_of: None,
                             message: format!("couldn't prove index is less than slice length"),
                             known,
@@ -1803,6 +1810,7 @@ impl SafetyChecker {
                         self.push_error(SafetyError {
                             location: decl.arena.locs[expr],
                             bounds: false,
+                            divisor: false,
                             require_of: None,
                             message: format!("couldn't prove index is less than 4"),
                             known,
@@ -1893,7 +1901,14 @@ impl SafetyChecker {
                         let ty = decl.types[*rhs];
                         let is_int =
                             matches!(*ty, Type::Int32 | Type::UInt32 | Type::Int8 | Type::UInt8);
-                        if is_int && !rhs_range.excludes_zero() {
+                        let unproven = is_int && !rhs_range.excludes_zero();
+                        if is_int {
+                            // Like an index site (see `index_sites`): with
+                            // dynamic checks an unproven division is checked.
+                            let proven = !unproven || self.contradictory();
+                            self.index_sites.push((decl.name, expr, proven));
+                        }
+                        if unproven {
                             let mut known = self.expr_facts(*rhs, rhs_range, decl, decls);
                             if !known.is_empty() {
                                 let label = decl.arena[*rhs].pretty_print(&decl.arena, 0);
@@ -1902,6 +1917,7 @@ impl SafetyChecker {
                             self.push_error(SafetyError {
                                 location: decl.arena.locs[expr],
                                 bounds: false,
+                                divisor: true,
                                 require_of: None,
                                 message: format!("couldn't prove divisor is non-zero"),
                                 known,
@@ -3298,6 +3314,7 @@ impl SafetyChecker {
                 self.push_error(SafetyError {
                     location: caller.arena.locs[call_expr],
                     bounds: false,
+                    divisor: false,
                     require_of: Some((callee.name, req)),
                     message: msg,
                     known,
@@ -4278,6 +4295,7 @@ impl SafetyChecker {
                 self.push_error(SafetyError {
                     location: loc,
                     bounds: false,
+                    divisor: false,
                     require_of: None,
                     message: format!("--no-recursion: {} is recursive", desc),
                     known: vec![],
@@ -4290,6 +4308,7 @@ impl SafetyChecker {
                     self.push_error(SafetyError {
                         location: loc,
                         bounds: false,
+                        divisor: false,
                         require_of: None,
                         message: format!(
                             "--no-recursion: {} participates in a recursive cycle [{}]",

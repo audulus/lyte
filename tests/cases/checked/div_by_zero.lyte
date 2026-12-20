@@ -6,7 +6,7 @@
 // 1
 //
 // expected stderr:
-// trap: division by zero
+// trap: division by zero at <prelude>:16:16
 
 var n: i32
 assume n >= 5 && n < 8

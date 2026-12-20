@@ -854,10 +854,11 @@ pub struct Compiler {
     /// When true, an array or slice index the safety checker can't prove in
     /// bounds gets a runtime bounds check instead of being a compile error,
     /// and proven ones get none; a `require` clause it can't prove at a call
-    /// is checked when the function is entered (both are listed in
-    /// `last_safety_hints`; see docs/CHECKED_INDEXING.md). Other safety
-    /// errors, such as an unproven divisor, are still errors. Not supported
-    /// by AOT.
+    /// is checked when the function is entered, and an integer divisor it
+    /// can't prove non-zero is checked before the division (all are listed
+    /// in `last_safety_hints`; see docs/CHECKED_INDEXING.md). Other safety
+    /// errors, such as an unproven f32x4 lane index, are still errors. Not
+    /// supported by AOT.
     pub dynamic_checks: bool,
     /// With dynamic checks, keep the runtime checks the safety checker proved
     /// can't fail too, and report one that does as the checker's mistake
@@ -1332,13 +1333,13 @@ impl Compiler {
     }
 
     /// Records and prints the safety checker's `errors`; returns false if any
-    /// is an error. With dynamic checks, an unproven array or slice index, or
-    /// `require` clause at a call, isn't one: it goes to
+    /// is an error. With dynamic checks, an unproven array or slice index,
+    /// integer divisor, or `require` clause at a call, isn't one: it goes to
     /// `last_safety_hints`, unprinted, since it's checked at runtime.
     fn report_safety_errors(&mut self, errors: Vec<SafetyError>) -> bool {
         let mut ok = true;
         for err in errors {
-            if self.dynamic_checks && (err.bounds || err.require_of.is_some()) {
+            if self.dynamic_checks && (err.bounds || err.divisor || err.require_of.is_some()) {
                 self.last_safety_hints.push(err);
                 continue;
             }
@@ -2321,8 +2322,8 @@ mod tests {
         assert_eq!(vm.trap, None);
     }
 
-    /// With dynamic checks, an index the checker can't prove is a hint, not
-    /// an error, and keeps its runtime check; other safety errors stay.
+    /// With dynamic checks, an index or divisor the checker can't prove is a
+    /// hint, not an error, and gets a runtime check; f32x4 lanes stay errors.
     #[test]
     fn dynamic_checks_turn_unproven_indices_into_hints() {
         let check = |code: &str, dynamic: bool| {
@@ -2350,10 +2351,16 @@ mod tests {
         assert_eq!(count_checks(&vm), (1, 0));
 
         let divide = "f(a: i32, b: i32) -> i32 { a / b }\nmain { print(f(1, 1)) }\n";
-        let (ok, compiler) = check(divide, true);
+        let (ok, compiler) = check(divide, false);
         assert!(!ok);
         assert_eq!(compiler.last_safety_errors.len(), 1);
-        assert!(compiler.last_safety_hints.is_empty());
+        let (ok, mut compiler) = check(divide, true);
+        assert!(ok, "{:?}", compiler.last_errors);
+        assert_eq!(compiler.last_safety_hints.len(), 1);
+        assert!(compiler.last_safety_hints[0].divisor);
+        compiler.specialize().expect("specialize failed");
+        let vm = compiler.compile_vm().expect("VM compile failed");
+        assert_eq!(count_checks(&vm), (0, 1));
 
         // No backend checks an f32x4 lane at runtime, so it stays an error.
         let lane = "lane(i: i32) -> f32 { let v = f32x4(1.0, 2.0, 3.0, 4.0)\n v[i] }\nmain { print(lane(1) as i32) }\n";

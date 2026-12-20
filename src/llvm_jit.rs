@@ -51,6 +51,15 @@ unsafe extern "C" fn llvm_lyte_index_trap(globals: *mut u8, site: u32) {
     longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
 }
 
+/// Called when an integer divisor checked at runtime is zero (only emitted
+/// with dynamic checks). Same trap path as the assert helper.
+unsafe extern "C" fn llvm_lyte_div_trap(globals: *mut u8, site: u32) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_DIVISION_BY_ZERO;
+    crate::cancel::write_trap_site(globals, Some(site));
+    longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
+}
+
 /// Called when a `require` clause checked on entry is false (only emitted
 /// with dynamic checks). Same trap path as the assert helper.
 unsafe extern "C" fn llvm_lyte_require_trap(globals: *mut u8, site: u32) {
@@ -1555,16 +1564,64 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
         self.builder().position_at_end(cont_bb);
     }
 
+    /// With dynamic checks on, for an integer division `site` whose divisor
+    /// the safety checker didn't prove non-zero (or did, with
+    /// `verify_proofs`), call llvm_lyte_div_trap if `divisor` (the expression
+    /// `divisor_id`) is zero.
+    fn emit_divisor_check(
+        &mut self,
+        divisor: BasicValueEnum<'ctx>,
+        ty: TypeID,
+        site: ExprID,
+        divisor_id: ExprID,
+        decl: &FuncDecl,
+    ) {
+        use crate::Type;
+        if !self.state.dynamic_checks
+            || !matches!(*ty, Type::Int32 | Type::UInt32 | Type::Int8 | Type::UInt8)
+        {
+            return;
+        }
+        let proven = decl.index_proven(site);
+        if proven && !self.state.verify_proofs {
+            return;
+        }
+        let check = crate::cancel::CheckSite { loc: decl.arena.locs[divisor_id], proven };
+        self.emit_nonzero_check(
+            divisor.into_int_value(),
+            check,
+            "__llvm_lyte_div_trap",
+            llvm_lyte_div_trap as *const () as usize,
+        );
+    }
+
     /// Call llvm_lyte_require_trap (which longjmps out) unless the `require`
     /// clause value `holds` is non-zero.
     fn emit_require_check(&mut self, holds: IntValue<'ctx>, check: crate::cancel::CheckSite) {
-        let zero = holds.get_type().const_zero();
+        self.emit_nonzero_check(
+            holds,
+            check,
+            "__llvm_lyte_require_trap",
+            llvm_lyte_require_trap as *const () as usize,
+        );
+    }
+
+    /// Call the trap helper `trap_name` (at `trap_addr`, taking the globals
+    /// pointer and `check`'s site; it longjmps out) if `value` is zero.
+    fn emit_nonzero_check(
+        &mut self,
+        value: IntValue<'ctx>,
+        check: crate::cancel::CheckSite,
+        trap_name: &str,
+        trap_addr: usize,
+    ) {
+        let zero = value.get_type().const_zero();
         let failed = self
             .builder()
-            .build_int_compare(IntPredicate::EQ, holds, zero, "require_failed")
+            .build_int_compare(IntPredicate::EQ, value, zero, "check_failed")
             .unwrap();
-        let trap_bb = self.append_bb("require_trap");
-        let cont_bb = self.append_bb("require_ok");
+        let trap_bb = self.append_bb("check_trap");
+        let cont_bb = self.append_bb("check_ok");
         self.builder()
             .build_conditional_branch(failed, trap_bb, cont_bb)
             .unwrap();
@@ -1576,11 +1633,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             .fn_type(&[self.ptr_ty().into(), self.i32_ty().into()], false);
         let site = self.state.check_sites.add(check);
         let site = self.i32_ty().const_int(site as u64, false);
-        let trap_fn = self.state.get_or_declare_extern(
-            "__llvm_lyte_require_trap",
-            trap_ty,
-            llvm_lyte_require_trap as *const () as usize,
-        );
+        let trap_fn = self.state.get_or_declare_extern(trap_name, trap_ty, trap_addr);
         for attr in ["cold", "noreturn"] {
             let kind = inkwell::attributes::Attribute::get_named_enum_kind_id(attr);
             trap_fn.add_attribute(
@@ -2265,7 +2318,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             }
             Expr::Binop(op, lhs_id, rhs_id) => {
                 let (op, lhs, rhs) = (*op, *lhs_id, *rhs_id);
-                self.translate_binop(op, lhs, rhs, decl)
+                self.translate_binop(op, lhs, rhs, expr, decl)
             }
             Expr::Unop(op, arg_id) => {
                 let (op, arg_id) = (*op, *arg_id);
@@ -2930,11 +2983,13 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
         }
     }
 
+    /// Translate the binary operation `expr`, `lhs_id op rhs_id`.
     fn translate_binop(
         &mut self,
         op: Binop,
         lhs_id: ExprID,
         rhs_id: ExprID,
+        expr: ExprID,
         decl: &FuncDecl,
     ) -> BasicValueEnum<'ctx> {
         match op {
@@ -3064,6 +3119,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
 
                 let lhs = self.translate_expr(lhs_id, decl);
                 let rhs = self.translate_expr(rhs_id, decl);
+                self.emit_divisor_check(rhs, t, expr, rhs_id, decl);
                 match *t {
                     crate::Type::Float32 | crate::Type::Float64 => self
                         .builder()
@@ -3097,6 +3153,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 let t = decl.types[lhs_id];
                 let lhs = self.translate_expr(lhs_id, decl);
                 let rhs = self.translate_expr(rhs_id, decl);
+                self.emit_divisor_check(rhs, t, expr, rhs_id, decl);
                 match *t {
                     // Float `%` is lowered to a call to the stdlib's `__mod`
                     // before codegen, so only integer operands reach here.

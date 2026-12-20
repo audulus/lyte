@@ -261,6 +261,9 @@ pub enum StackOp {
     /// Pop a `require` clause's value; trap with "require clause failed" if
     /// it's zero (dynamic checks only).
     CheckRequire(u32),
+    /// Trap with "division by zero" if TOS, an integer divisor, is zero.
+    /// Leaves the stack as it was (dynamic checks only).
+    CheckDivisor(u32),
 
     // === Bounds-checked indexing (emitted only with dynamic checks) ===
     //
@@ -748,6 +751,7 @@ impl StackOp {
     pub fn check_site(&self) -> Option<u32> {
         match *self {
             StackOp::CheckRequire(site)
+            | StackOp::CheckDivisor(site)
             | StackOp::CheckedSliceLoad32(site)
             | StackOp::CheckedSliceStore32(site)
             | StackOp::CheckedSliceLoad32F(site)
@@ -1000,6 +1004,7 @@ impl fmt::Display for StackOp {
             StackOp::Putc => write!(f, "debug.putc"),
             StackOp::Assert => write!(f, "debug.assert"),
             StackOp::CheckRequire(_) => write!(f, "check.require"),
+            StackOp::CheckDivisor(_) => write!(f, "check.divisor"),
             StackOp::CheckedSliceLoad32(_) => write!(f, "checked.slice.load32"),
             StackOp::CheckedSliceStore32(_) => write!(f, "checked.slice.store32"),
             StackOp::CheckedSliceLoad32F(_) => write!(f, "fw.checked.slice.load32"),

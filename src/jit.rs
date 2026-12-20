@@ -73,6 +73,16 @@ unsafe extern "C" fn lyte_index_trap(globals: *mut u8, site: u32) {
     longjmp(globals.add(JMPBUF_OFFSET), 1);
 }
 
+/// Called from JIT-generated code when an integer divisor checked at
+/// runtime is zero (only emitted with dynamic checks). `site` as for
+/// `lyte_index_trap`.
+unsafe extern "C" fn lyte_div_trap(globals: *mut u8, site: u32) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_DIVISION_BY_ZERO;
+    crate::cancel::write_trap_site(globals, Some(site));
+    longjmp(globals.add(JMPBUF_OFFSET), 1);
+}
+
 /// Called from JIT-generated code when a `require` clause checked on entry
 /// is false (only emitted with dynamic checks). `site` as for
 /// `lyte_index_trap`.
@@ -815,6 +825,33 @@ impl<'a> FunctionTranslator<'a> {
         self.builder.seal_block(continue_block);
     }
 
+    /// With dynamic checks on, for an integer division `site` whose divisor
+    /// the safety checker didn't prove non-zero (or did, with
+    /// `verify_proofs`), longjmp out via lyte_div_trap if the divisor
+    /// `divisor` (the expression `divisor_id`) is zero.
+    fn emit_divisor_check(
+        &mut self,
+        divisor: Value,
+        ty: &crate::Type,
+        site: ExprID,
+        divisor_id: ExprID,
+        decl: &FuncDecl,
+    ) {
+        use crate::types::Type;
+        if !self.dynamic_checks
+            || !matches!(ty, Type::Int32 | Type::UInt32 | Type::Int8 | Type::UInt8)
+        {
+            return;
+        }
+        let proven = decl.index_proven(site);
+        if proven && !self.verify_proofs {
+            return;
+        }
+        let nonzero = self.builder.ins().icmp_imm_s(IntCC::NotEqual, divisor, 0);
+        let check = crate::cancel::CheckSite { loc: decl.arena.locs[divisor_id], proven };
+        self.emit_check(nonzero, lyte_div_trap as *const (), check);
+    }
+
     /// With dynamic checks on, longjmp out via lyte_index_trap unless
     /// `idx` is below the length of `arr`: the array's static length, or the
     /// length field of the slice whose fat pointer `arr` is. The compare is
@@ -1066,7 +1103,7 @@ impl<'a> FunctionTranslator<'a> {
                 }
             }
             Expr::Binop(op, lhs_id, rhs_id) => {
-                self.translate_binop(*op, *lhs_id, *rhs_id, decl, decls)
+                self.translate_binop(*op, *lhs_id, *rhs_id, expr, decl, decls)
             }
             Expr::Unop(op, arg_id) => self.translate_unop(*op, *arg_id, decl, decls),
             Expr::Call(fn_id, arg_ids) => {
@@ -2459,11 +2496,13 @@ impl<'a> FunctionTranslator<'a> {
         self.builder.ins().ireduce(I8, result)
     }
 
+    /// Translate the binary operation `expr`, `lhs_id binop rhs_id`.
     fn translate_binop(
         &mut self,
         binop: Binop,
         lhs_id: ExprID,
         rhs_id: ExprID,
+        expr: ExprID,
         decl: &FuncDecl,
         decls: &crate::DeclTable,
     ) -> Value {
@@ -2519,6 +2558,7 @@ impl<'a> FunctionTranslator<'a> {
                 let lhs = self.translate_expr(lhs_id, decl, decls);
                 let rhs = self.translate_expr(rhs_id, decl, decls);
                 let t = decl.types[lhs_id];
+                self.emit_divisor_check(rhs, &t, expr, rhs_id, decl);
                 match *t {
                     crate::types::Type::Int32 | crate::types::Type::Int8 => {
                         // `sdiv` traps on `MIN / -1`. Lyte wraps, so that case
@@ -2545,6 +2585,7 @@ impl<'a> FunctionTranslator<'a> {
                 let lhs = self.translate_expr(lhs_id, decl, decls);
                 let rhs = self.translate_expr(rhs_id, decl, decls);
                 let t = decl.types[lhs_id];
+                self.emit_divisor_check(rhs, &t, expr, rhs_id, decl);
                 match *t {
                     crate::types::Type::Int32 | crate::types::Type::Int8 => {
                         // `srem` may trap on `MIN % -1`. Anything `% -1` is 0,

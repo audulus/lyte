@@ -1003,6 +1003,12 @@ impl StackVM {
                     }
                 }
 
+                StackOp::CheckDivisor(_) => {
+                    if self.peek() == 0 {
+                        self.error = Some("division by zero");
+                        return 0;
+                    }
+                }
                 StackOp::CheckRequire(_) => {
                     if self.pop() == 0 {
                         self.error = Some("require clause failed");
