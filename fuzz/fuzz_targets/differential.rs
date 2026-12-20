@@ -34,8 +34,8 @@ impl<'a> Gen<'a> {
 
         // Optionally emit a struct definition
         let has_struct = self.next() % 3 == 0;
+        let n_fields = (self.next() % 3 + 2) as usize; // 2-4 fields
         if has_struct {
-            let n_fields = (self.next() % 3 + 2) as usize; // 2-4 fields
             let mut fields = Vec::new();
             for j in 0..n_fields {
                 fields.push(format!("    f{}: i32", j));
@@ -45,8 +45,8 @@ impl<'a> Gen<'a> {
 
         // Optionally emit an enum definition
         let has_enum = self.next() % 3 == 0;
+        let n_variants = (self.next() % 3 + 2) as usize; // 2-4 variants
         if has_enum {
-            let n_variants = (self.next() % 3 + 2) as usize; // 2-4 variants
             let variants: Vec<String> = (0..n_variants)
                 .map(|j| format!("V{}", j))
                 .collect();
@@ -92,12 +92,11 @@ impl<'a> Gen<'a> {
             let name = "s0".to_string();
             main_lines.push(format!("    var {}: S", name));
             // Initialize fields
-            let n_fields = (self.next() % 3 + 2) as usize;
-            for j in 0..n_fields.min(4) {
+            for j in 0..n_fields {
                 let val = (self.next() % 200) as i32 - 100;
                 main_lines.push(format!("    {}.f{} = {}", name, j, self.format_int(val)));
             }
-            vars.push((name, VarType::Struct));
+            vars.push((name, VarType::Struct(n_fields)));
         }
 
         // Optionally declare an array
@@ -126,7 +125,6 @@ impl<'a> Gen<'a> {
 
         // Optionally declare an enum variable
         if has_enum {
-            let n_variants = (self.next() % 3 + 2) as usize;
             let name = "e0".to_string();
             let variant = self.next() as usize % n_variants;
             main_lines.push(format!("    var {}: E", name));
@@ -241,13 +239,16 @@ impl<'a> Gen<'a> {
             3 => {
                 let t = self.gen_simple_expr(depth - 1);
                 let e = self.gen_simple_expr(depth - 1);
-                format!("if a > b {{ {} }} else {{ {} }}", t, e)
+                format!("(if a > b {{ {} }} else {{ {} }})", t, e)
             }
             4 => { let v = (self.next() % 200) as i32 - 100; self.format_int(v) }
             _ => unreachable!(),
         }
     }
 
+    /// An i32 expression. `if` and block expressions come back
+    /// parenthesized: the parser only takes them as an operand, or as an
+    /// `if` condition, inside parentheses.
     fn gen_expr(&mut self, vars: &[(String, VarType)], has_func: bool, depth: u8) -> String {
         if depth == 0 {
             return self.gen_leaf(vars);
@@ -285,7 +286,7 @@ impl<'a> Gen<'a> {
                 let cond = self.gen_int_var(vars);
                 let t = self.gen_expr(vars, has_func, depth - 1);
                 let e = self.gen_expr(vars, has_func, depth - 1);
-                format!("if {} > 0 {{ {} }} else {{ {} }}", cond, t, e)
+                format!("(if {} > 0 {{ {} }} else {{ {} }})", cond, t, e)
             }
 
             // For-loop accumulator (5%)
@@ -293,20 +294,20 @@ impl<'a> Gen<'a> {
                 let bound = (self.next() % 6 + 1) as i32;
                 let step_expr = self.gen_expr(vars, has_func, depth - 1);
                 format!(
-                    "{{\n        var acc = 0\n        \
+                    "({{\n        var acc = 0\n        \
                      for i in 0 .. {} {{\n            \
                      acc = acc + {}\n        \
-                     }}\n        acc\n    }}",
+                     }}\n        acc\n    }})",
                     bound, step_expr
                 )
             }
 
             // Struct field access (5%)
             10 => {
-                if let Some((name, VarType::Struct)) =
-                    vars.iter().find(|(_, t)| matches!(t, VarType::Struct))
+                if let Some((name, VarType::Struct(n_fields))) =
+                    vars.iter().find(|(_, t)| matches!(t, VarType::Struct(_)))
                 {
-                    let field = self.next() as usize % 4;
+                    let field = self.next() as usize % n_fields;
                     format!("{}.f{}", name, field)
                 } else {
                     self.gen_literal()
@@ -336,23 +337,33 @@ impl<'a> Gen<'a> {
                 let limit = (self.next() % 5 + 1) as i32;
                 let step_expr = self.gen_expr(vars, has_func, depth - 1);
                 format!(
-                    "{{\n        var wc = 0\n        var wa = 0\n        \
+                    "({{\n        var wc = 0\n        var wa = 0\n        \
                      while wc < {} {{\n            \
                      wa = wa + {}\n            \
                      wc = wc + 1\n        \
-                     }}\n        wa\n    }}",
+                     }}\n        wa\n    }})",
                     limit, step_expr
                 )
             }
 
             // Comparison to int (5%)
             13 => {
+                // Half the time, test the enum variable against a variant.
+                if let Some((name, VarType::Enum(n_variants))) =
+                    vars.iter().find(|(_, t)| matches!(t, VarType::Enum(_)))
+                {
+                    if self.next() % 2 == 0 {
+                        let op = if self.next() % 2 == 0 { "==" } else { "!=" };
+                        let variant = self.next() as usize % n_variants;
+                        return format!("(if {} {} .V{} {{ 1 }} else {{ 0 }})", name, op, variant);
+                    }
+                }
                 let a = self.gen_expr(vars, has_func, depth - 1);
                 let b = self.gen_expr(vars, has_func, depth - 1);
                 let ops = ["==", "!=", "<", ">"];
                 let op = ops[self.next() as usize % ops.len()];
                 // Comparisons return bool; cast to int via if
-                format!("if {} {} {} {{ 1 }} else {{ 0 }}", a, op, b)
+                format!("(if {} {} {} {{ 1 }} else {{ 0 }})", a, op, b)
             }
 
             // Function call (only if has_func)
@@ -509,7 +520,7 @@ const FLOAT_KINDS: [FloatKind; 2] = [
 enum VarType {
     Int,
     Float(&'static str),
-    Struct,
+    Struct(usize),
     Array(usize),
     Enum(usize),
 }
