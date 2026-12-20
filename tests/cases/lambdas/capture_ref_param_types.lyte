@@ -1,0 +1,56 @@
+// skip-backend: llvm
+// Lambdas capturing reference parameters of float, array and struct type
+// share the referent with the caller. (LLVM captures the value; see #177.)
+//
+// expected stdout:
+// compilation successful
+// 35
+// 41
+// 5
+// 95
+
+struct S { x: f32, y: i32 }
+
+var F: f32
+var arr: [i32; 3]
+var s: S
+
+callf(f: i32 -> f32) -> f32 {
+    F = 2.5
+    f(0)
+}
+
+usef(p: &f32) -> f32 {
+    let g = |x| { p + 1.0 }
+    callf(g)
+}
+
+calla(f: i32 -> i32) -> i32 {
+    arr[1] = 40
+    f(1)
+}
+
+usea(q: &[i32; 3]) -> i32 {
+    let g = |i| { q[1] + i }
+    calla(g)
+}
+
+calls(f: i32 -> i32) -> i32 {
+    s.y = 5
+    f(0)
+}
+
+uses(r: &S) -> i32 {
+    let g = |i| {
+        r.x = 9.5
+        r.y + i
+    }
+    calls(g)
+}
+
+main {
+    print((usef(F) * 10.0) as i32)
+    print(usea(arr))
+    print(uses(s))
+    print((s.x * 10.0) as i32)
+}
