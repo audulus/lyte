@@ -417,6 +417,21 @@ processEP.call(globals: globals)  // run on audio thread
 
 Entry point handles are resolved once at compile time and called with zero overhead — no string lookups on the hot path.
 
+By default, an array index the safety checker can't prove in bounds is a compile error. Set `dynamicChecks` to compile it with a runtime bounds check instead (unproven `require` clauses and integer divisors are checked at runtime too). A call that traps — a failed check or assert, or cancellation — returns false, and `lastTrap(globals:)` says why and, for a failed check, where:
+
+```swift
+let compiler = LyteCompiler(entryPoints: ["process"])
+compiler.dynamicChecks = true
+let program = try compiler.compile(source: source, filename: "node.lyte")
+let globals = program.allocGlobals()
+if !program.entryPoint(named: "process")!.call(globals: globals),
+   let trap = program.lastTrap(globals: globals) {
+    print(trap.message, trap.line, trap.column)  // e.g. "index out of bounds" 3 12
+}
+```
+
+Read the trap before calling the program again, on any globals buffer: on some builds the trap is kept per program, not per buffer. See `docs/CHECKED_INDEXING.md`.
+
 On the JIT backends, Lyte locals live on the calling thread's stack. The compiler allows stack frames up to 1 MB, and all backends allow nested calls to use about 4 MB of frames in total before trapping. So call JIT entry points from a thread with a stack of at least 8 MB, which leaves margin for the host's own frames. A smaller stack can crash the process instead of trapping. The 512 KB default for secondary pthreads on macOS is far too small. The VM backends keep locals in their own preallocated 4 MB buffer and don't depend on the thread stack size.
 
 Compiling doesn't need a large thread stack: the compiler's entry points switch to their own 64 MB stack when less than 32 MB is left, so hosts and editors can check and compile from any thread. Brackets, blocks, unary operators and lambdas may nest at most 256 levels deep, counting the function body's braces; deeper nesting is a compile error. An `else if` chain may have at most 1,024 `else if`s (counting chains nested in its branches); a longer one is a compile error. Both limits also apply after macros are expanded into their call sites, so macros that invoke each other inside brackets or chains can't compose past them. A chain of operators like `a + b + c`, or of postfix calls, fields, indexing and casts like `x.a.b`, may have at most 1,024 operators (counting chains it sits in, such as an operand or argument of another chain); a longer one is a compile error. Like the others, it also applies after macro expansion.
