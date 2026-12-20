@@ -1395,13 +1395,40 @@ impl Checker {
         decls: &DeclTable,
         func_decl: &FuncDecl,
     ) -> Vec<usize> {
-        let mut positions = Vec::new();
-        let mut found_decl = false;
-
         if let Expr::Id(callee_name) = &func_decl.arena[callee] {
-            for d in decls.find(*callee_name) {
-                if let Decl::Func(fd) = d {
-                    found_decl = true;
+            let fds: Vec<&FuncDecl> = decls
+                .find(*callee_name)
+                .into_iter()
+                .filter_map(|d| match d {
+                    Decl::Func(fd) => Some(fd),
+                    _ => None,
+                })
+                .collect();
+
+            if !fds.is_empty() {
+                // Only the overloads the call can resolve to count (#207):
+                // those whose type unifies with the callee's solved type.
+                // A reference parameter unifies with its pointee, so this
+                // keeps a `&i32` overload for an `i32` argument. If the call
+                // still fits more than one (or, unexpectedly, none), take the
+                // union over the candidates: requiring an assignable argument
+                // wherever some candidate takes a reference is the sound choice.
+                let solved = self.types[callee].subst(&self.inst);
+                let fitting: Vec<&FuncDecl> = fds
+                    .iter()
+                    .copied()
+                    .filter(|fd| {
+                        // Fresh variables numbered far from any the checker
+                        // made, so they can't collide with the solved type's.
+                        let mut next_anon = usize::MAX / 2;
+                        let fty = fd.ty().fresh(&mut next_anon);
+                        unify_succeeds(solved, fty, &mut Instance::new())
+                    })
+                    .collect();
+                let candidates = if fitting.is_empty() { fds } else { fitting };
+
+                let mut positions = Vec::new();
+                for fd in candidates {
                     for (i, param) in fd.params.iter().enumerate() {
                         if let Some(ty) = param.ty {
                             if matches!(*ty, Type::Reference(_)) && !positions.contains(&i) {
@@ -1410,11 +1437,8 @@ impl Checker {
                         }
                     }
                 }
+                return positions;
             }
-        }
-
-        if found_decl {
-            return positions;
         }
 
         // Indirect call through a fat pointer. There is no declaration to
@@ -2675,5 +2699,29 @@ mod tests {
         let errors = check(s);
         // i is in scope inside the for body, so capturing it should be caught
         assert!(errors.len() >= 1);
+    }
+
+    #[test]
+    pub fn test_ref_arg_check_uses_resolved_generic_overload() {
+        // #207: the call resolves to the by-value overload, so its literal
+        // argument needn't be assignable, though the generic one takes `&T`.
+        // (A golden test can't cover this yet: the monomorph pass fails on
+        // it, #208.)
+        let s = "
+        set(x: f32, v: i32) { }
+        set<T>(x: &T, v: T) { x = v }
+        main { set(0.0, 5) }
+        ";
+        assert!(check(s).is_empty());
+
+        // This one resolves to the generic overload.
+        let s = "
+        set(x: f32, v: i32) { }
+        set<T>(x: &T, v: T) { x = v }
+        main { set(1, 2) }
+        ";
+        let errors = check(s);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "reference argument must be assignable");
     }
 }

@@ -1,0 +1,21 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_overload_literal_arg.lyte:19:10: reference argument must be assignable
+//         bump(1)
+//              ^
+// ❌ ../tests/cases/references/ref_overload_literal_arg.lyte:20:15: reference argument must be assignable
+//         add_to(1, 2)
+//                   ^
+
+// A call that resolves to the overload taking a reference still needs an
+// assignable argument there (#207).
+
+bump(x: &i32) { x = x + 1 }
+bump(x: f32) { }
+add_to(n: i32, acc: &i32) { acc = acc + n }
+add_to(n: f32, acc: f32) { }
+
+main {
+    bump(1)
+    add_to(1, 2)
+}
