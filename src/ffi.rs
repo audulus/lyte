@@ -349,12 +349,10 @@ pub struct LyteProgram {
     vm_program: VMProgram,
     linked: LinkedProgram,
     vm: VM,
-    /// The trap (reason, site) of the last call on each globals buffer
-    /// that trapped, keyed by the buffer's address. The register VM's
-    /// globals have no trap header, so lyte_program_get_trap reads this.
-    /// A mutex, since hosts may allocate buffers or read traps on another
-    /// thread while the audio thread calls the program.
-    traps: std::sync::Mutex<std::collections::HashMap<usize, (u32, Option<u32>)>>,
+    /// The size of the globals the VM uses, which start at offset 0. The
+    /// buffer's trap trailer (see `vm_trap_trailer_offset`) follows them.
+    vm_globals_size: usize,
+    /// The buffer size hosts allocate: `vm_globals_size` plus the trailer.
     globals_size: usize,
     globals_info: Vec<GlobalInfo>,
     entry_points: Vec<Option<EntryPointInfo>>,
@@ -369,6 +367,24 @@ pub struct LyteProgram {
 // which is always the case for iOS cross-builds). The cancel callback is
 // forwarded into the C interp's Ctx by lyte_entry_point_call and polled
 // at backward jumps.
+/// Where the register VM's globals buffer keeps the trap of its last call:
+/// after the VM's globals, which start at offset 0 and so leave no room for
+/// the header the other backends use. The trailer is a trap reason (u32)
+/// then a trap site (u32, 1 + the check's index, or 0), like the header's
+/// `TRAP_REASON_OFFSET` and `TRAP_SITE_OFFSET` slots. The VM never touches
+/// it: only lyte_entry_point_call writes it, and lyte_program_get_trap reads
+/// it. Keeping the trap in the buffer, rather than in a table on the
+/// program, means the call takes no lock and allocates nothing, and a
+/// buffer's trap can't outlive it.
+#[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
+fn vm_trap_trailer_offset(vm_globals_size: usize) -> usize {
+    vm_globals_size.next_multiple_of(8)
+}
+
+/// The size of the register VM's trap trailer.
+#[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
+const VM_TRAP_TRAILER_SIZE: usize = 8;
+
 #[cfg(all(not(feature = "llvm"), target_os = "ios"))]
 pub struct LyteProgram {
     backend: StackBackend,
@@ -475,7 +491,9 @@ pub unsafe extern "C" fn lyte_compiler_compile(ptr: *mut LyteCompiler) -> *mut L
         {
             match c.compiler.compile_vm() {
                 Ok(vm_program) => {
-                    let globals_size = vm_program.globals_size;
+                    let vm_globals_size = vm_program.globals_size;
+                    let globals_size =
+                        vm_trap_trailer_offset(vm_globals_size) + VM_TRAP_TRAILER_SIZE;
                     let globals_info = make_globals_info(0);
                     let linked = LinkedProgram::from_program(&vm_program);
                     let vm = VM::new();
@@ -494,7 +512,7 @@ pub unsafe extern "C" fn lyte_compiler_compile(ptr: *mut LyteCompiler) -> *mut L
                         vm_program,
                         linked,
                         vm,
-                        traps: Default::default(),
+                        vm_globals_size,
                         globals_size,
                         globals_info,
                         entry_points,
@@ -754,7 +772,7 @@ pub unsafe extern "C" fn lyte_entry_point_call(
                 .vm
                 .set_cancel_callback(Some(cb), program.cancel_userdata);
         }
-        let gs = program.globals_size;
+        let gs = program.vm_globals_size;
         #[cfg(target_arch = "aarch64")]
         {
             program.vm.call_with_external_globals_asm(
@@ -775,21 +793,22 @@ pub unsafe extern "C" fn lyte_entry_point_call(
                 gs,
             );
         }
-        // The register VM's globals have no trap header (they start at
-        // offset 0), so record the trap under this buffer for
-        // lyte_program_get_trap.
+        // Record the trap in the buffer's trailer for lyte_program_get_trap.
+        // Two plain stores: no lock, no allocation.
         let vm = &program.vm;
         let reason = match vm.trap {
             None if vm.cancelled => crate::cancel::TRAP_CANCELLED,
             None => crate::cancel::TRAP_NONE,
             Some(msg) => crate::cancel::trap_reason_for_message(msg).unwrap_or(u32::MAX),
         };
-        let mut traps = program.traps.lock().unwrap_or_else(|e| e.into_inner());
-        if reason == crate::cancel::TRAP_NONE {
-            traps.remove(&(globals as usize));
+        let site = if reason == crate::cancel::TRAP_NONE {
+            None
         } else {
-            traps.insert(globals as usize, (reason, vm.trap_site));
-        }
+            vm.trap_site
+        };
+        let trailer = globals.add(vm_trap_trailer_offset(gs));
+        ptr::write_unaligned(trailer as *mut u32, reason);
+        ptr::write_unaligned(trailer.add(4) as *mut u32, site.map_or(0, |s| s + 1));
         result = reason == crate::cancel::TRAP_NONE;
     }
 
@@ -868,20 +887,20 @@ pub unsafe extern "C" fn lyte_program_get_trap(
 
 /// The trap reason and check site of the last call on `globals`. The
 /// native backends and the stack VM keep them in the globals header; the
-/// register VM's globals have none, so the program keeps them per buffer.
+/// register VM keeps them in a trailer after its globals.
 unsafe fn last_trap(program: &LyteProgram, globals: *const u8) -> Option<(u32, Option<u32>)> {
     #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
     {
         if globals.is_null() {
             return None;
         }
-        let traps = program.traps.lock().unwrap_or_else(|e| e.into_inner());
-        Some(
-            traps
-                .get(&(globals as usize))
-                .copied()
-                .unwrap_or((crate::cancel::TRAP_NONE, None)),
-        )
+        let trailer = globals.add(vm_trap_trailer_offset(program.vm_globals_size));
+        let reason = ptr::read_unaligned(trailer as *const u32);
+        let site = match ptr::read_unaligned(trailer.add(4) as *const u32) {
+            0 => None,
+            n => Some(n - 1),
+        };
+        Some((reason, site))
     }
     #[cfg(any(feature = "llvm", target_os = "ios"))]
     {
@@ -941,15 +960,11 @@ pub unsafe extern "C" fn lyte_globals_alloc(ptr: *const LyteProgram) -> *mut u8 
         return ptr::null_mut();
     }
     let layout = std::alloc::Layout::from_size_align(size, 16).unwrap();
+    // Zeroed, so on the register VM the trap trailer reads as no trap.
     let mem = std::alloc::alloc_zeroed(layout);
-    // A new buffer may reuse a freed one's address: forget that one's trap.
-    #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
-    (*ptr)
-        .traps
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&(mem as usize));
-    // Initialize cancel counter.
+    // Initialize the cancel counter in the header. The register VM has no
+    // header: its globals start at offset 0, so leave them zeroed.
+    #[cfg(any(feature = "llvm", target_os = "ios"))]
     if !mem.is_null() {
         *(mem as *mut i32) = crate::cancel::CANCEL_CHECK_INTERVAL;
     }
@@ -1138,6 +1153,131 @@ mod tests {
             lyte_globals_free(a, size);
             lyte_globals_free(b, size);
             lyte_globals_free(never_called, size);
+            lyte_program_free(prog);
+            lyte_compiler_free(c);
+        }
+    }
+
+    /// Compile `source` with dynamic checks and a `main` entry point.
+    unsafe fn compile_checked_main(source: &str) -> (*mut LyteCompiler, *mut LyteProgram) {
+        let main = CString::new("main").unwrap();
+        let entries = [main.as_ptr()];
+        let c = lyte_compiler_new(entries.as_ptr(), 1);
+        assert!(lyte_compiler_set_dynamic_checks(c, true));
+        let src = CString::new(source).unwrap();
+        let fname = CString::new("trap.lyte").unwrap();
+        assert!(lyte_compiler_add_source(c, src.as_ptr(), fname.as_ptr()));
+        let prog = lyte_compiler_compile(c);
+        assert!(!prog.is_null());
+        (c, prog)
+    }
+
+    unsafe fn trap_message(prog: *const LyteProgram, g: *const u8) -> Option<String> {
+        let msg = lyte_program_get_trap(prog, g, ptr::null_mut(), ptr::null_mut());
+        (!msg.is_null()).then(|| CStr::from_ptr(msg).to_str().unwrap().to_owned())
+    }
+
+    /// A buffer at the address of a freed one that trapped doesn't report
+    /// that trap (#180), however it was allocated.
+    #[test]
+    fn get_trap_ignores_a_freed_buffer_at_the_same_address() {
+        unsafe {
+            let (c, prog) = compile_checked_main(
+                "get(s: [i32], i: i32) -> i32 { s[i] }\nmain {\n    var a: [i32; 2]\n    n = get(a, 2)\n}\nvar n: i32\n",
+            );
+            let size = lyte_program_get_globals_size(prog);
+
+            // Through lyte_globals_alloc.
+            let a = lyte_globals_alloc(prog);
+            assert!(!lyte_entry_point_call(prog, 0, a));
+            assert_eq!(trap_message(prog, a).as_deref(), Some("index out of bounds"));
+            lyte_globals_free(a, size);
+            let b = lyte_globals_alloc(prog);
+            assert_eq!(trap_message(prog, b), None, "b at {:p}, a was at {:p}", b, a);
+            lyte_globals_free(b, size);
+
+            // A host's own zeroed buffer, reused in place: exactly the same
+            // address, as with Swift's old 1-byte buffer for no globals.
+            let mut host = vec![0u8; size];
+            assert!(!lyte_entry_point_call(prog, 0, host.as_mut_ptr()));
+            assert_eq!(trap_message(prog, host.as_ptr()).as_deref(), Some("index out of bounds"));
+            host.fill(0);
+            assert_eq!(trap_message(prog, host.as_ptr()), None);
+
+            lyte_program_free(prog);
+            lyte_compiler_free(c);
+        }
+    }
+
+    /// A program with no globals still gets a buffer from
+    /// lyte_globals_alloc, and its traps are reported per buffer.
+    #[test]
+    fn get_trap_works_for_a_program_with_no_globals() {
+        unsafe {
+            let (c, prog) = compile_checked_main(
+                "get(s: [i32], i: i32) -> i32 { s[i] }\nmain {\n    var a: [i32; 2]\n    let n = get(a, 2)\n}\n",
+            );
+            assert_eq!(lyte_program_get_globals_count(prog), 0);
+            let size = lyte_program_get_globals_size(prog);
+            assert!(size > 0);
+            let a = lyte_globals_alloc(prog);
+            let b = lyte_globals_alloc(prog);
+            assert!(!a.is_null() && !b.is_null());
+            assert_eq!(trap_message(prog, a), None);
+            assert!(!lyte_entry_point_call(prog, 0, a));
+            assert_eq!(trap_message(prog, a).as_deref(), Some("index out of bounds"));
+            let (mut line, mut column) = (0, 0);
+            assert!(!lyte_program_get_trap(prog, a, &mut line, &mut column).is_null());
+            assert_eq!((line, column), (1, 34));
+            assert_eq!(trap_message(prog, b), None);
+            lyte_globals_free(a, size);
+            lyte_globals_free(b, size);
+            lyte_program_free(prog);
+            lyte_compiler_free(c);
+        }
+    }
+
+    /// The trap state lives in the globals buffer and nowhere else, so
+    /// recording it on a call needs no lock or allocation (#179): a byte
+    /// copy of a trapped buffer reports the same trap, and the program has
+    /// no other place to keep one.
+    #[test]
+    fn trap_state_lives_only_in_the_globals_buffer() {
+        unsafe {
+            let (c, prog) = compile_checked_main(
+                "get(s: [i32], i: i32) -> i32 { s[i] }\nmain {\n    var a: [i32; 2]\n    n = get(a, 2)\n}\nvar n: i32\n",
+            );
+            let size = lyte_program_get_globals_size(prog);
+            let a = lyte_globals_alloc(prog);
+            assert!(!lyte_entry_point_call(prog, 0, a));
+            let copy = lyte_globals_alloc(prog);
+            ptr::copy_nonoverlapping(a, copy, size);
+            assert_eq!(trap_message(prog, copy).as_deref(), Some("index out of bounds"));
+            let (mut line, mut column) = (0, 0);
+            assert!(!lyte_program_get_trap(prog, copy, &mut line, &mut column).is_null());
+            assert_eq!((line, column), (1, 34));
+            lyte_globals_free(a, size);
+            lyte_globals_free(copy, size);
+            lyte_program_free(prog);
+            lyte_compiler_free(c);
+        }
+    }
+
+    /// lyte_globals_alloc's buffer is zeroed where the program's globals
+    /// are: on the register VM they start at offset 0, where the other
+    /// backends keep the cancel counter.
+    #[test]
+    fn globals_alloc_leaves_the_programs_globals_zeroed() {
+        unsafe {
+            let (c, prog) = compile_checked_main("var n: i32\nvar m: i32\nmain { m = n }\n");
+            let g = lyte_globals_alloc(prog);
+            for k in 0..lyte_program_get_globals_count(prog) {
+                let offset = lyte_program_get_global_offset(prog, k);
+                let size = lyte_program_get_global_size(prog, k);
+                let bytes = std::slice::from_raw_parts(g.add(offset), size);
+                assert!(bytes.iter().all(|&b| b == 0), "global {} is {:?}", k, bytes);
+            }
+            lyte_globals_free(g, lyte_program_get_globals_size(prog));
             lyte_program_free(prog);
             lyte_compiler_free(c);
         }

@@ -114,7 +114,8 @@ public final class Program {
         lyte_program_free(handle)
     }
 
-    /// Size of the globals buffer in bytes.
+    /// Size of the globals buffer in bytes. It includes space the library
+    /// reserves for cancellation and trap state, so it's never 0.
     public var globalsSize: Int {
         lyte_program_get_globals_size(handle)
     }
@@ -175,9 +176,11 @@ public final class Program {
     /// After `EntryPoint.call` returns false: why the last call on `globals`
     /// stopped, or nil if it didn't trap. For a failed bounds or `require`
     /// check (with `LyteCompiler.dynamicChecks`), `line` and `column` give the
-    /// check's source location; otherwise they're 0. The trap is kept per
-    /// globals buffer, so a call on another buffer doesn't change it; the next
-    /// call on `globals` replaces it.
+    /// check's source location; otherwise they're 0. The trap is kept in the
+    /// globals buffer itself, so a call on another buffer doesn't change it,
+    /// a new buffer starts with none, and the next call on `globals` replaces
+    /// it. Reading it takes no lock, but read it on the thread that made the
+    /// call, or after the call has returned.
     public func lastTrap(globals: UnsafePointer<UInt8>) -> Trap? {
         var line: UInt32 = 0
         var column: UInt32 = 0
@@ -194,15 +197,12 @@ public final class Program {
 
     /// Allocate a zeroed globals buffer.
     public func allocGlobals() -> Globals {
-        let size = globalsSize
-        if size == 0 {
-            // No globals — allocate a minimal buffer so callers don't need to handle nil.
-            let ptr = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
-            ptr.initialize(to: 0)
-            return Globals(ptr: ptr, size: 0)
+        // Never empty, even for a program with no globals: the buffer also
+        // holds the trap state lastTrap(globals:) reads.
+        guard let ptr = lyte_globals_alloc(handle) else {
+            fatalError("lyte_globals_alloc failed")
         }
-        let ptr = lyte_globals_alloc(handle)!
-        return Globals(ptr: ptr, size: size)
+        return Globals(ptr: ptr, size: globalsSize)
     }
 }
 
@@ -238,11 +238,7 @@ public final class Globals {
     }
 
     deinit {
-        if size == 0 {
-            ptr.deallocate()
-        } else {
-            lyte_globals_free(ptr, size)
-        }
+        lyte_globals_free(ptr, size)
     }
 
     /// Read a value from the globals buffer at the given byte offset.
