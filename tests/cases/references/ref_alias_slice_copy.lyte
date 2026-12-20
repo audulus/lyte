@@ -1,0 +1,53 @@
+// Copying a slice copies its pointer: a slice local, a tuple holding a slice,
+// or a generic returning one reaches the same elements as the original.
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_alias_slice_copy.lyte:38:9: cannot pass 'c[0]' and 'a' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//             two(c[0], a)
+//             ^
+// ❌ ../tests/cases/references/ref_alias_slice_copy.lyte:41:9: cannot pass 'e[0]' and 'a' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//             two(e[0], a)
+//             ^
+// ❌ ../tests/cases/references/ref_alias_slice_copy.lyte:44:9: cannot pass 'u[0]' and 'a' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//             two(u[0], a)
+//             ^
+// ❌ ../tests/cases/references/ref_alias_slice_copy.lyte:45:9: cannot pass 'a[0]' and 'a' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//             two(a[0], id(a))
+//             ^
+// ❌ ../tests/cases/references/ref_alias_slice_copy.lyte:46:9: cannot pass 'a[0]' and 'a' to borrowed parameters (they may overlap; borrowed arguments must not alias)
+//             two(a[0], if a.len > 1 { a } else { d })
+//             ^
+// ❌ ../tests/cases/references/ref_alias_slice_copy.lyte:47:9: cannot pass 'a' to multiple borrowed parameters (borrowed arguments must not alias)
+//             h((a, 1), a)
+//             ^
+
+fn two(p: &i32, s: [i32]) {
+    p = s.len
+}
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+fn h(t: ([i32], i32), a: [i32]) {
+}
+
+fn g(a: [i32], d: [i32]) {
+    if a.len > 0 {
+        let c = a
+        two(c[0], a)
+        var e = d
+        e = a
+        two(e[0], a)
+        let t = (a, 1)
+        let u = t.0
+        two(u[0], a)
+        two(a[0], id(a))
+        two(a[0], if a.len > 1 { a } else { d })
+        h((a, 1), a)
+        two(a[0], d)
+    }
+}
+
+main {
+}

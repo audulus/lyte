@@ -227,7 +227,8 @@ main {
     forward(G)
     element(A[0])
     element_by_call(A[0])
-    slice_element(A[0], A)
+    // `slice_element(A[0], A)` is a type error: the arguments overlap.
+    slice_element(G, A)
     shadowed(G)
     forward_loop(G)
     lambda_field(H)

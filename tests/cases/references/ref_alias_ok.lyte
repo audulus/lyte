@@ -1,0 +1,33 @@
+// Borrows that can't overlap are accepted: distinct literal indices,
+// distinct fields, and distinct variables.
+// expected stdout:
+// compilation successful
+// assert(true)
+// assert(true)
+// assert(true)
+
+struct S {
+    x: i32,
+    y: i32
+}
+
+fn two(p: &i32, q: &i32) {
+    p = q
+}
+
+main {
+    var a: [i32; 4]
+    a[1] = 5
+    two(a[0], a[1])
+    assert(a[0] == 5)
+    var s: S
+    s.y = 7
+    two(s.x, s.y)
+    assert(s.x == 7)
+    var m: [S; 2]
+    m[1].x = 3
+    two(m[0].x, m[1].x)
+    assert(m[0].x == 3)
+    var i = 0
+    two(m[i].x, m[i].y)
+}
