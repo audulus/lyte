@@ -1,0 +1,21 @@
+// A by-value aggregate argument is a value even if the callee calls a lambda
+// that assigns to the captured variable the argument names.
+//
+// expected stdout:
+// compilation successful
+// 0
+// 5
+
+f(w: (i32) -> i32, a: [i32; 4]) {
+    w(5)
+    print(a[0])
+}
+
+main {
+    var arr: [i32; 4]
+    f(|x| {
+        arr[0] = x
+        x
+    }, arr)
+    print(arr[0])
+}
