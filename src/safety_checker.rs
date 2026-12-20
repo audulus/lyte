@@ -97,7 +97,7 @@ fn int_type_bounds(ty: &Type) -> Option<(i64, i64)> {
 /// the callee writes it under another name, and one assigned in a function
 /// with size variables, which is only checked once monomorphization has
 /// specialized it.
-fn trackable_globals(decls: &DeclTable) -> Vec<(Name, (i64, i64))> {
+pub(crate) fn trackable_globals(decls: &DeclTable) -> Vec<(Name, (i64, i64))> {
     let mut excluded: HashSet<Name> = HashSet::new();
     for d in &decls.decls {
         let (Decl::Func(f) | Decl::Macro(f)) = d else { continue };
@@ -134,6 +134,26 @@ fn trackable_globals(decls: &DeclTable) -> Vec<(Name, (i64, i64))> {
     tracked.sort();
     tracked.dedup_by_key(|(name, _)| *name);
     tracked
+}
+
+/// Whether `f`'s body assigns one of `globals` itself (a local that
+/// shadows it doesn't count), directly or through a reference argument.
+pub(crate) fn writes_global(f: &FuncDecl, globals: &HashSet<Name>) -> bool {
+    let Some(body) = f.body else { return false };
+    let no_function = |_: &Name| false;
+    let mut walk = SummaryWalk {
+        arena: &f.arena,
+        func: f,
+        scope: f.params.iter().map(|p| p.name).collect(),
+        global_names: globals,
+        is_function: &no_function,
+        assigned: BTreeSet::new(),
+        mentioned: BTreeSet::new(),
+        calls: BTreeSet::new(),
+        unbounded: false,
+    };
+    walk.walk(body);
+    !walk.assigned.is_empty()
 }
 
 /// What a call to each function can assign: for every function name, the
@@ -473,11 +493,22 @@ pub struct SafetyError {
     /// An integer divisor that wasn't proven non-zero. With dynamic checks
     /// that's a hint, not an error: the division gets a runtime check.
     pub divisor: bool,
-    /// For a `require` clause that couldn't be proved at a call, the
-    /// function called and the clause (an expression in its arena). With
-    /// dynamic checks that's a hint, not an error: the function checks the
-    /// clause when it's entered instead.
-    pub require_of: Option<(Name, ExprID)>,
+    /// For a `require` clause that couldn't be proved at a call, the call
+    /// (see `RequireOf`). With dynamic checks that's a hint, not an error:
+    /// the function checks the clause when it's entered instead.
+    pub require_of: Option<RequireOf>,
+}
+
+/// A call at which a `require` clause couldn't be proved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RequireOf {
+    /// The function called.
+    pub callee: Name,
+    /// The clause: an expression in the callee's arena.
+    pub clause: ExprID,
+    /// The function the call is in (for a call in a lambda, the function
+    /// the lambda is in).
+    pub caller: Name,
 }
 
 impl SafetyError {
@@ -990,11 +1021,12 @@ impl SafetyChecker {
         if self.contradictory() {
             return;
         }
-        if self
-            .errors
-            .iter()
-            .any(|e| e.location == err.location && e.message == err.message)
-        {
+        // Two calls can share a location and message (a macro expanded in
+        // two functions): each is kept, since dynamic checks need every
+        // call's `require_of`. `Compiler` reports them once.
+        if self.errors.iter().any(|e| {
+            e.location == err.location && e.message == err.message && e.require_of == err.require_of
+        }) {
             return;
         }
         self.errors.push(err);
@@ -3315,7 +3347,11 @@ impl SafetyChecker {
                     location: caller.arena.locs[call_expr],
                     bounds: false,
                     divisor: false,
-                    require_of: Some((callee.name, req)),
+                    require_of: Some(RequireOf {
+                        callee: callee.name,
+                        clause: req,
+                        caller: caller.name,
+                    }),
                     message: msg,
                     known,
                 });
@@ -3824,7 +3860,7 @@ impl SafetyChecker {
     /// the only declaration of that name, it takes no parameters, and
     /// nothing in the program names it, so nothing but the host can call it.
     /// (A call from the program would run it on globals that aren't zero.)
-    fn init_entry_ok(name: Name, decls: &DeclTable) -> bool {
+    pub(crate) fn init_entry_ok(name: Name, decls: &DeclTable) -> bool {
         let found = decls.find(name);
         let [Decl::Func(f)] = found else {
             return false;
