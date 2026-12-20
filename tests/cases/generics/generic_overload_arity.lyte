@@ -1,0 +1,21 @@
+// Generic overloads with different numbers of parameters, called without
+// type arguments (#208).
+
+get2<T>(v: T) → T { v }
+get2<T>(v: T, w: T) → T { w }
+
+main {
+    print(get2(1))
+    print(get2(1, 2))
+    let x = get2(1.5)
+    print(if x == 1.5 { 3 } else { 0 })
+    let b = get2(true, false)
+    print(if b { 0 } else { 4 })
+}
+
+// expected stdout:
+// compilation successful
+// 1
+// 2
+// 3
+// 4

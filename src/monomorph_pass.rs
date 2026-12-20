@@ -333,8 +333,17 @@ impl<'a> MonomorphPass<'a> {
                         if let Decl::Func(target_fdecl) = decl {
                             if !target_fdecl.typevars.is_empty() {
                                 // This is a generic function - compute type arguments from solved type
-                                let type_args =
-                                    self.infer_type_arguments(target_fdecl, solved_type, fdecl)?;
+                                let type_args = match self.infer_type_arguments(
+                                    target_fdecl,
+                                    solved_type,
+                                    fdecl,
+                                ) {
+                                    Ok(type_args) => type_args,
+                                    // This overload doesn't fit the call
+                                    // (#208); another one does.
+                                    Err(_) if fn_decls.len() > 1 => continue,
+                                    Err(e) => return Err(e),
+                                };
 
                                 if !type_args.is_empty() {
                                     // Create a specialized version
