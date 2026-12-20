@@ -1369,15 +1369,20 @@ impl Compiler {
         let unproven_requires: HashSet<(Name, ExprID)> =
             sc.errors.iter().filter_map(|e| e.require_of).collect();
         let verify_proofs = self.verify_proofs;
+        let entry_points = self.effective_entry_points();
         for decl in &mut self.decls.decls {
             if let Decl::Func(f) = decl {
+                // The host passes an entry point's arguments, and no call in
+                // the program proves its clauses, so they're always checked.
+                let host_called = !f.params.is_empty() && entry_points.contains(&f.name);
                 // A clause is named by its function; if two functions shared
                 // a name, each checks all of its clauses.
                 f.checked_requires = f
                     .requires
                     .iter()
                     .filter_map(|&req| {
-                        let proven = !unproven_requires.contains(&(f.name, req));
+                        let proven =
+                            !host_called && !unproven_requires.contains(&(f.name, req));
                         (verify_proofs || !proven).then_some((req, proven))
                     })
                     .collect();
