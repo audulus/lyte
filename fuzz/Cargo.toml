@@ -11,6 +11,8 @@ edition = "2018"
 cargo-fuzz = true
 
 [features]
+default = ["cranelift"]
+cranelift = ["lyte/cranelift"]
 llvm = ["lyte/llvm"]
 
 [dependencies]

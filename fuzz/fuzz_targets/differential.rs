@@ -518,7 +518,10 @@ enum VarType {
 fn capture_stdout<F: FnOnce()>(f: F) -> String {
     std::io::stdout().flush().ok();
 
-    let tmp = std::env::temp_dir().join("lyte_diff_fuzz_capture.txt");
+    // Per-process name: concurrent fuzzer processes (e.g. `-jobs=N`) would
+    // otherwise clobber each other's captures and report bogus mismatches.
+    let tmp = std::env::temp_dir()
+        .join(format!("lyte_diff_fuzz_capture_{}.txt", std::process::id()));
     let file = match std::fs::File::create(&tmp) {
         Ok(f) => f,
         Err(_) => { f(); return String::new(); }
