@@ -1,0 +1,25 @@
+// expected stdout:
+// compilation successful
+// 3
+// 3
+
+// A generic operator overload with a reference parameter (#215). The checker
+// lowers `a + b` to a call typed with the chosen declaration, so the call
+// passes `a` by reference rather than by value.
+
+struct Q<T> { v: T }
+
+__add<T>(a: &Q<T>, b: Q<T>) -> Q<T> {
+    a = b
+    b
+}
+
+main {
+    var p: Q<i32>
+    p.v = 1
+    var q: Q<i32>
+    q.v = 3
+    let r = p + q
+    print(r.v)
+    print(p.v)
+}

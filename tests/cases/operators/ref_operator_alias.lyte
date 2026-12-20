@@ -1,0 +1,16 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/operators/ref_operator_alias.lyte:15:15: cannot pass 'p' to multiple borrowed parameters (borrowed arguments must not alias)
+//         let n = p + p
+//                   ^
+
+// An operator overload's borrowed arguments must not alias (#215).
+
+struct P { x: i32 }
+
+__add(a: &P, b: &P) -> i32 { a.x + b.x }
+
+main {
+    var p: P
+    let n = p + p
+}

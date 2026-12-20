@@ -1,0 +1,17 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/operators/ref_operator_not_assignable.lyte:16:17: reference argument must be assignable
+//         let n = p + 5
+//                     ^
+
+// An operator overload's reference parameter needs an assignable operand
+// (#215), as a named call's does.
+
+struct P { x: i32 }
+
+__add(a: P, b: &i32) -> i32 { b = 1; a.x }
+
+main {
+    var p: P
+    let n = p + 5
+}

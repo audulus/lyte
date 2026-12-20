@@ -5,7 +5,7 @@
 // 42
 
 // Operator overloads with a slice parameter (passed a sized array) and a
-// reference parameter. They are rewritten to calls after type checking, and
+// reference parameter. The checker lowers them to calls, and
 // the call keeps the overload's declared parameter types.
 
 struct P { x: i32 }
