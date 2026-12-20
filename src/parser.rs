@@ -1265,6 +1265,11 @@ fn parse_stmt(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -
             skip_reserved(cx);
             arena.add(Expr::Error, cx.lex.loc)
         }
+        Token::Atomic => {
+            cx.err(String::from("atomic is reserved for future use"));
+            skip_reserved(cx);
+            arena.add(Expr::Error, cx.lex.loc)
+        }
         Token::For => {
             cx.next();
             let var = expect_id(cx);
@@ -1704,11 +1709,11 @@ fn parse_decl(cx: &mut ParseContext) -> Option<Decl> {
             Decl::Const { name, value }
         }
         Token::Interface => parse_interface(cx),
-        Token::Defer | Token::Arena => {
-            let name = if cx.lex.tok == Token::Defer {
-                "defer"
-            } else {
-                "arena"
+        Token::Defer | Token::Arena | Token::Atomic => {
+            let name = match cx.lex.tok {
+                Token::Defer => "defer",
+                Token::Arena => "arena",
+                _ => "atomic",
             };
             cx.err(format!("{} is reserved for future use", name));
             skip_reserved(cx);

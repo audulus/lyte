@@ -1,0 +1,7 @@
+// args: --check
+// expected stdout:
+// ../tests/cases/atomic_reserved_ident.lyte:6:9: expected identifier, got Atomic
+
+main {
+    var atomic = 1
+}
