@@ -2496,6 +2496,48 @@ mod tests {
         assert!(count_stack_checks(&stack) >= 6);
     }
 
+    /// With dynamic checks, a lambda keeps the proofs the safety checker
+    /// made for its body in the enclosing function: only the unproven index
+    /// and division in it are checked (#158).
+    #[test]
+    fn dynamic_checks_skip_proven_sites_in_lambdas() {
+        let code = "
+            apply(f: i32 -> i32, x: i32) -> i32 { f(x) }
+
+            main {
+                var a: [i32; 4]
+                a[1] = 5
+                let g = |i| { a[2] + a[i] + 12 / 3 + 12 / i }
+                print(apply(g, 1))
+            }
+        ";
+        let compile = |verify_proofs: bool| {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.dynamic_checks = true;
+            compiler.verify_proofs = verify_proofs;
+            compiler.parse(code, "lambda_proven.lyte");
+            assert!(compiler.check(), "check failed: {:?}", compiler.last_errors);
+            compiler.specialize().expect("specialize failed");
+            let vm = compiler.compile_vm().expect("VM compile failed");
+            let stack = compiler.compile_stack().expect("stack compile failed");
+            (vm, stack)
+        };
+
+        let (vm, stack) = compile(false);
+        assert_eq!(count_checks(&vm), (1, 1));
+        assert_eq!(count_stack_checks(&stack), 1);
+        let mut machine = VM::new();
+        machine.run(&vm);
+        assert_eq!(machine.trap, None);
+
+        // Every site is checked when asked to verify the proofs.
+        let (vm, _) = compile(true);
+        let (index_checks, divisor_checks) = count_checks(&vm);
+        assert!(index_checks >= 3, "only {index_checks} index checks");
+        assert_eq!(divisor_checks, 2);
+    }
+
     #[cfg(target_arch = "aarch64")]
     fn run_arm64_vm(code: &str) -> (i64, Option<&'static str>) {
         let mut compiler = Compiler::new();

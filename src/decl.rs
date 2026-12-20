@@ -105,6 +105,38 @@ impl FuncDecl {
         self.proven_indices.binary_search(&expr).is_ok()
     }
 
+    /// The function a codegen compiles the lambda whose body is `body` (in
+    /// this function's arena) into. It shares this function's arena and
+    /// types, so expression ids are unchanged and the sites the safety
+    /// checker proved here, which include those in lambda bodies, stay
+    /// proven in the lambda (only matters for `body`'s own sites).
+    pub fn lambda(
+        &self,
+        name: Name,
+        params: Vec<Param>,
+        body: ExprID,
+        ret: TypeID,
+        closure_vars: Vec<ClosureVar>,
+    ) -> FuncDecl {
+        FuncDecl {
+            name,
+            typevars: vec![],
+            size_vars: vec![],
+            params,
+            body: Some(body),
+            ret,
+            constraints: vec![],
+            requires: vec![],
+            loc: self.loc,
+            arena: self.arena.clone(),
+            types: self.types.clone(),
+            closure_vars,
+            proven_indices: self.proven_indices.clone(),
+            checked_requires: Vec::new(),
+            is_extern: false,
+        }
+    }
+
     /// Every name mentioned anywhere inside a lambda body in this function.
     ///
     /// A `var` that a lambda captures is shared by address, so it has to live
