@@ -23,6 +23,9 @@ typedef bool (*CancelCallback)(void* user_data);
 #define STACK_TRAP_CANCELLED           1u
 #define STACK_TRAP_CALL_STACK_OVERFLOW 2u
 #define STACK_TRAP_ASSERTION_FAILED    3u
+#define STACK_TRAP_INDEX_OUT_OF_BOUNDS 4u
+#define STACK_TRAP_REQUIRE_FAILED      5u
+#define STACK_TRAP_DIVISION_BY_ZERO    6u
 
 // Instruction encoding: 32 bytes (4 x u64).
 // [0] handler function pointer
@@ -127,6 +130,10 @@ typedef struct Ctx {
     // the TRAP_* codes in src/cancel.rs so read_trap_reason() in the
     // globals buffer can surface the same value across backends.
     uint32_t       trap_reason;
+
+    // For a failed bounds or `require` check, the instruction that trapped.
+    // The host maps it back to the check's source location. NULL otherwise.
+    Instruction*   trap_pc;
 } Ctx;
 
 // Handler function signature.

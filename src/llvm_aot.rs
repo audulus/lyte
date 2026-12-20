@@ -17,6 +17,12 @@
 //     no-op / abort-on-failure defaults so unset hooks still link. Math
 //     builtins map directly to libm symbols (`sinf`, `cos`, `fabsf`, …).
 //
+//   * With `--dynamic-checks`, a failed bounds, `require` or divisor check
+//     calls the weak hook `<prefix>_index_trap`, `<prefix>_require_trap` or
+//     `<prefix>_div_trap` with the state and the check's site, an index into
+//     the header's `<PREFIX>_CHECK_SITE_*` tables; the default aborts. A
+//     hook must not return: abort, or long-jump out.
+//
 //   * Requires `--no-recursion`. The call-depth machinery in the JIT path
 //     depends on Rust-side trap helpers that aren't available at link time.
 //     Cancel-check is also elided — hosts that want cancellation can long-jump
@@ -126,6 +132,8 @@ impl AotTarget {
 /// Compile entry points to a Mach-O object file for `target` and write a
 /// companion `.h` header. Output paths are derived from `output_path`
 /// (e.g. for `path/to/biquad.o` we also write `path/to/biquad.h`).
+/// `checks` is (dynamic checks, verify proofs): see `Compiler::dynamic_checks`
+/// and `Compiler::verify_proofs`.
 pub fn compile_aot(
     decls: &DeclTable,
     entry_points: &[Name],
@@ -133,6 +141,7 @@ pub fn compile_aot(
     prefix: &str,
     target: AotTarget,
     print_ir: bool,
+    checks: (bool, bool),
 ) -> Result<(), String> {
     // Initialize the LLVM backend for this target. We do this rather than
     // `initialize_native` because the host arch may not match the AOT target.
@@ -168,6 +177,7 @@ pub fn compile_aot(
         // AOT requires no_recursion: the call-depth check refers to a Rust
         // trap helper that isn't available at link time.
         /* no_recursion */ true,
+        checks,
         Some(AotConfig {
             prefix: prefix.to_string(),
         }),
@@ -187,6 +197,7 @@ pub fn compile_aot(
     let mut public_names: HashSet<String> = HashSet::new();
     emit_entry_wrappers(&mut state, &entries, prefix, &mut public_names)?;
     emit_weak_hooks(&mut state, prefix, &mut public_names);
+    let trap_hooks = emit_trap_hooks(&mut state, prefix, &mut public_names);
     set_internal_linkage(&mut state, &public_names);
     // The wrappers read and write entry-point arguments through pointers.
     relax_memory_alignment(&state.module);
@@ -230,6 +241,8 @@ pub fn compile_aot(
         &entries,
         &collect_globals(decls, state.globals_size),
         target,
+        &state.check_sites,
+        &trap_hooks,
     );
     std::fs::write(&header_path, header)
         .map_err(|e| format!("write header {}: {}", header_path.display(), e))?;
@@ -538,6 +551,44 @@ fn emit_weak_hooks(
     }
 }
 
+/// The trap hooks a failed runtime check calls (with dynamic checks), by
+/// suffix.
+const TRAP_HOOKS: [&str; 3] = ["index_trap", "require_trap", "div_trap"];
+
+/// Give each trap hook the code calls (`<prefix>_index_trap` and the like,
+/// declared by codegen for a runtime check) a weak default that aborts, and
+/// return the suffixes of those hooks. A host overriding one must not
+/// return from it: abort, or long-jump out.
+fn emit_trap_hooks(
+    state: &mut LLVMJITState<'_>,
+    prefix: &str,
+    public: &mut HashSet<String>,
+) -> Vec<&'static str> {
+    let abort_fn = state.module.get_function("abort").unwrap_or_else(|| {
+        let abort_ty = state.context.void_type().fn_type(&[], false);
+        state
+            .module
+            .add_function("abort", abort_ty, Some(Linkage::External))
+    });
+    let mut used = Vec::new();
+    for suffix in TRAP_HOOKS {
+        let sym = format!("{}_{}", prefix, suffix);
+        let Some(declared) = state.module.get_function(&sym) else {
+            continue;
+        };
+        used.push(suffix);
+        public.insert(sym.clone());
+        let fn_ty = declared.get_type();
+        define_or_extend_weak_hook(state, &sym, fn_ty, |state, function| {
+            let bb = state.context.append_basic_block(function, "entry");
+            state.builder.position_at_end(bb);
+            state.builder.build_call(abort_fn, &[], "").unwrap();
+            state.builder.build_unreachable().unwrap();
+        });
+    }
+    used
+}
+
 /// Define a weak hook. If a same-named declaration already exists (because
 /// user code referenced the hook during build_module), set its linkage to
 /// WeakAny and add a body to it. Otherwise add a fresh weak function.
@@ -644,6 +695,8 @@ fn build_header(
     entries: &[AotEntry],
     globals: &AotGlobalsLayout,
     target: AotTarget,
+    check_sites: &crate::cancel::CheckSites,
+    trap_hooks: &[&str],
 ) -> String {
     let upper = prefix.to_uppercase();
     let mut s = String::new();
@@ -682,6 +735,9 @@ fn build_header(
     let _ = writeln!(s, "#define {}_TRAP_CANCELLED        1u", upper);
     let _ = writeln!(s, "#define {}_TRAP_STACK_OVERFLOW   2u", upper);
     let _ = writeln!(s, "#define {}_TRAP_ASSERTION_FAILED 3u", upper);
+    let _ = writeln!(s, "#define {}_TRAP_INDEX_OUT_OF_BOUNDS 4u", upper);
+    let _ = writeln!(s, "#define {}_TRAP_REQUIRE_FAILED   5u", upper);
+    let _ = writeln!(s, "#define {}_TRAP_DIVISION_BY_ZERO 6u", upper);
     let _ = writeln!(s);
 
     // Globals
@@ -815,6 +871,51 @@ fn build_header(
     let _ = writeln!(s, "void {p}_print_i32(int32_t value);", p = prefix);
     let _ = writeln!(s, "void {p}_putc(int32_t codepoint);", p = prefix);
     let _ = writeln!(s);
+
+    // Runtime checks (--dynamic-checks)
+    if !trap_hooks.is_empty() {
+        let _ = writeln!(s, "// Runtime checks (--dynamic-checks) ------------------------------------");
+        let _ = writeln!(
+            s,
+            "// A failed check calls its hook with the state and the check's site, an"
+        );
+        let _ = writeln!(
+            s,
+            "// index into the tables below. The defaults abort. An override must not"
+        );
+        let _ = writeln!(s, "// return: abort, or long-jump out.");
+        for hook in trap_hooks {
+            let _ = writeln!(s, "void {p}_{h}(void* state, uint32_t site);", p = prefix, h = hook);
+        }
+        let n = check_sites.0.len();
+        let _ = writeln!(s, "#define {}_CHECK_SITE_COUNT ((size_t){})", upper, n);
+        let col = |f: &dyn Fn(&crate::cancel::CheckSite) -> u32| {
+            check_sites.0.iter().map(|c| f(c).to_string()).collect::<Vec<_>>().join(", ")
+        };
+        let _ = writeln!(
+            s,
+            "static const uint32_t {p}_check_site_line[{n}] = {{{v}}};",
+            p = prefix,
+            v = col(&|c| c.loc.line)
+        );
+        let _ = writeln!(
+            s,
+            "static const uint32_t {p}_check_site_column[{n}] = {{{v}}};",
+            p = prefix,
+            v = col(&|c| c.loc.col)
+        );
+        let _ = writeln!(
+            s,
+            "// 1 for a check the safety checker proved can't fail (--verify-proofs).",
+        );
+        let _ = writeln!(
+            s,
+            "static const uint8_t {p}_check_site_proven[{n}] = {{{v}}};",
+            p = prefix,
+            v = col(&|c| c.proven as u32)
+        );
+        let _ = writeln!(s);
+    }
 
     let _ = writeln!(s, "#ifdef __cplusplus");
     let _ = writeln!(s, "}}");

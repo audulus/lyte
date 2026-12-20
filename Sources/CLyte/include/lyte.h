@@ -84,6 +84,16 @@ bool lyte_compiler_add_host_global(LyteCompiler* compiler, const char* name);
 /// check.
 bool lyte_compiler_set_init_entry(LyteCompiler* compiler, const char* name);
 
+/// Choose whether an array index the safety checker can't prove in bounds
+/// gets a runtime bounds check (`enabled`) or is a compile error (the
+/// default). A failed check stops the call like a failed assert. Proven
+/// indices get no check. A `require` clause the checker can't prove at a
+/// call is checked on entry to the function instead, and an integer divisor
+/// it can't prove non-zero is checked before the division ("division by
+/// zero"). Call before lyte_compiler_check or lyte_compiler_compile.
+/// Returns true on success.
+bool lyte_compiler_set_dynamic_checks(LyteCompiler* compiler, bool enabled);
+
 /// Parse and type-check (including safety checks) all added source,
 /// without specializing or invoking any backend. Useful for fast
 /// validation in editors. Returns true on success; on failure, the
@@ -152,6 +162,16 @@ bool lyte_program_has_entry_point(const LyteProgram* program, size_t entry_point
 bool lyte_entry_point_call(LyteProgram* program, size_t entry_point, uint8_t* globals);
 
 // ============ Globals helpers ============
+
+/// After lyte_entry_point_call returns false: why the last call on
+/// `globals` stopped, as a message ("cancelled", "index out of bounds",
+/// "require clause failed", ...), or NULL if it didn't trap. For a failed
+/// bounds or `require` check (with dynamic checks), *line and *column get
+/// the check's source location; otherwise they're set to 0. `line` and
+/// `column` may be NULL. The message is a static string: don't free it.
+/// Call it before calling the program again.
+const char* lyte_program_get_trap(const LyteProgram* program, const uint8_t* globals,
+                                  uint32_t* line, uint32_t* column);
 
 /// Bind an external buffer to a global slice variable.
 /// Writes the data pointer and length into the globals buffer at the given offset.

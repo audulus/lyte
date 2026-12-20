@@ -806,15 +806,27 @@ pub enum Opcode {
     // claims to rule out. Ordinary builds never contain these.
 
     /// Trap with "index out of bounds" unless `0 <= idx < len` (both read
-    /// as signed 64-bit values).
+    /// as signed 64-bit values). `site` is the check's index in the
+    /// program's `check_sites`, which the trap reports.
     CheckIndex {
         idx: Reg,
         len: Reg,
+        site: u32,
     },
 
-    /// Trap with "division by zero" if `src` is zero.
+    /// Trap with "division by zero" if `src` is zero: an integer divisor
+    /// (checked mode, or dynamic checks). `site` as for `CheckIndex`.
     CheckNonZero {
         src: Reg,
+        site: u32,
+    },
+
+    /// Trap with "require clause failed" if `src` is zero: a `require`
+    /// clause checked on entry (dynamic checks only). `site` as for
+    /// `CheckIndex`.
+    CheckRequire {
+        src: Reg,
+        site: u32,
     },
 
     // ============ Math Builtins ============
@@ -1255,6 +1267,7 @@ impl Opcode {
             | Opcode::Assert { .. }
             | Opcode::Putc { .. }
             | Opcode::CheckIndex { .. }
+            | Opcode::CheckRequire { .. }
             | Opcode::CheckNonZero { .. } => None,
         }
     }
@@ -1544,8 +1557,9 @@ impl Opcode {
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
             | Opcode::Putc { src }
-            | Opcode::CheckNonZero { src } => *src == reg,
-            Opcode::CheckIndex { idx, len } => *idx == reg || *len == reg,
+            | Opcode::CheckRequire { src, .. }
+            | Opcode::CheckNonZero { src, .. } => *src == reg,
+            Opcode::CheckIndex { idx, len, .. } => *idx == reg || *len == reg,
 
             Opcode::SinF32 { src, .. }
             | Opcode::CosF32 { src, .. }
@@ -1844,12 +1858,13 @@ impl Opcode {
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
             | Opcode::Putc { src }
-            | Opcode::CheckNonZero { src } => {
+            | Opcode::CheckRequire { src, .. }
+            | Opcode::CheckNonZero { src, .. } => {
                 if *src == old {
                     *src = new;
                 }
             }
-            Opcode::CheckIndex { idx, len } => {
+            Opcode::CheckIndex { idx, len, .. } => {
                 if *idx == old {
                     *idx = new;
                 }
@@ -2208,8 +2223,9 @@ impl Opcode {
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
             | Opcode::Putc { src }
-            | Opcode::CheckNonZero { src } => f(*src),
-            Opcode::CheckIndex { idx, len } => {
+            | Opcode::CheckRequire { src, .. }
+            | Opcode::CheckNonZero { src, .. } => f(*src),
+            Opcode::CheckIndex { idx, len, .. } => {
                 f(*idx);
                 f(*len);
             }
@@ -2520,10 +2536,11 @@ impl Opcode {
             | Opcode::PrintF32 { src }
             | Opcode::Assert { src }
             | Opcode::Putc { src }
-            | Opcode::CheckNonZero { src } => {
+            | Opcode::CheckRequire { src, .. }
+            | Opcode::CheckNonZero { src, .. } => {
                 *src = map[*src as usize];
             }
-            Opcode::CheckIndex { idx, len } => {
+            Opcode::CheckIndex { idx, len, .. } => {
                 *idx = map[*idx as usize];
                 *len = map[*len as usize];
             }

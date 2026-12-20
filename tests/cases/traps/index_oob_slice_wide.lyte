@@ -1,0 +1,28 @@
+// args: --dynamic-checks
+// Slices of elements wider than 32 bits take the general indexing path,
+// which is checked too: for reads and for writes.
+//
+// expected stdout:
+// compilation successful
+// 7
+//
+// expected stderr:
+// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_wide.lyte:19:7
+
+struct P { x: i32, y: i32 }
+
+get(s: [P], i: i32) -> i32 {
+    s[i].y
+}
+
+put(s: [P], i: i32, v: i32) {
+    s[i].y = v
+}
+
+main {
+    var a: [P; 3]
+    put(a, 2, 7)
+    print(get(a, 2))
+    put(a, 3, 1)
+    print(99)
+}

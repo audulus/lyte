@@ -8,7 +8,7 @@
 // 1
 //
 // expected stderr:
-// trap: index out of bounds
+// trap: index out of bounds at <prelude>:19:15
 
 var n: i32
 assume n >= 5 && n < 8

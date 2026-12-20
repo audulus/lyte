@@ -1,0 +1,27 @@
+// args: --dynamic-checks
+// A failed bounds check on the target of an assignment fires after the
+// value is evaluated, on every backend: `val` prints before the trap, for
+// a slice and for an array.
+//
+// expected stdout:
+// compilation successful
+// 2
+//
+// expected stderr:
+// trap: index out of bounds at ../tests/cases/traps/index_oob_store_order.lyte:21:7
+
+var g: [i32; 4]
+
+val() -> i32 {
+    print(2)
+    5
+}
+
+put(i: i32) {
+    g[i] = val()
+}
+
+main {
+    put(4)
+    print(99)
+}

@@ -1003,6 +1003,69 @@ impl StackVM {
                     }
                 }
 
+                StackOp::CheckDivisor(_) => {
+                    if self.peek() == 0 {
+                        self.error = Some("division by zero");
+                        return 0;
+                    }
+                }
+                StackOp::CheckRequire(_) => {
+                    if self.pop() == 0 {
+                        self.error = Some("require clause failed");
+                        return 0;
+                    }
+                }
+                // Bounds-checked indexing. The fused checked ops, like the
+                // other fused ops, aren't supported here.
+                StackOp::CheckedSliceLoad32(_)
+                | StackOp::CheckedSliceLoad32F(_)
+                | StackOp::CheckedSliceIndexAddr(_, _) => {
+                    let index = self.pop();
+                    let fat_ptr = self.pop() as *const u8;
+                    if index >= unsafe { slice_len(fat_ptr) } {
+                        self.error = Some("index out of bounds");
+                        return 0;
+                    }
+                    unsafe {
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const *const u8);
+                        let elem = data_ptr.offset(index as i64 as isize * 4);
+                        match op {
+                            StackOp::CheckedSliceLoad32(_) => {
+                                self.push((*(elem as *const i32)) as i64 as u64)
+                            }
+                            StackOp::CheckedSliceLoad32F(_) => {
+                                self.push(f32::to_bits(*(elem as *const f32)) as u64)
+                            }
+                            StackOp::CheckedSliceIndexAddr(size, _) => self.push(
+                                data_ptr.offset(index as i64 as isize * size as isize) as u64,
+                            ),
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+                StackOp::CheckedSliceStore32(_) | StackOp::CheckedSliceStore32F(_) => {
+                    let val = self.pop() as u32;
+                    let index = self.pop();
+                    let fat_ptr = self.pop() as *const u8;
+                    if index >= unsafe { slice_len(fat_ptr) } {
+                        self.error = Some("index out of bounds");
+                        return 0;
+                    }
+                    unsafe {
+                        let data_ptr = std::ptr::read_unaligned(fat_ptr as *const *mut u8);
+                        // Both store the low 32 bits: an i32, or an f32's bits.
+                        *(data_ptr.offset(index as i64 as isize * 4) as *mut u32) = val;
+                    }
+                }
+                StackOp::CheckedArrayIndexAddr(len, size, _) => {
+                    let index = self.pop();
+                    let base = self.pop();
+                    if index >= len as u64 {
+                        self.error = Some("index out of bounds");
+                        return 0;
+                    }
+                    self.push(base.wrapping_add((index as i64).wrapping_mul(size as i64) as u64));
+                }
                 StackOp::GetClosurePtr => {
                     self.push(self.closure_ptr);
                 }
@@ -1182,4 +1245,10 @@ mod tests {
         assert_eq!(vm.run(&program), 7);
         assert!(!vm.cancelled);
     }
+}
+
+/// The length field of the slice whose fat pointer is `fat_ptr` (the data
+/// pointer, then a u32 length at offset 8).
+unsafe fn slice_len(fat_ptr: *const u8) -> u64 {
+    std::ptr::read_unaligned(fat_ptr.add(8) as *const u32) as u64
 }

@@ -16,6 +16,11 @@
 //! times with the host global `frames` set anywhere in its assumed range.
 //! Any checked-mode trap is a soundness bug in the checker.
 //!
+//! Every program, accepted or not, is also compiled with dynamic checks and
+//! `--verify-proofs` (`run_verified`): there a failed check the checker
+//! proved can't fail is a soundness bug too. That covers the proofs dynamic
+//! checks use to drop checks, in rejected programs as well.
+//!
 //! Set `LYTE_SOUNDNESS_STATS=1` to print, every 1000 programs, how many the
 //! checker accepted, and how many it rejected that ran without a checked
 //! trap anyway: a rough measure of how conservative it is.
@@ -879,6 +884,45 @@ unsafe extern "C" fn discard_output(_: *const u8, _: usize, _: *mut u8) {}
 /// as a host would.
 fn run_checked(compiler: &lyte::Compiler, frames_values: &[i32]) -> Option<&'static str> {
     let program = compiler.compile_vm_checked().ok()?;
+    run_as_host(compiler, &program, frames_values).map(|(trap, _)| trap)
+}
+
+/// Compile `program` with dynamic checks and `--verify-proofs`, which checks
+/// at runtime both what the safety checker couldn't prove and what it did,
+/// and run it as `run_checked` does. A proven check that fails is a
+/// soundness bug: returns its description. This covers programs the checker
+/// rejects too, which dynamic checks compile, and the proofs dynamic checks
+/// rely on to drop a check (`FuncDecl::proven_indices`, and `require`
+/// clauses proven at every call).
+fn run_verified(program: &str, frames_values: &[i32]) -> Option<String> {
+    let mut compiler = new_compiler(program).ok()?;
+    compiler.dynamic_checks = true;
+    compiler.verify_proofs = true;
+    // Unproven indices and `require` clauses are hints now; anything else
+    // (an unproven divisor) is still an error.
+    if !compiler.check() || compiler.specialize().is_err() {
+        return None;
+    }
+    let vm_program = compiler.compile_vm().ok()?;
+    VERIFIED.fetch_add(1, Ordering::Relaxed);
+    let proven = vm_program.check_sites.0.iter().filter(|c| c.proven).count();
+    VERIFIED_PROVEN_CHECKS.fetch_add(proven as u64, Ordering::Relaxed);
+    let (trap, site) = run_as_host(&compiler, &vm_program, frames_values)?;
+    let check = vm_program.check_sites.get(site)?;
+    check
+        .proven
+        .then(|| lyte::cancel::trap_text(trap, Some(check)))
+}
+
+/// Run `program` as the host does: `init` once, then `process` with
+/// `frames` set to each of `frames_values`. Returns the first failed check:
+/// its trap ("index out of bounds", "division by zero", "require clause
+/// failed") and its site. Any other trap, or cancellation, ends the run.
+fn run_as_host(
+    compiler: &lyte::Compiler,
+    program: &lyte::vm::VMProgram,
+    frames_values: &[i32],
+) -> Option<(&'static str, Option<u32>)> {
     let frames_offset = compiler
         .globals_info_with_offset(0)
         .into_iter()
@@ -887,13 +931,19 @@ fn run_checked(compiler: &lyte::Compiler, frames_values: &[i32]) -> Option<&'sta
 
     let mut vm = lyte::vm::VM::new();
     vm.set_cancel_callback(Some(step_limit), std::ptr::null_mut());
-    let is_check = |trap: Option<&'static str>| {
-        trap.filter(|t| *t == "index out of bounds" || *t == "division by zero")
+    let is_check = |vm: &lyte::vm::VM| {
+        vm.trap
+            .filter(|t| {
+                *t == "index out of bounds"
+                    || *t == "division by zero"
+                    || *t == "require clause failed"
+            })
+            .map(|t| (t, vm.trap_site))
     };
 
     POLLS_LEFT.with(|p| p.set(CANCEL_POLLS));
-    vm.call(&program, lyte::Name::new("init".into()), &[]).ok()?;
-    if let Some(t) = is_check(vm.trap) {
+    vm.call(program, lyte::Name::new("init".into()), &[]).ok()?;
+    if let Some(t) = is_check(&vm) {
         return Some(t);
     }
     // The host never runs a globals buffer again after `init` fails.
@@ -908,8 +958,8 @@ fn run_checked(compiler: &lyte::Compiler, frames_values: &[i32]) -> Option<&'sta
             }
         }
         POLLS_LEFT.with(|p| p.set(CANCEL_POLLS));
-        vm.call(&program, lyte::Name::new("process".into()), &[]).ok()?;
-        if let Some(t) = is_check(vm.trap) {
+        vm.call(program, lyte::Name::new("process".into()), &[]).ok()?;
+        if let Some(t) = is_check(&vm) {
             return Some(t);
         }
         // Any other trap (stack overflow and the like) ends the run. A
@@ -926,6 +976,8 @@ static ACCEPTED: AtomicU64 = AtomicU64::new(0);
 static REJECTED_SAFE: AtomicU64 = AtomicU64::new(0);
 static REJECTED_TRAPPED: AtomicU64 = AtomicU64::new(0);
 static INVALID: AtomicU64 = AtomicU64::new(0);
+static VERIFIED: AtomicU64 = AtomicU64::new(0);
+static VERIFIED_PROVEN_CHECKS: AtomicU64 = AtomicU64::new(0);
 
 fn report_stats() {
     let n = PROGRAMS.load(Ordering::Relaxed);
@@ -934,13 +986,16 @@ fn report_stats() {
     }
     eprintln!(
         "checker_soundness: {} programs: {} invalid, {} accepted, {} rejected \
-         (of those, {} ran without a checked trap, {} trapped)",
+         (of those, {} ran without a checked trap, {} trapped); {} run with \
+         --verify-proofs, with {} proven checks compiled",
         n,
         INVALID.load(Ordering::Relaxed),
         ACCEPTED.load(Ordering::Relaxed),
         REJECTED_SAFE.load(Ordering::Relaxed) + REJECTED_TRAPPED.load(Ordering::Relaxed),
         REJECTED_SAFE.load(Ordering::Relaxed),
         REJECTED_TRAPPED.load(Ordering::Relaxed),
+        VERIFIED.load(Ordering::Relaxed),
+        VERIFIED_PROVEN_CHECKS.load(Ordering::Relaxed),
     );
 }
 
@@ -1026,6 +1081,18 @@ fuzz_target!(|data: &[u8]| {
         } else {
             REJECTED_SAFE.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    // Accepted or not: with dynamic checks, no check the checker proved
+    // may fail.
+    if let Some(failure) = run_verified(&program, &frames_values) {
+        panic!(
+            "SAFETY CHECKER SOUNDNESS BUG: with --dynamic-checks --verify-proofs, \
+             a check the checker proved failed: {}.\n\
+             The host ran `init` once, then `process` with frames = {:?}.\n\
+             \n=== Program ===\n{}",
+            failure, frames_values, program
+        );
     }
     report_stats();
 });

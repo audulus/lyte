@@ -69,6 +69,20 @@ struct Args {
     #[clap(long)]
     no_recursion: bool,
 
+    /// Give array indices, `require` clauses and integer divisors the safety
+    /// checker can't prove a runtime check instead of rejecting them (see
+    /// docs/CHECKED_INDEXING.md). A failed check stops the program with
+    /// "index out of bounds", "require clause failed" or "division by
+    /// zero".
+    #[clap(long)]
+    dynamic_checks: bool,
+
+    /// With --dynamic-checks, keep the runtime checks the safety checker
+    /// proved can't fail too, and report one that fails as the checker's
+    /// mistake (for testing the checker, or an `assume`).
+    #[clap(long)]
+    verify_proofs: bool,
+
     /// Entry point function name(s), comma-separated. Defaults to "main".
     #[clap(long)]
     entry: Option<String>,
@@ -164,6 +178,8 @@ fn run(args: Args) -> i32 {
 
     let mut compiler = lyte::Compiler::new();
     compiler.no_recursion = args.no_recursion;
+    compiler.dynamic_checks = args.dynamic_checks;
+    compiler.verify_proofs = args.verify_proofs;
     for name in &args.host_globals {
         compiler.add_host_global(name);
     }
@@ -432,7 +448,8 @@ fn run(args: Args) -> i32 {
                 }
             }
             if let Some(msg) = vm.trap {
-                eprintln!("trap: {}", msg);
+                let loc = program.check_sites.get(vm.trap_site);
+                eprintln!("trap: {}", lyte::cancel::trap_text(msg, loc));
             }
         }
 

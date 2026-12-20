@@ -1,0 +1,25 @@
+// args: --dynamic-checks
+// Like index_oob_store_order, for a slice of 32-bit elements (which the VMs
+// store with a fused slice op).
+//
+// expected stdout:
+// compilation successful
+// 2
+//
+// expected stderr:
+// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_store_order.lyte:18:7
+
+val() -> i32 {
+    print(2)
+    5
+}
+
+put(s: [i32], i: i32) {
+    s[i] = val()
+}
+
+main {
+    var a: [i32; 4]
+    put(a, 4)
+    print(99)
+}

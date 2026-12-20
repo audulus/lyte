@@ -335,10 +335,10 @@ pub(crate) mod tags {
     pub const PTR_ADD: u8 = 187;
     pub const PTR_MUL: u8 = 188;
     pub const PTR_ADD_IMM: u8 = 189; // ABC: A=dst, B=src, C=imm (i8)
-    // Checked mode only (see `Opcode::CheckIndex`). The ARM64 interpreter
-    // has no handlers for these: run checked programs on `VM::run`.
-    pub const CHECK_INDEX: u8 = 190; // AB: A=idx, B=len
-    pub const CHECK_NON_ZERO: u8 = 191; // A: A=src
+    // Checked mode and dynamic checks only (see `Opcode::CheckIndex`).
+    pub const CHECK_INDEX: u8 = 190; // AB+data: A=idx, B=len, next word=site
+    pub const CHECK_NON_ZERO: u8 = 191; // A+data: A=src, next word=site
+    pub const CHECK_REQUIRE: u8 = 192; // A+data: A=src, next word=site (dynamic checks only)
 }
 
 /// Maximum number of C-level arguments for an extern function (including context).
@@ -1042,10 +1042,21 @@ impl LinkedProgram {
             Opcode::PrintF32 { src } => PackedOp::abc(tags::PRINT_F32, r(src), 0, 0),
             Opcode::Assert { src } => PackedOp::abc(tags::ASSERT, r(src), 0, 0),
             Opcode::Putc { src } => PackedOp::abc(tags::PUTC, r(src), 0, 0),
-            Opcode::CheckIndex { idx, len } => {
-                PackedOp::abc(tags::CHECK_INDEX, r(idx), r(len), 0)
+            Opcode::CheckIndex { idx, len, site } => {
+                ops.push(PackedOp::abc(tags::CHECK_INDEX, r(idx), r(len), 0));
+                ops.push(PackedOp::data(site));
+                return;
             }
-            Opcode::CheckNonZero { src } => PackedOp::abc(tags::CHECK_NON_ZERO, r(src), 0, 0),
+            Opcode::CheckNonZero { src, site } => {
+                ops.push(PackedOp::abc(tags::CHECK_NON_ZERO, r(src), 0, 0));
+                ops.push(PackedOp::data(site));
+                return;
+            }
+            Opcode::CheckRequire { src, site } => {
+                ops.push(PackedOp::abc(tags::CHECK_REQUIRE, r(src), 0, 0));
+                ops.push(PackedOp::data(site));
+                return;
+            }
             // Math builtins — unary f32
             Opcode::SinF32 { dst, src } => PackedOp::abc(tags::SIN_F32, r(dst), r(src), 0),
             Opcode::CosF32 { dst, src } => PackedOp::abc(tags::COS_F32, r(dst), r(src), 0),
@@ -1219,6 +1230,10 @@ pub struct VMProgram {
     /// Named entry points (for multi-entry-point programs)
     pub entry_points: std::collections::HashMap<crate::Name, FuncIdx>,
 
+    /// The locations of the runtime checks (`CheckIndex`, `CheckRequire`);
+    /// a failed check reports its index here (`VM::trap_site`).
+    pub check_sites: crate::cancel::CheckSites,
+
     /// Extern function descriptors, indexed by extern function index.
     pub extern_funcs: Vec<ExternFuncInfo>,
 }
@@ -1295,6 +1310,10 @@ pub struct VM {
     /// exit from a runtime trap.
     pub trap: Option<&'static str>,
 
+    /// For a failed bounds or `require` check, its index in the program's
+    /// `check_sites`.
+    pub trap_site: Option<u32>,
+
     /// Closure pointer set by CallClosure, read by GetClosurePtr.
     closure_ptr: u64,
 
@@ -1326,6 +1345,7 @@ impl VM {
             debug_func_name: String::new(),
             cancelled: false,
             trap: None,
+            trap_site: None,
             closure_ptr: 0,
             cancel_callback: None,
             cancel_userdata: std::ptr::null_mut(),
@@ -1464,6 +1484,7 @@ impl VM {
         self.globals = vec![0u8; program.globals_size];
         self.cancelled = false;
         self.trap = None;
+        self.trap_site = None;
 
         // Nothing to run: no entry point was resolved at compile time, so
         // program.entry is a meaningless default.
@@ -1506,6 +1527,7 @@ impl VM {
 
         self.cancelled = false;
         self.trap = None;
+        self.trap_site = None;
 
         #[cfg(debug_assertions)]
         {
@@ -2540,14 +2562,29 @@ impl VM {
                     tags::CHECK_INDEX => {
                         let idx = r!(op.a()) as i64;
                         let len = r!(op.b()) as i64;
+                        let site = (*ops.add(ip)).0;
+                        ip += 1;
                         if idx < 0 || idx >= len {
                             self.trap = Some("index out of bounds");
+                            self.trap_site = Some(site);
                             return 0;
                         }
                     }
                     tags::CHECK_NON_ZERO => {
+                        let site = (*ops.add(ip)).0;
+                        ip += 1;
                         if r!(op.a()) == 0 {
                             self.trap = Some("division by zero");
+                            self.trap_site = Some(site);
+                            return 0;
+                        }
+                    }
+                    tags::CHECK_REQUIRE => {
+                        let site = (*ops.add(ip)).0;
+                        ip += 1;
+                        if r!(op.a()) == 0 {
+                            self.trap = Some("require clause failed");
+                            self.trap_site = Some(site);
                             return 0;
                         }
                     }

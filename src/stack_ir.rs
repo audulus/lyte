@@ -258,6 +258,61 @@ pub enum StackOp {
     /// Pop, panic if zero.
     Assert,
 
+    /// Pop a `require` clause's value; trap with "require clause failed" if
+    /// it's zero (dynamic checks only).
+    CheckRequire(u32),
+    /// Trap with "division by zero" if TOS, an integer divisor, is zero.
+    /// Leaves the stack as it was (dynamic checks only).
+    CheckDivisor(u32),
+
+    // === Bounds-checked indexing (emitted only with dynamic checks) ===
+    //
+    // Each does what the op without `Checked` in its name does, after
+    // trapping with "index out of bounds" unless the index is below the
+    // length: the slice's length field, or the immediate `n` for a local
+    // array. The compare is unsigned, so a negative index traps too.
+    //
+    // The last field of each (and of `CheckRequire`) is the check's site,
+    // its index in the program's `check_sites`, which a failed check
+    // reports. It isn't encoded in the instruction: the interpreter records
+    // which instruction trapped, and the bridge maps that back to the site.
+    /// Checked `SliceLoad32`.
+    CheckedSliceLoad32(u32),
+    /// Checked `SliceStore32`.
+    CheckedSliceStore32(u32),
+    /// Checked `SliceLoad32F`.
+    CheckedSliceLoad32F(u32),
+    /// Checked `SliceStore32F`.
+    CheckedSliceStore32F(u32),
+    /// Checked `FusedAddrGetSliceLoad32(slot, idx_local)`.
+    CheckedFusedAddrGetSliceLoad32(u32, u32, u32),
+    /// Checked `FusedAddrGetSliceStore32(slot, idx_local)`.
+    CheckedFusedAddrGetSliceStore32(u32, u32, u32),
+    /// Checked `FusedAddrGetSliceLoad32F(slot, idx_local)`.
+    CheckedFusedAddrGetSliceLoad32F(u32, u32, u32),
+    /// Checked `FusedAddrGetSliceStore32F(slot, idx_local)`.
+    CheckedFusedAddrGetSliceStore32F(u32, u32, u32),
+    /// Checked `FusedTeeSliceStore32(tee_local, slot, idx_local)`.
+    CheckedFusedTeeSliceStore32(u32, u32, u32, u32),
+    /// Checked `FusedTeeSliceStore32F(tee_local, slot, idx_local)`.
+    CheckedFusedTeeSliceStore32F(u32, u32, u32, u32),
+    /// Checked `FusedLocalArrayLoad32(slot, idx_local)`; the third
+    /// immediate is the array's length.
+    CheckedFusedLocalArrayLoad32(u32, u32, u32, u32),
+    /// Checked `FusedLocalArrayStore32(slot, idx_local)`, with length.
+    CheckedFusedLocalArrayStore32(u32, u32, u32, u32),
+    /// Checked `FusedLocalArrayLoad32F(slot, idx_local)`, with length.
+    CheckedFusedLocalArrayLoad32F(u32, u32, u32, u32),
+    /// Checked `FusedLocalArrayStore32F(slot, idx_local)`, with length.
+    CheckedFusedLocalArrayStore32F(u32, u32, u32, u32),
+    /// Pop index, pop a slice's fat pointer, push the address of element
+    /// `index` (data + index * elem_size), checked against the slice's
+    /// length.
+    CheckedSliceIndexAddr(u32, u32),
+    /// Pop index, pop an array's base address, push base + index *
+    /// elem_size, checked against the length. Immediates: (len, elem_size).
+    CheckedArrayIndexAddr(u32, u32, u32),
+
     /// Push the closure pointer set by the most recent CallClosure.
     GetClosurePtr,
 
@@ -691,6 +746,32 @@ pub struct StackFunction {
 }
 
 impl StackOp {
+    /// For a runtime check, its site (its index in the program's
+    /// `check_sites`).
+    pub fn check_site(&self) -> Option<u32> {
+        match *self {
+            StackOp::CheckRequire(site)
+            | StackOp::CheckDivisor(site)
+            | StackOp::CheckedSliceLoad32(site)
+            | StackOp::CheckedSliceStore32(site)
+            | StackOp::CheckedSliceLoad32F(site)
+            | StackOp::CheckedSliceStore32F(site)
+            | StackOp::CheckedFusedAddrGetSliceLoad32(_, _, site)
+            | StackOp::CheckedFusedAddrGetSliceStore32(_, _, site)
+            | StackOp::CheckedFusedAddrGetSliceLoad32F(_, _, site)
+            | StackOp::CheckedFusedAddrGetSliceStore32F(_, _, site)
+            | StackOp::CheckedFusedTeeSliceStore32(_, _, _, site)
+            | StackOp::CheckedFusedTeeSliceStore32F(_, _, _, site)
+            | StackOp::CheckedFusedLocalArrayLoad32(_, _, _, site)
+            | StackOp::CheckedFusedLocalArrayStore32(_, _, _, site)
+            | StackOp::CheckedFusedLocalArrayLoad32F(_, _, _, site)
+            | StackOp::CheckedFusedLocalArrayStore32F(_, _, _, site)
+            | StackOp::CheckedSliceIndexAddr(_, site)
+            | StackOp::CheckedArrayIndexAddr(_, _, site) => Some(site),
+            _ => None,
+        }
+    }
+
     /// The relative offset of any jump or branch, fused forms included
     /// (target = index + 1 + offset). Passes that follow control flow
     /// should go through this, so a new jump form only needs adding here.
@@ -767,6 +848,8 @@ pub struct StackProgram {
     pub entry: u32,
     pub entry_points: HashMap<Name, u32>,
     pub globals_size: usize,
+    /// The locations of the runtime checks; see `StackOp::check_site`.
+    pub check_sites: crate::cancel::CheckSites,
 }
 
 impl StackProgram {
@@ -776,6 +859,7 @@ impl StackProgram {
             entry: 0,
             entry_points: HashMap::new(),
             globals_size: 0,
+            check_sites: Default::default(),
         }
     }
 
@@ -919,6 +1003,46 @@ impl fmt::Display for StackOp {
             StackOp::PrintI32 => write!(f, "debug.print_i32"),
             StackOp::Putc => write!(f, "debug.putc"),
             StackOp::Assert => write!(f, "debug.assert"),
+            StackOp::CheckRequire(_) => write!(f, "check.require"),
+            StackOp::CheckDivisor(_) => write!(f, "check.divisor"),
+            StackOp::CheckedSliceLoad32(_) => write!(f, "checked.slice.load32"),
+            StackOp::CheckedSliceStore32(_) => write!(f, "checked.slice.store32"),
+            StackOp::CheckedSliceLoad32F(_) => write!(f, "fw.checked.slice.load32"),
+            StackOp::CheckedSliceStore32F(_) => write!(f, "fw.checked.slice.store32"),
+            StackOp::CheckedFusedAddrGetSliceLoad32(s, i, _) => {
+                write!(f, "checked.fused.addr_get_sload32 {} {}", s, i)
+            }
+            StackOp::CheckedFusedAddrGetSliceStore32(s, i, _) => {
+                write!(f, "checked.fused.addr_get_sstore32 {} {}", s, i)
+            }
+            StackOp::CheckedFusedAddrGetSliceLoad32F(s, i, _) => {
+                write!(f, "fw.checked.fused.addr_get_sload32 {} {}", s, i)
+            }
+            StackOp::CheckedFusedAddrGetSliceStore32F(s, i, _) => {
+                write!(f, "fw.checked.fused.addr_get_sstore32 {} {}", s, i)
+            }
+            StackOp::CheckedFusedTeeSliceStore32(n, s, i, _) => {
+                write!(f, "checked.fused.tee_sstore32 {} {} {}", n, s, i)
+            }
+            StackOp::CheckedFusedTeeSliceStore32F(n, s, i, _) => {
+                write!(f, "fw.checked.fused.tee_sstore32 {} {} {}", n, s, i)
+            }
+            StackOp::CheckedFusedLocalArrayLoad32(s, i, n, _) => {
+                write!(f, "checked.fused.local_array_load32 {} {} {}", s, i, n)
+            }
+            StackOp::CheckedFusedLocalArrayStore32(s, i, n, _) => {
+                write!(f, "checked.fused.local_array_store32 {} {} {}", s, i, n)
+            }
+            StackOp::CheckedFusedLocalArrayLoad32F(s, i, n, _) => {
+                write!(f, "fw.checked.fused.local_array_load32 {} {} {}", s, i, n)
+            }
+            StackOp::CheckedFusedLocalArrayStore32F(s, i, n, _) => {
+                write!(f, "fw.checked.fused.local_array_store32 {} {} {}", s, i, n)
+            }
+            StackOp::CheckedSliceIndexAddr(size, _) => write!(f, "checked.slice.index_addr {}", size),
+            StackOp::CheckedArrayIndexAddr(n, size, _) => {
+                write!(f, "checked.array.index_addr {} {}", n, size)
+            }
             StackOp::GetClosurePtr => write!(f, "get_closure_ptr"),
             StackOp::FusedGetGetIAdd(a, b) => write!(f, "fused.get_get_iadd {} {}", a, b),
             StackOp::FusedGetGetILt(a, b) => write!(f, "fused.get_get_ilt {} {}", a, b),

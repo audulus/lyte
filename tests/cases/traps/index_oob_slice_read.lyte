@@ -1,0 +1,22 @@
+// args: --dynamic-checks
+// With dynamic checks, reading a slice past its end traps instead of
+// reading out of bounds. The safety checker can't prove the index, which
+// with dynamic checks is fine: the index gets a runtime check.
+//
+// expected stdout:
+// compilation successful
+// 0
+//
+// expected stderr:
+// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_read.lyte:14:7
+
+get(s: [i32], i: i32) -> i32 {
+    s[i]
+}
+
+main {
+    var a: [i32; 4]
+    print(get(a, 3))
+    print(get(a, 4))
+    print(99)
+}

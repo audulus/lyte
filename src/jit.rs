@@ -63,6 +63,36 @@ unsafe extern "C" fn lyte_assert_trap(globals: *mut u8) {
     longjmp(globals.add(JMPBUF_OFFSET), 1);
 }
 
+/// Called from JIT-generated code when a runtime bounds check fails
+/// (only emitted with dynamic checks). `site` is the check's index in the
+/// JIT's `check_sites`.
+unsafe extern "C" fn lyte_index_trap(globals: *mut u8, site: u32) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_INDEX_OUT_OF_BOUNDS;
+    crate::cancel::write_trap_site(globals, Some(site));
+    longjmp(globals.add(JMPBUF_OFFSET), 1);
+}
+
+/// Called from JIT-generated code when an integer divisor checked at
+/// runtime is zero (only emitted with dynamic checks). `site` as for
+/// `lyte_index_trap`.
+unsafe extern "C" fn lyte_div_trap(globals: *mut u8, site: u32) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_DIVISION_BY_ZERO;
+    crate::cancel::write_trap_site(globals, Some(site));
+    longjmp(globals.add(JMPBUF_OFFSET), 1);
+}
+
+/// Called from JIT-generated code when a `require` clause checked on entry
+/// is false (only emitted with dynamic checks). `site` as for
+/// `lyte_index_trap`.
+unsafe extern "C" fn lyte_require_trap(globals: *mut u8, site: u32) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_REQUIRE_FAILED;
+    crate::cancel::write_trap_site(globals, Some(site));
+    longjmp(globals.add(JMPBUF_OFFSET), 1);
+}
+
 /// Called from JIT-generated code to compare two slices by contents.
 /// Each slice is a fat pointer: data_ptr (8 bytes) + len (4 bytes).
 /// Returns 1 if equal, 0 if not.
@@ -107,6 +137,18 @@ pub struct JIT {
     /// the safety checker to have rejected recursion.
     pub no_recursion: bool,
 
+    /// Emit a runtime bounds check at every array and slice index
+    /// (`Compiler::dynamic_checks`).
+    pub dynamic_checks: bool,
+
+    /// With dynamic checks, check proven indices and `require` clauses too
+    /// (`Compiler::verify_proofs`).
+    pub verify_proofs: bool,
+
+    /// The locations of the runtime checks compiled so far; a failed check
+    /// reports its index here (see `crate::cancel::read_trap_site`).
+    pub check_sites: crate::cancel::CheckSites,
+
     /// Counter for generating unique lambda names.
     lambda_counter: usize,
 }
@@ -146,6 +188,9 @@ impl Default for JIT {
             globals_size: 0,
             print_ir: false,
             no_recursion: false,
+            dynamic_checks: false,
+            verify_proofs: false,
+            check_sites: Default::default(),
             lambda_counter: 0,
         }
     }
@@ -403,6 +448,9 @@ impl JIT {
             &mut self.lambda_counter,
             self.no_recursion,
         );
+        trans.dynamic_checks = self.dynamic_checks;
+        trans.verify_proofs = self.verify_proofs;
+        trans.site_base = self.check_sites.0.len() as u32;
 
         // Set up captured variables from the closure pointer.
         if let Some(closure_ptr_val) = closure_ptr {
@@ -443,6 +491,7 @@ impl JIT {
         }
 
         let result = trans.translate_fn(decl, decls);
+        self.check_sites.0.extend(std::mem::take(&mut trans.check_sites));
 
         // Need a return instruction at the end of the function's block.
         // Skip if the block is already unreachable (e.g., body ended with explicit return).
@@ -613,6 +662,17 @@ struct FunctionTranslator<'a> {
     /// When true, skip emission of call-depth prologue/epilogue.
     no_recursion: bool,
 
+    /// Emit a runtime bounds check at every array and slice index.
+    dynamic_checks: bool,
+
+    /// Check proven indices too (see `JIT::verify_proofs`).
+    verify_proofs: bool,
+
+    /// The locations of the checks this function adds, which get the sites
+    /// `site_base`, `site_base + 1`, ...; appended to `JIT::check_sites`.
+    check_sites: Vec<crate::cancel::CheckSite>,
+    site_base: u32,
+
     /// How much of the call-depth budget this function's frame takes; see
     /// `crate::cancel::call_depth_cost`. Set in `translate_fn`.
     call_depth_cost: i32,
@@ -653,6 +713,10 @@ impl<'a> FunctionTranslator<'a> {
             lambda_counter,
             loop_stack: Vec::new(),
             no_recursion,
+            dynamic_checks: false,
+            verify_proofs: false,
+            check_sites: Vec::new(),
+            site_base: 0,
             call_depth_cost: 1,
             elidable_lets: HashSet::new(),
             lambda_referenced: HashSet::new(),
@@ -675,7 +739,43 @@ impl<'a> FunctionTranslator<'a> {
             self.emit_call_depth_check();
         }
         self.emit_cancel_check();
+        // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
+        for &(req, proven) in &decl.checked_requires {
+            let holds = self.translate_expr(req, decl, decls);
+            let site = crate::cancel::CheckSite { loc: decl.arena.locs[req], proven };
+            self.emit_check(holds, lyte_require_trap as *const (), site);
+        }
         self.translate_expr(decl.body.unwrap(), decl, decls)
+    }
+
+    /// Unless `ok` is non-zero, longjmp out through the trap helper `trap`,
+    /// which takes the globals pointer and the check's site (its index in
+    /// `check_sites`, where this adds `check`) and never returns.
+    fn emit_check(&mut self, ok: Value, trap: *const (), check: crate::cancel::CheckSite) {
+        let site = self.site_base + self.check_sites.len() as u32;
+        self.check_sites.push(check);
+        let trap_block = self.builder.create_block();
+        let continue_block = self.builder.create_block();
+        self.builder.set_cold_block(trap_block);
+        self.builder
+            .ins()
+            .brif(ok, continue_block, &[], trap_block, &[]);
+
+        self.builder.switch_to_block(trap_block);
+        self.builder.seal_block(trap_block);
+        let base = self.globals_base.expect("globals_base not set");
+        let fn_ptr = self.builder.ins().iconst(I64, trap as usize as i64);
+        let site = self.builder.ins().iconst(I32, site as i64);
+        let mut sig = self.module.make_signature();
+        sig.params.push(AbiParam::new(I64));
+        sig.params.push(AbiParam::new(I32));
+        let sref = self.builder.import_signature(sig);
+        self.builder.ins().call_indirect(sref, fn_ptr, &[base, site]);
+        // The trap helper longjmps and never returns.
+        self.builder.ins().trap(TrapCode::user(1).unwrap());
+
+        self.builder.switch_to_block(continue_block);
+        self.builder.seal_block(continue_block);
     }
 
     /// Take this function's cost out of the call-depth budget at function
@@ -723,6 +823,57 @@ impl<'a> FunctionTranslator<'a> {
 
         self.builder.switch_to_block(continue_block);
         self.builder.seal_block(continue_block);
+    }
+
+    /// With dynamic checks on, for an integer division `site` whose divisor
+    /// the safety checker didn't prove non-zero (or did, with
+    /// `verify_proofs`), longjmp out via lyte_div_trap if the divisor
+    /// `divisor` (the expression `divisor_id`) is zero.
+    fn emit_divisor_check(
+        &mut self,
+        divisor: Value,
+        ty: &crate::Type,
+        site: ExprID,
+        divisor_id: ExprID,
+        decl: &FuncDecl,
+    ) {
+        use crate::types::Type;
+        if !self.dynamic_checks
+            || !matches!(ty, Type::Int32 | Type::UInt32 | Type::Int8 | Type::UInt8)
+        {
+            return;
+        }
+        let proven = decl.index_proven(site);
+        if proven && !self.verify_proofs {
+            return;
+        }
+        let nonzero = self.builder.ins().icmp_imm_s(IntCC::NotEqual, divisor, 0);
+        let check = crate::cancel::CheckSite { loc: decl.arena.locs[divisor_id], proven };
+        self.emit_check(nonzero, lyte_div_trap as *const (), check);
+    }
+
+    /// With dynamic checks on, longjmp out via lyte_index_trap unless
+    /// `idx` is below the length of `arr`: the array's static length, or the
+    /// length field of the slice whose fat pointer `arr` is. The compare is
+    /// unsigned, so a negative i32 index traps too. `loc` is the location of
+    /// the index (inside the brackets), for the trap.
+    fn emit_index_check(
+        &mut self,
+        arr: Value,
+        idx: Value,
+        arr_ty: &crate::Type,
+        check: crate::cancel::CheckSite,
+    ) {
+        if !self.dynamic_checks {
+            return;
+        }
+        let len = match arr_ty {
+            crate::Type::Array(_, size) => self.builder.ins().iconst(I32, size.known() as i64),
+            crate::Type::Slice(_) => self.builder.ins().load(I32, MemFlagsData::new(), arr, 8),
+            _ => return,
+        };
+        let in_bounds = self.builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+        self.emit_check(in_bounds, lyte_index_trap as *const (), check);
     }
 
     /// Give this function's cost back to the call-depth budget at function
@@ -879,6 +1030,11 @@ impl<'a> FunctionTranslator<'a> {
                         lhs_ty
                     ),
                 };
+                let proven = decl.index_proven(expr);
+                if !proven || self.verify_proofs {
+                    let check = crate::cancel::CheckSite { loc: decl.arena.locs[*rhs], proven };
+                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty, check);
+                }
                 let data_ptr = if is_sl {
                     self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
                 } else {
@@ -947,7 +1103,7 @@ impl<'a> FunctionTranslator<'a> {
                 }
             }
             Expr::Binop(op, lhs_id, rhs_id) => {
-                self.translate_binop(*op, *lhs_id, *rhs_id, decl, decls)
+                self.translate_binop(*op, *lhs_id, *rhs_id, expr, decl, decls)
             }
             Expr::Unop(op, arg_id) => self.translate_unop(*op, *arg_id, decl, decls),
             Expr::Call(fn_id, arg_ids) => {
@@ -1506,6 +1662,11 @@ impl<'a> FunctionTranslator<'a> {
                         lhs_ty
                     ),
                 };
+                let proven = decl.index_proven(expr);
+                if !proven || self.verify_proofs {
+                    let check = crate::cancel::CheckSite { loc: decl.arena.locs[*rhs], proven };
+                    self.emit_index_check(lhs_val, rhs_val, &lhs_ty, check);
+                }
                 let data_ptr = if is_sl {
                     self.builder.ins().load(I64, MemFlagsData::new(), lhs_val, 0)
                 } else {
@@ -2000,6 +2161,8 @@ impl<'a> FunctionTranslator<'a> {
                             arena: decl.arena.clone(),
                             types: decl.types.clone(),
                             closure_vars,
+                            proven_indices: Vec::new(),
+                            checked_requires: Vec::new(),
                             is_extern: false,
                         };
 
@@ -2333,11 +2496,13 @@ impl<'a> FunctionTranslator<'a> {
         self.builder.ins().ireduce(I8, result)
     }
 
+    /// Translate the binary operation `expr`, `lhs_id binop rhs_id`.
     fn translate_binop(
         &mut self,
         binop: Binop,
         lhs_id: ExprID,
         rhs_id: ExprID,
+        expr: ExprID,
         decl: &FuncDecl,
         decls: &crate::DeclTable,
     ) -> Value {
@@ -2393,6 +2558,7 @@ impl<'a> FunctionTranslator<'a> {
                 let lhs = self.translate_expr(lhs_id, decl, decls);
                 let rhs = self.translate_expr(rhs_id, decl, decls);
                 let t = decl.types[lhs_id];
+                self.emit_divisor_check(rhs, &t, expr, rhs_id, decl);
                 match *t {
                     crate::types::Type::Int32 | crate::types::Type::Int8 => {
                         // `sdiv` traps on `MIN / -1`. Lyte wraps, so that case
@@ -2419,6 +2585,7 @@ impl<'a> FunctionTranslator<'a> {
                 let lhs = self.translate_expr(lhs_id, decl, decls);
                 let rhs = self.translate_expr(rhs_id, decl, decls);
                 let t = decl.types[lhs_id];
+                self.emit_divisor_check(rhs, &t, expr, rhs_id, decl);
                 match *t {
                     crate::types::Type::Int32 | crate::types::Type::Int8 => {
                         // `srem` may trap on `MIN % -1`. Anything `% -1` is 0,
@@ -2519,8 +2686,11 @@ impl<'a> FunctionTranslator<'a> {
                         decl.arena[lhs_id]
                     );
                 }
-                let lhs = self.translate_lvalue(lhs_id, decl, decls);
+                // The value is evaluated before the place it goes, as in the
+                // VM backends, so side effects (and a failed bounds check on
+                // the place) happen in the same order on every backend.
                 let rhs = self.translate_expr(rhs_id, decl, decls);
+                let lhs = self.translate_lvalue(lhs_id, decl, decls);
                 let rhs = self.wrap_for_expected_slice(rhs, t, rhs_id, decl, decls);
                 self.gen_copy(t, lhs, rhs, decls);
                 rhs

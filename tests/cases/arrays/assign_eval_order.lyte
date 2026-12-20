@@ -1,0 +1,35 @@
+// An indexed assignment evaluates the value before the place it goes, on
+// every backend: `val` prints 2 before `idx` prints 1.
+//
+// expected stdout:
+// compilation successful
+// 2
+// 1
+// 2
+// 1
+// 5
+
+var g: [i32; 4]
+
+idx() -> u32 {
+    print(1)
+    0 as u32
+}
+
+val() -> i32 {
+    print(2)
+    5
+}
+
+put(s: [i32]) {
+    if s.len > 0 {
+        s[idx() % (1 as u32)] = val()
+    }
+}
+
+main {
+    g[idx() % (4 as u32)] = val()
+    var a: [i32; 4]
+    put(a)
+    print(a[0])
+}

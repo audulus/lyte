@@ -466,9 +466,29 @@ pub struct SafetyError {
     /// What the checker knew at the error about the values involved, such
     /// as `i ∈ [0, 100]` or `a.len = 5`, for the `known:` line under it.
     pub known: Vec<String>,
+    /// An array or slice index that wasn't proven in bounds. With dynamic
+    /// checks (`Compiler::dynamic_checks`) that's a hint, not an error: the
+    /// index gets a runtime check instead.
+    pub bounds: bool,
+    /// An integer divisor that wasn't proven non-zero. With dynamic checks
+    /// that's a hint, not an error: the division gets a runtime check.
+    pub divisor: bool,
+    /// For a `require` clause that couldn't be proved at a call, the
+    /// function called and the clause (an expression in its arena). With
+    /// dynamic checks that's a hint, not an error: the function checks the
+    /// clause when it's entered instead.
+    pub require_of: Option<(Name, ExprID)>,
 }
 
 impl SafetyError {
+    /// Print the error with its source line, and the `known:` line.
+    pub fn print(&self) {
+        print_error_with_context(self.location, &self.message);
+        if let Some(line) = self.known_line() {
+            println!("{line}");
+        }
+    }
+
     /// The `known:` line printed under the error, if there are any facts.
     pub fn known_line(&self) -> Option<String> {
         (!self.known.is_empty()).then(|| format!("   known: {}", self.known.join("; ")))
@@ -916,6 +936,13 @@ pub struct SafetyChecker {
     call_results: HashMap<(*const FuncDecl, Vec<IndexInterval>), IndexInterval>,
 
     pub errors: Vec<SafetyError>,
+
+    /// Every array or slice index and integer division the checker visited
+    /// for real: the function, the `ArrayIndex` or division expression, and
+    /// whether it was proven in bounds, or the divisor non-zero, there. Kept in step with `errors` (dry runs and `eval_pure`
+    /// truncate both), so a site is proven if every visit that counts proved
+    /// it. See `proven_indices`.
+    index_sites: Vec<(Name, ExprID, bool)>,
 }
 
 impl SafetyChecker {
@@ -947,6 +974,7 @@ impl SafetyChecker {
             active_calls: vec![],
             call_results: HashMap::new(),
             errors: vec![],
+            index_sites: vec![],
         }
     }
 
@@ -970,6 +998,18 @@ impl SafetyChecker {
             return;
         }
         self.errors.push(err);
+    }
+
+    /// `push_error` for an error at an index site, also noting in `failed`
+    /// that the site wasn't proven. Where the facts contradict each other the
+    /// code can't run, so the site counts as proven. `checkable`: the site is
+    /// an array or slice index, which can get a runtime check, so the error
+    /// is a bounds error (`SafetyError::bounds`).
+    fn push_index_error(&mut self, failed: &mut bool, checkable: bool, err: SafetyError) {
+        if !self.contradictory() {
+            *failed = true;
+        }
+        self.push_error(SafetyError { bounds: checkable, ..err });
     }
 
     fn add(&mut self, name: Name, min: Option<i64>, max: Option<i64>) {
@@ -1618,6 +1658,11 @@ impl SafetyChecker {
                 self.check_expr(*array_expr, decl, decls);
                 let lhs_ty = decl.types[*array_expr];
                 let rhs_r = self.check_expr(*index_expr, decl, decls);
+                // Set by a kept error at this site (see `push_index_error`).
+                let mut failed = false;
+                // Only array and slice indices can get a runtime check, so
+                // only their errors are bounds errors (`SafetyError::bounds`).
+                let checkable = matches!(*lhs_ty, Type::Array(..) | Type::Slice(_));
                 // Built only for an error that will be kept.
                 let index_facts = |s: &mut Self| s.expr_facts(*index_expr, rhs_r, decl, decls);
                 let len_known = |s: &mut Self| {
@@ -1628,8 +1673,11 @@ impl SafetyChecker {
 
                 if rhs_r.min < 0 {
                     let known = index_facts(self);
-                    self.push_error(SafetyError {
+                    self.push_index_error(&mut failed, checkable, SafetyError {
                         location: decl.arena.locs[expr],
+                        bounds: false,
+                        divisor: false,
+                        require_of: None,
                         message: format!("couldn't prove index is >= 0"),
                         known,
                     });
@@ -1660,8 +1708,11 @@ impl SafetyChecker {
                         };
                         if !interval_ok && !len_bound_ok {
                             let known = len_known(self);
-                            self.push_error(SafetyError {
+                            self.push_index_error(&mut failed, checkable, SafetyError {
                                 location: decl.arena.locs[expr],
+                                bounds: false,
+                                divisor: false,
+                                require_of: None,
                                 message: format!("couldn't prove index is less than array length"),
                                 known,
                             });
@@ -1698,8 +1749,11 @@ impl SafetyChecker {
                         };
                         if !has_len_bound && !has_var_bound {
                             let known = len_known(self);
-                            self.push_error(SafetyError {
+                            self.push_index_error(&mut failed, checkable, SafetyError {
                                 location: decl.arena.locs[expr],
+                                bounds: false,
+                                divisor: false,
+                                require_of: None,
                                 message: format!("couldn't prove index is less than array length"),
                                 known,
                             });
@@ -1736,8 +1790,11 @@ impl SafetyChecker {
                     };
                     if !has_len_bound && !has_min_len_bound {
                         let known = len_known(self);
-                        self.push_error(SafetyError {
+                        self.push_index_error(&mut failed, checkable, SafetyError {
                             location: decl.arena.locs[expr],
+                            bounds: false,
+                            divisor: false,
+                            require_of: None,
                             message: format!("couldn't prove index is less than slice length"),
                             known,
                         });
@@ -1747,12 +1804,22 @@ impl SafetyChecker {
                     // index against, so the interval has to prove it on its own.
                     if rhs_r.max >= F32X4_LANES {
                         let known = index_facts(self);
+                        // Not a bounds error (`SafetyError::bounds`): no
+                        // backend checks a lane at runtime, so it stays an
+                        // error even with dynamic checks.
                         self.push_error(SafetyError {
                             location: decl.arena.locs[expr],
+                            bounds: false,
+                            divisor: false,
+                            require_of: None,
                             message: format!("couldn't prove index is less than 4"),
                             known,
                         });
                     }
+                }
+
+                if matches!(*lhs_ty, Type::Array(..) | Type::Slice(_)) {
+                    self.index_sites.push((decl.name, expr, !failed));
                 }
 
                 IndexInterval::default()
@@ -1834,7 +1901,14 @@ impl SafetyChecker {
                         let ty = decl.types[*rhs];
                         let is_int =
                             matches!(*ty, Type::Int32 | Type::UInt32 | Type::Int8 | Type::UInt8);
-                        if is_int && !rhs_range.excludes_zero() {
+                        let unproven = is_int && !rhs_range.excludes_zero();
+                        if is_int {
+                            // Like an index site (see `index_sites`): with
+                            // dynamic checks an unproven division is checked.
+                            let proven = !unproven || self.contradictory();
+                            self.index_sites.push((decl.name, expr, proven));
+                        }
+                        if unproven {
                             let mut known = self.expr_facts(*rhs, rhs_range, decl, decls);
                             if !known.is_empty() {
                                 let label = decl.arena[*rhs].pretty_print(&decl.arena, 0);
@@ -1842,6 +1916,9 @@ impl SafetyChecker {
                             }
                             self.push_error(SafetyError {
                                 location: decl.arena.locs[expr],
+                                bounds: false,
+                                divisor: true,
+                                require_of: None,
                                 message: format!("couldn't prove divisor is non-zero"),
                                 known,
                             });
@@ -2393,6 +2470,7 @@ impl SafetyChecker {
         let var_bounds = self.var_bounds.clone();
         let observed = self.observed.clone();
         let (vars, errors) = (self.vars.len(), self.errors.len());
+        let index_sites = self.index_sites.len();
         let r = self.check_expr(expr, decl, decls);
         self.constraints = constraints;
         self.len_bounds = len_bounds;
@@ -2402,6 +2480,7 @@ impl SafetyChecker {
         self.observed = observed;
         self.vars.truncate(vars);
         self.errors.truncate(errors);
+        self.index_sites.truncate(index_sites);
         r
     }
 
@@ -2668,6 +2747,7 @@ impl SafetyChecker {
             next
         };
         let errors = self.errors.len();
+        let index_sites = self.index_sites.len();
         self.dry_run = true;
         let mut converged = false;
         let mut reached = Vec::new();
@@ -2726,6 +2806,7 @@ impl SafetyChecker {
         }
         self.dry_run = false;
         self.errors.truncate(errors);
+        self.index_sites.truncate(index_sites);
         if !converged {
             inv = vec![IndexInterval::default(); assigned.len()];
         }
@@ -3083,6 +3164,8 @@ impl SafetyChecker {
                     arena: arena.clone(),
                     types: vec![],
                     closure_vars: vec![],
+                    proven_indices: Vec::new(),
+                    checked_requires: Vec::new(),
                     is_extern: false,
                 };
                 self.match_expr(*cond, &tmp, decls);
@@ -3230,6 +3313,9 @@ impl SafetyChecker {
                 let known = self.require_facts(req, callee, caller, &subst, &size_subst, decls);
                 self.push_error(SafetyError {
                     location: caller.arena.locs[call_expr],
+                    bounds: false,
+                    divisor: false,
+                    require_of: Some((callee.name, req)),
                     message: msg,
                     known,
                 });
@@ -3506,6 +3592,10 @@ impl SafetyChecker {
         let var_bounds = self.var_bounds.clone();
         let observed = self.observed.clone();
         let (vars, errors) = (self.vars.len(), self.errors.len());
+        // An index in the side is visited here with this call's facts, which
+        // say nothing about the clause in general: it mustn't count toward
+        // `proven_indices`.
+        let index_sites = self.index_sites.len();
 
         let unknown: Vec<Name> = roots
             .iter()
@@ -3536,6 +3626,7 @@ impl SafetyChecker {
         self.observed = observed;
         self.vars.truncate(vars);
         self.errors.truncate(errors);
+        self.index_sites.truncate(index_sites);
         r
     }
 
@@ -3720,6 +3811,7 @@ impl SafetyChecker {
                 self.global_invariants = checker.global_invariants;
                 self.invariant_names = checker.invariant_names;
                 self.errors.extend(checker.errors);
+                self.index_sites.extend(checker.index_sites);
                 return;
             }
         }
@@ -3751,6 +3843,29 @@ impl SafetyChecker {
     /// specializes, which `trackable_globals` keeps from assigning them.
     pub fn global_invariants(&self) -> HashMap<Name, IndexInterval> {
         self.global_invariants.clone()
+    }
+
+    /// The array and slice indices proven in bounds by the checks run so
+    /// far, per function: those every counted visit proved, sorted. A site
+    /// never visited isn't listed, so it keeps its runtime check.
+    pub fn proven_indices(&self) -> HashMap<Name, Vec<ExprID>> {
+        let mut failed: HashSet<(Name, ExprID)> = HashSet::new();
+        for &(f, e, ok) in &self.index_sites {
+            if !ok {
+                failed.insert((f, e));
+            }
+        }
+        let mut proven: HashMap<Name, Vec<ExprID>> = HashMap::new();
+        for &(f, e, _) in &self.index_sites {
+            if !failed.contains(&(f, e)) {
+                proven.entry(f).or_default().push(e);
+            }
+        }
+        for sites in proven.values_mut() {
+            sites.sort_unstable();
+            sites.dedup();
+        }
+        proven
     }
 
     /// Check later declarations assuming `invariants` (from
@@ -4179,6 +4294,9 @@ impl SafetyChecker {
                 let (loc, desc) = describe(scc[0]);
                 self.push_error(SafetyError {
                     location: loc,
+                    bounds: false,
+                    divisor: false,
+                    require_of: None,
                     message: format!("--no-recursion: {} is recursive", desc),
                     known: vec![],
                 });
@@ -4189,6 +4307,9 @@ impl SafetyChecker {
                     let (loc, desc) = describe(n);
                     self.push_error(SafetyError {
                         location: loc,
+                        bounds: false,
+                        divisor: false,
+                        require_of: None,
                         message: format!(
                             "--no-recursion: {} participates in a recursive cycle [{}]",
                             desc, cycle_desc
@@ -4215,6 +4336,11 @@ mod tests {
     use super::*;
 
     pub fn check(s: &str) -> Vec<SafetyError> {
+        check_program(s).1.errors
+    }
+
+    /// Type-check and safety-check the one-declaration program `s`.
+    fn check_program(s: &str) -> (DeclTable, SafetyChecker) {
         let mut errors = vec![];
         let decls = parse_program_str(&s, &mut errors);
         assert!(errors.is_empty());
@@ -4239,7 +4365,41 @@ mod tests {
 
         array_checker.print_errors();
 
-        array_checker.errors
+        (table, array_checker)
+    }
+
+    #[test]
+    fn proven_indices_lists_only_the_proven_sites() {
+        let s = "
+        f(x: i32) {
+            var i = x
+            var a: [i32; 100]
+            if i >= 0 && i < 100 {
+                a[i]
+                i = i + 1
+                a[i]
+            }
+            var j = 0
+            while j < 100 {
+                a[j]
+                j = j + 1
+            }
+        }
+        ";
+        let (table, checker) = check_program(s);
+        assert_eq!(checker.errors.len(), 1);
+        let Decl::Func(f) = &table.decls[0] else { panic!("expected a function") };
+        let proven = checker.proven_indices();
+        let proven = &proven[&f.name];
+        // Lines of the index sites, and whether each was proven: line 8 is
+        // `a[i]` after `i = i + 1`. The loop's site is also checked in the
+        // fixpoint's dry runs, which mustn't count.
+        let mut sites: Vec<(u32, bool)> = (0..f.arena.exprs.len())
+            .filter(|&e| matches!(f.arena.exprs[e], Expr::ArrayIndex(..)))
+            .map(|e| (f.arena.locs[e].line, proven.contains(&e)))
+            .collect();
+        sites.sort();
+        assert_eq!(sites, vec![(6, true), (8, false), (12, true)]);
     }
 
     #[test]

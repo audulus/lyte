@@ -316,3 +316,80 @@ fn aot_target_macos_x86_64_emits_x86_object() {
     assert_eq!(magic, 0xfeed_facf);
     assert_eq!(cputype, 0x0100_0007, "expected x86_64 cputype (got {:#x})", cputype);
 }
+
+#[test]
+#[cfg(all(feature = "llvm", target_os = "macos", target_arch = "aarch64"))]
+fn aot_dynamic_checks_call_the_trap_hook() {
+    // With --dynamic-checks, a failed check in an AOT object calls the weak
+    // `<prefix>_index_trap` hook with the check's site, which the header's
+    // tables turn into a source location. Linked and run on this machine.
+    use std::io::Write;
+    let tmp = std::env::temp_dir().join("lyte_aot_dynamic_checks");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let src = tmp.join("chk.lyte");
+    let mut f = std::fs::File::create(&src).unwrap();
+    write!(
+        f,
+        "var out: i32\n\
+         \n\
+         get(s: [i32], i: i32) -> i32 {{ s[i] }}\n\
+         \n\
+         run(i: i32) {{\n\
+             var a: [i32; 4]\n\
+             a[2] = 7\n\
+             out = get(a, i)\n\
+         }}\n"
+    )
+    .unwrap();
+    drop(f);
+
+    let out_o = tmp.join("chk.o");
+    let status = std::process::Command::new(LYTE_BIN)
+        .arg(&src)
+        .args(["--no-recursion", "--dynamic-checks", "--entry", "run"])
+        .args(["--target", "macos-arm64", "--aot"])
+        .arg(&out_o)
+        .status()
+        .expect("failed to invoke lyte");
+    assert!(status.success(), "--aot exited with {}", status);
+    let header = std::fs::read_to_string(tmp.join("chk.h")).expect("read .h");
+    assert!(header.contains("void chk_index_trap(void* state, uint32_t site);"));
+    assert!(header.contains("chk_check_site_line[1] = {3};"), "{header}");
+
+    // One harness overrides the hook; the other keeps the default, which
+    // aborts.
+    let harness = |name: &str, body: &str| {
+        let c = tmp.join(format!("{name}.c"));
+        std::fs::write(&c, format!("#include <stdio.h>\n#include <stdlib.h>\n#include \"chk.h\"\nstatic uint8_t state[CHK_STATE_SIZE];\n{body}")).unwrap();
+        let exe = tmp.join(name);
+        let status = std::process::Command::new("cc")
+            .arg("-o")
+            .arg(&exe)
+            .arg(&c)
+            .arg(&out_o)
+            .status()
+            .expect("failed to invoke cc");
+        assert!(status.success(), "cc exited with {}", status);
+        std::process::Command::new(&exe).output().expect("run harness")
+    };
+    let caught = harness(
+        "caught",
+        "void chk_index_trap(void* s, uint32_t site) {\n\
+             printf(\"trap at %u:%u\\n\", chk_check_site_line[site], chk_check_site_column[site]);\n\
+             exit(0);\n\
+         }\n\
+         int main(void) {\n\
+             chk_run(state, 2);\n\
+             printf(\"out = %d\\n\", *(int32_t*)(state + CHK_OFFSET_out));\n\
+             chk_run(state, 9);\n\
+             return 1;\n\
+         }\n",
+    );
+    assert!(caught.status.success(), "{:?}", caught);
+    assert_eq!(String::from_utf8_lossy(&caught.stdout), "out = 7\ntrap at 3:34\n");
+
+    let aborted = harness("aborted", "int main(void) { chk_run(state, 9); return 0; }\n");
+    assert!(!aborted.status.success(), "the default hook should abort");
+}

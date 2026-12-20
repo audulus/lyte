@@ -44,6 +44,18 @@ pub fn collect_diagnostics(state: &AnalysisState) -> HashMap<Uri, Vec<Diagnostic
         ));
     }
 
+    // With dynamic checks, an index the checker couldn't prove isn't an
+    // error: it's checked at runtime, which is worth knowing in a hot loop.
+    for hint in &compiler.last_safety_hints {
+        let uri = analysis::path_to_uri(&hint.location.file);
+        let message = format!("checked at runtime: {}", hint.message);
+        diags.entry(uri).or_default().push(make_diagnostic(
+            &hint.location,
+            &message,
+            DiagnosticSeverity::HINT,
+        ));
+    }
+
     diags
 }
 

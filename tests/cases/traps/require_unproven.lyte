@@ -1,0 +1,29 @@
+// args: --dynamic-checks
+// With dynamic checks, a call whose `require` clauses the safety checker
+// can't prove compiles, and the function checks its clauses when it's
+// entered instead. The second call breaks `idx < buf.len`, so it traps
+// before `buf[idx]` is read.
+//
+// expected stdout:
+// compilation successful
+// 5
+//
+// expected stderr:
+// trap: require clause failed at ../tests/cases/traps/require_unproven.lyte:16:13
+
+read(buf: [i32], idx: i32) -> i32
+require idx >= 0
+require idx < buf.len
+{ buf[idx] }
+
+main {
+    var a: [i32; 4]
+    a[2] = 5
+    print(read(a, 2))
+    var i = 0
+    if a[2] > 0 {
+        i = 4
+    }
+    print(read(a, i))
+    print(99)
+}

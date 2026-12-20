@@ -42,6 +42,33 @@ unsafe extern "C" fn llvm_lyte_assert_trap(globals: *mut u8) {
     longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
 }
 
+/// Called when a runtime bounds check fails (only emitted with dynamic
+/// checks). Same trap path as the assert helper.
+unsafe extern "C" fn llvm_lyte_index_trap(globals: *mut u8, site: u32) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_INDEX_OUT_OF_BOUNDS;
+    crate::cancel::write_trap_site(globals, Some(site));
+    longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
+}
+
+/// Called when an integer divisor checked at runtime is zero (only emitted
+/// with dynamic checks). Same trap path as the assert helper.
+unsafe extern "C" fn llvm_lyte_div_trap(globals: *mut u8, site: u32) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_DIVISION_BY_ZERO;
+    crate::cancel::write_trap_site(globals, Some(site));
+    longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
+}
+
+/// Called when a `require` clause checked on entry is false (only emitted
+/// with dynamic checks). Same trap path as the assert helper.
+unsafe extern "C" fn llvm_lyte_require_trap(globals: *mut u8, site: u32) {
+    *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) =
+        crate::cancel::TRAP_REQUIRE_FAILED;
+    crate::cancel::write_trap_site(globals, Some(site));
+    longjmp(globals.add(crate::cancel::JMPBUF_OFFSET), 1);
+}
+
 /// Called when the call-depth counter goes negative — i.e. recursion
 /// has exceeded MAX_CALL_DEPTH. Same trap path as the assert helper.
 unsafe extern "C" fn llvm_lyte_stack_overflow_trap(globals: *mut u8) {
@@ -438,6 +465,12 @@ pub struct LLVMJIT {
     /// When true, skip emission of call-depth prologue/epilogue. Requires
     /// the safety checker to have rejected recursion.
     pub no_recursion: bool,
+    /// Emit a runtime bounds check at every array and slice index
+    /// (`Compiler::dynamic_checks`).
+    pub dynamic_checks: bool,
+    /// With dynamic checks, check proven indices and `require` clauses too
+    /// (`Compiler::verify_proofs`).
+    pub verify_proofs: bool,
 }
 
 /// Compile entry points and prepare the LLVM module (shared by compile_and_run and compile-only).
@@ -448,9 +481,18 @@ fn compile_with_context<'ctx>(
     entry_points: &[Name],
     print_ir: bool,
     no_recursion: bool,
+    // (dynamic checks, verify proofs): see `LLVMJIT::dynamic_checks`.
+    dynamic_checks: (bool, bool),
 ) -> Result<(LLVMJITState<'ctx>, Duration), String> {
-    let (state, build_elapsed) =
-        build_module(context, decls, entry_points, print_ir, no_recursion, None)?;
+    let (state, build_elapsed) = build_module(
+        context,
+        decls,
+        entry_points,
+        print_ir,
+        no_recursion,
+        dynamic_checks,
+        None,
+    )?;
     let opt_start = Instant::now();
     let machine = make_host_target_machine(CodeModel::JITDefault)?;
     run_default_passes(&state.module, &machine)?;
@@ -469,6 +511,8 @@ pub(crate) fn build_module<'ctx>(
     entry_points: &[Name],
     print_ir: bool,
     no_recursion: bool,
+    // (dynamic checks, verify proofs): see `LLVMJIT::dynamic_checks`.
+    dynamic_checks: (bool, bool),
     aot: Option<AotConfig>,
 ) -> Result<(LLVMJITState<'ctx>, Duration), String> {
     let mut state = LLVMJITState {
@@ -481,6 +525,9 @@ pub(crate) fn build_module<'ctx>(
         lambda_counter: 0,
         print_ir,
         no_recursion,
+        dynamic_checks: dynamic_checks.0,
+        verify_proofs: dynamic_checks.1,
+        check_sites: Default::default(),
         extern_fns: Vec::new(),
         aot,
     };
@@ -599,12 +646,20 @@ fn compile_and_run_with_context(
     print_ir: bool,
     ir_only: bool,
     no_recursion: bool,
-) -> Result<(u32, Duration, Duration), String> {
-    let (state, compile_elapsed) =
-        compile_with_context(context, decls, entry_points, print_ir, no_recursion)?;
+    // (dynamic checks, verify proofs): see `LLVMJIT::dynamic_checks`.
+    dynamic_checks: (bool, bool),
+) -> Result<(u32, Option<crate::cancel::CheckSite>, Duration, Duration), String> {
+    let (state, compile_elapsed) = compile_with_context(
+        context,
+        decls,
+        entry_points,
+        print_ir,
+        no_recursion,
+        dynamic_checks,
+    )?;
 
     if ir_only {
-        return Ok((crate::cancel::TRAP_NONE, compile_elapsed, Duration::ZERO));
+        return Ok((crate::cancel::TRAP_NONE, None, compile_elapsed, Duration::ZERO));
     }
 
     // Create JIT execution engine.
@@ -641,7 +696,6 @@ fn compile_and_run_with_context(
 
     // Execute while the EE and context are still alive.
     let exec_start = Instant::now();
-    type Entry = unsafe extern "C" fn(*mut u8, *mut u8);
     let mut globals: Vec<u8> = vec![0u8; state.globals_size];
     let trap_reason = unsafe {
         extern "C" {
@@ -651,17 +705,18 @@ fn compile_and_run_with_context(
         crate::cancel::set_cancel_callback(globals.as_mut_ptr(), None, std::ptr::null_mut());
         let jmp_buf_ptr = globals.as_mut_ptr().add(crate::cancel::JMPBUF_OFFSET);
         if setjmp(jmp_buf_ptr) == 0 {
-            let code_fn: Entry = std::mem::transmute(fn_addr);
-            let null_closure: *mut u8 = std::ptr::null_mut();
-            code_fn(globals.as_mut_ptr(), null_closure);
+            crate::cancel::call_entry_zeroed(fn_addr as *const u8, globals.as_mut_ptr());
             crate::cancel::TRAP_NONE
         } else {
             crate::cancel::read_trap_reason(globals.as_ptr())
         }
     };
     let exec_elapsed = exec_start.elapsed();
+    let trap_loc = state
+        .check_sites
+        .get(unsafe { crate::cancel::read_trap_site(globals.as_ptr()) });
 
-    Ok((trap_reason, compile_elapsed, exec_elapsed))
+    Ok((trap_reason, trap_loc, compile_elapsed, exec_elapsed))
 }
 
 /// A compiled LLVM JIT program that keeps the execution engine alive.
@@ -671,6 +726,9 @@ pub struct LLVMCompiledProgram {
     pub entry_points: HashMap<Name, usize>,
     /// Total size of globals buffer needed.
     pub globals_size: usize,
+    /// The locations of the program's runtime checks (see
+    /// `crate::cancel::read_trap_site`).
+    pub check_sites: crate::cancel::CheckSites,
     /// The execution engine (must be dropped before _context).
     /// Safety: the 'static lifetime is erased; the actual lifetime is tied to _context.
     _ee: Option<inkwell::execution_engine::ExecutionEngine<'static>>,
@@ -692,6 +750,8 @@ impl LLVMJIT {
             print_ir: false,
             ir_only: false,
             no_recursion: false,
+            dynamic_checks: false,
+            verify_proofs: false,
         }
     }
 
@@ -716,6 +776,7 @@ impl LLVMJIT {
             entry_points,
             self.print_ir,
             self.no_recursion,
+            (self.dynamic_checks, self.verify_proofs),
         )?;
 
         let ee = state
@@ -749,24 +810,31 @@ impl LLVMJIT {
         Ok(LLVMCompiledProgram {
             entry_points: ep_map,
             globals_size: state.globals_size,
+            check_sites: state.check_sites.clone(),
             _ee: Some(ee_static),
             _context: Some(context),
         })
     }
 
-    /// Compile and execute main. Returns Ok((trap_reason, compile_time, exec_time)) or Err.
-    pub fn compile_and_run(&self, decls: &DeclTable) -> Result<(u32, Duration, Duration), String> {
+    /// Compile and execute main. Returns Ok((trap_reason, trap_loc,
+    /// compile_time, exec_time)) or Err; `trap_loc` is the failed check, for a
+    /// bounds or `require` trap.
+    pub fn compile_and_run(
+        &self,
+        decls: &DeclTable,
+    ) -> Result<(u32, Option<crate::cancel::CheckSite>, Duration, Duration), String> {
         let main = Name::new("main".into());
         self.compile_and_run_multi(decls, &[main])
     }
 
     /// Compile multiple entry points and execute the first one.
-    /// Returns Ok((trap_reason, compile_time, exec_time)) or Err.
+    /// Returns Ok((trap_reason, trap_loc, compile_time, exec_time)) or Err
+    /// (see `compile_and_run`).
     pub fn compile_and_run_multi(
         &self,
         decls: &DeclTable,
         entry_points: &[Name],
-    ) -> Result<(u32, Duration, Duration), String> {
+    ) -> Result<(u32, Option<crate::cancel::CheckSite>, Duration, Duration), String> {
         Target::initialize_native(&InitializationConfig::default())
             .map_err(|e| format!("LLVM target init failed: {}", e))?;
 
@@ -778,6 +846,7 @@ impl LLVMJIT {
             self.print_ir,
             self.ir_only,
             self.no_recursion,
+            (self.dynamic_checks, self.verify_proofs),
         )
     }
 }
@@ -803,6 +872,13 @@ pub(crate) struct LLVMJITState<'ctx> {
     pub(crate) print_ir: bool,
     /// When true, skip emission of call-depth prologue/epilogue.
     pub(crate) no_recursion: bool,
+    /// When true, emit a runtime bounds check at every array and slice index.
+    pub(crate) dynamic_checks: bool,
+    /// With dynamic checks, check proven indices and `require` clauses too.
+    pub(crate) verify_proofs: bool,
+    /// The locations of the runtime checks; a failed check reports its
+    /// index here (see `crate::cancel::read_trap_site`).
+    pub(crate) check_sites: crate::cancel::CheckSites,
     /// External function names and addresses, to be mapped after EE creation.
     /// We store names (not FunctionValues) because LLVM optimization passes may
     /// delete unused declarations, invalidating FunctionValue pointers.
@@ -1195,6 +1271,12 @@ impl<'ctx> LLVMJITState<'ctx> {
             trans.emit_call_depth_check();
         }
         trans.emit_cancel_check();
+        // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
+        for &(req, proven) in &decl.checked_requires {
+            let holds = trans.translate_expr(req, decl).into_int_value();
+            let check = crate::cancel::CheckSite { loc: decl.arena.locs[req], proven };
+            trans.emit_require_check(holds, check);
+        }
 
         let result = trans.translate_expr(body_id, decl);
 
@@ -1474,6 +1556,147 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             .unwrap();
         // Helper longjmps and never returns; the unreachable keeps the
         // basic block well-formed.
+        self.builder().build_unreachable().unwrap();
+
+        self.builder().position_at_end(cont_bb);
+    }
+
+    /// With dynamic checks on, for an integer division `site` whose divisor
+    /// the safety checker didn't prove non-zero (or did, with
+    /// `verify_proofs`), call llvm_lyte_div_trap if `divisor` (the expression
+    /// `divisor_id`) is zero.
+    fn emit_divisor_check(
+        &mut self,
+        divisor: BasicValueEnum<'ctx>,
+        ty: TypeID,
+        site: ExprID,
+        divisor_id: ExprID,
+        decl: &FuncDecl,
+    ) {
+        use crate::Type;
+        if !self.state.dynamic_checks
+            || !matches!(*ty, Type::Int32 | Type::UInt32 | Type::Int8 | Type::UInt8)
+        {
+            return;
+        }
+        let proven = decl.index_proven(site);
+        if proven && !self.state.verify_proofs {
+            return;
+        }
+        let check = crate::cancel::CheckSite { loc: decl.arena.locs[divisor_id], proven };
+        let (sym, addr) = self.io_builtin_sym("div_trap", llvm_lyte_div_trap as *const () as usize);
+        self.emit_nonzero_check(divisor.into_int_value(), check, &sym, addr);
+    }
+
+    /// Call llvm_lyte_require_trap (which longjmps out) unless the `require`
+    /// clause value `holds` is non-zero.
+    fn emit_require_check(&mut self, holds: IntValue<'ctx>, check: crate::cancel::CheckSite) {
+        let (sym, addr) =
+            self.io_builtin_sym("require_trap", llvm_lyte_require_trap as *const () as usize);
+        self.emit_nonzero_check(holds, check, &sym, addr);
+    }
+
+    /// Call the trap helper `trap_name` (at `trap_addr`, taking the globals
+    /// pointer and `check`'s site; it longjmps out) if `value` is zero.
+    fn emit_nonzero_check(
+        &mut self,
+        value: IntValue<'ctx>,
+        check: crate::cancel::CheckSite,
+        trap_name: &str,
+        trap_addr: usize,
+    ) {
+        let zero = value.get_type().const_zero();
+        let failed = self
+            .builder()
+            .build_int_compare(IntPredicate::EQ, value, zero, "check_failed")
+            .unwrap();
+        let trap_bb = self.append_bb("check_trap");
+        let cont_bb = self.append_bb("check_ok");
+        self.builder()
+            .build_conditional_branch(failed, trap_bb, cont_bb)
+            .unwrap();
+
+        self.builder().position_at_end(trap_bb);
+        let trap_ty = self
+            .ctx()
+            .void_type()
+            .fn_type(&[self.ptr_ty().into(), self.i32_ty().into()], false);
+        let site = self.state.check_sites.add(check);
+        let site = self.i32_ty().const_int(site as u64, false);
+        let trap_fn = self.state.get_or_declare_extern(trap_name, trap_ty, trap_addr);
+        for attr in ["cold", "noreturn"] {
+            let kind = inkwell::attributes::Attribute::get_named_enum_kind_id(attr);
+            trap_fn.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.ctx().create_enum_attribute(kind, 0),
+            );
+        }
+        self.builder()
+            .build_call(trap_fn, &[self.globals_base.into(), site.into()], "")
+            .unwrap();
+        self.builder().build_unreachable().unwrap();
+
+        self.builder().position_at_end(cont_bb);
+    }
+
+    /// With dynamic checks on, call llvm_lyte_index_trap (which longjmps out)
+    /// unless `idx` is below the length of `arr`: the array's static length,
+    /// or the length field of the slice whose fat pointer `arr` is. The
+    /// compare is unsigned, so a negative i32 index traps too.
+    fn emit_index_check(
+        &mut self,
+        arr: PointerValue<'ctx>,
+        idx: IntValue<'ctx>,
+        arr_ty: TypeID,
+        check: crate::cancel::CheckSite,
+    ) {
+        if !self.state.dynamic_checks {
+            return;
+        }
+        let len = match &*arr_ty {
+            crate::Type::Array(_, size) => self.i32_ty().const_int(size.known() as u64, false),
+            crate::Type::Slice(_) => {
+                let len_ptr = self.ptr_at_offset(arr, 8);
+                self.builder()
+                    .build_load(self.i32_ty(), len_ptr, "slice_len")
+                    .unwrap()
+                    .into_int_value()
+            }
+            _ => return,
+        };
+        let out_of_bounds = self
+            .builder()
+            .build_int_compare(IntPredicate::UGE, idx, len, "index_oob")
+            .unwrap();
+        let trap_bb = self.append_bb("index_trap");
+        let cont_bb = self.append_bb("index_ok");
+        self.builder()
+            .build_conditional_branch(out_of_bounds, trap_bb, cont_bb)
+            .unwrap();
+
+        self.builder().position_at_end(trap_bb);
+        let trap_ty = self
+            .ctx()
+            .void_type()
+            .fn_type(&[self.ptr_ty().into(), self.i32_ty().into()], false);
+        let site = self.state.check_sites.add(check);
+        let site = self.i32_ty().const_int(site as u64, false);
+        // In AOT mode, the weak `<prefix>_index_trap` hook (see
+        // `llvm_aot::emit_weak_hooks`).
+        let (sym, addr) =
+            self.io_builtin_sym("index_trap", llvm_lyte_index_trap as *const () as usize);
+        let trap_fn = self.state.get_or_declare_extern(&sym, trap_ty, addr);
+        // Lets LLVM lay the trap path out of line.
+        for attr in ["cold", "noreturn"] {
+            let kind = inkwell::attributes::Attribute::get_named_enum_kind_id(attr);
+            trap_fn.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.ctx().create_enum_attribute(kind, 0),
+            );
+        }
+        self.builder()
+            .build_call(trap_fn, &[self.globals_base.into(), site.into()], "")
+            .unwrap();
         self.builder().build_unreachable().unwrap();
 
         self.builder().position_at_end(cont_bb);
@@ -1893,6 +2116,11 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 let lhs_ty = decl.types[*lhs_id];
                 let lhs_ptr = self.translate_lvalue(*lhs_id, decl);
                 let idx_val = self.translate_expr(*idx_id, decl).into_int_value();
+                let proven = decl.index_proven(expr);
+                if !proven || self.state.verify_proofs {
+                    let check = crate::cancel::CheckSite { loc: decl.arena.locs[*idx_id], proven };
+                    self.emit_index_check(lhs_ptr, idx_val, lhs_ty, check);
+                }
                 self.compute_array_elem_ptr(lhs_ptr, lhs_ty, idx_val)
             }
             _ => self.translate_expr(expr, decl).into_pointer_value(),
@@ -2080,7 +2308,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             }
             Expr::Binop(op, lhs_id, rhs_id) => {
                 let (op, lhs, rhs) = (*op, *lhs_id, *rhs_id);
-                self.translate_binop(op, lhs, rhs, decl)
+                self.translate_binop(op, lhs, rhs, expr, decl)
             }
             Expr::Unop(op, arg_id) => {
                 let (op, arg_id) = (*op, *arg_id);
@@ -2238,6 +2466,11 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
 
                 let lhs_val = self.translate_expr(lhs_id, decl).into_pointer_value();
                 let rhs_val = self.translate_expr(rhs_id, decl).into_int_value();
+                let proven = decl.index_proven(expr);
+                if !proven || self.state.verify_proofs {
+                    let check = crate::cancel::CheckSite { loc: decl.arena.locs[rhs_id], proven };
+                    self.emit_index_check(lhs_val, rhs_val, lhs_ty, check);
+                }
                 let elem_ptr = self.compute_array_elem_ptr(lhs_val, lhs_ty, rhs_val);
                 let result_ty = decl.types[expr];
                 if is_indirect(result_ty) {
@@ -2740,11 +2973,13 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
         }
     }
 
+    /// Translate the binary operation `expr`, `lhs_id op rhs_id`.
     fn translate_binop(
         &mut self,
         op: Binop,
         lhs_id: ExprID,
         rhs_id: ExprID,
+        expr: ExprID,
         decl: &FuncDecl,
     ) -> BasicValueEnum<'ctx> {
         match op {
@@ -2874,6 +3109,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
 
                 let lhs = self.translate_expr(lhs_id, decl);
                 let rhs = self.translate_expr(rhs_id, decl);
+                self.emit_divisor_check(rhs, t, expr, rhs_id, decl);
                 match *t {
                     crate::Type::Float32 | crate::Type::Float64 => self
                         .builder()
@@ -2907,6 +3143,7 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                 let t = decl.types[lhs_id];
                 let lhs = self.translate_expr(lhs_id, decl);
                 let rhs = self.translate_expr(rhs_id, decl);
+                self.emit_divisor_check(rhs, t, expr, rhs_id, decl);
                 match *t {
                     // Float `%` is lowered to a call to the stdlib's `__mod`
                     // before codegen, so only integer operands reach here.
@@ -2981,8 +3218,11 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                         decl.arena[lhs_id]
                     );
                 }
-                let lhs_addr = self.translate_lvalue(lhs_id, decl);
+                // The value is evaluated before the place it goes, as in the
+                // VM backends, so side effects (and a failed bounds check on
+                // the place) happen in the same order on every backend.
                 let rhs_val = self.translate_expr(rhs_id, decl);
+                let lhs_addr = self.translate_lvalue(lhs_id, decl);
                 let rhs_val = self.wrap_for_expected_slice(rhs_val, t, rhs_id, decl);
                 self.gen_copy(t, lhs_addr, rhs_val);
                 rhs_val
@@ -4178,6 +4418,8 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
                     arena: decl.arena.clone(),
                     types: decl.types.clone(),
                     closure_vars,
+                    proven_indices: Vec::new(),
+                    checked_requires: Vec::new(),
                     is_extern: false,
                 };
 

@@ -64,6 +64,15 @@ pub struct VMCodegen {
     /// traps on what the safety checker claims to rule out. For testing the
     /// checker's soundness only; see `new_checked`.
     checked: bool,
+
+    /// Emit a runtime bounds check at every array and slice index
+    /// (`Compiler::dynamic_checks`). Unlike checked mode, f32x4 lanes and
+    /// divisors stay unchecked.
+    pub dynamic_checks: bool,
+
+    /// With dynamic checks, check proven indices and `require` clauses too
+    /// (`Compiler::verify_proofs`).
+    pub verify_proofs: bool,
 }
 
 impl Default for VMCodegen {
@@ -84,6 +93,8 @@ impl VMCodegen {
             globals: HashMap::new(),
             lambda_counter: 0,
             checked: false,
+            dynamic_checks: false,
+            verify_proofs: false,
         }
     }
 
@@ -226,7 +237,12 @@ impl VMCodegen {
             &self.globals,
         );
         translator.checked = self.checked;
+        translator.dynamic_checks = self.dynamic_checks;
+        translator.verify_proofs = self.verify_proofs;
+        translator.site_base = self.program.check_sites.0.len() as u32;
         translator.translate(&mut func);
+        let sites = std::mem::take(&mut translator.check_sites);
+        self.program.check_sites.0.extend(sites);
 
         // Extract debug info: register and slot names for disassembly.
         for (&name, &reg) in &translator.variables {
@@ -496,6 +512,18 @@ struct FunctionTranslator<'a> {
 
     /// Checked mode (see `VMCodegen::checked`).
     checked: bool,
+
+    /// Dynamic bounds checks (see `VMCodegen::dynamic_checks`).
+    dynamic_checks: bool,
+
+    /// Check proven indices too (see `VMCodegen::verify_proofs`).
+    verify_proofs: bool,
+
+    /// The locations of the checks this function adds, which get the sites
+    /// `site_base`, `site_base + 1`, ...; appended to the program's
+    /// `check_sites`.
+    check_sites: Vec<crate::cancel::CheckSite>,
+    site_base: u32,
 }
 
 /// Convert a Lyte type to ExternTypes for FFI marshalling.
@@ -562,13 +590,31 @@ impl<'a> FunctionTranslator<'a> {
             loop_stack: Vec::new(),
             extern_funcs: Vec::new(),
             checked: false,
+            dynamic_checks: false,
+            verify_proofs: false,
+            check_sites: Vec::new(),
+            site_base: 0,
         }
     }
 
-    /// In checked mode, trap unless `idx` is a valid index into a value of
-    /// type `arr_ty` held in `arr` (for a slice, the fat pointer's address).
-    fn emit_index_check(&mut self, arr_ty: TypeID, arr: Reg, idx: Reg, func: &mut VMFunction) {
-        if !self.checked {
+    /// In checked mode, or with dynamic checks at an array or slice index
+    /// `site` the safety checker didn't prove, trap unless `idx` is a valid
+    /// index into a value of type `arr_ty` held in `arr` (for a slice, the
+    /// fat pointer's address). Checked mode checks proven sites too: it's
+    /// for testing those proofs.
+    fn emit_index_check(
+        &mut self,
+        site: ExprID,
+        arr_ty: TypeID,
+        arr: Reg,
+        idx: Reg,
+        func: &mut VMFunction,
+    ) {
+        let proven = self.decl.index_proven(site);
+        let dynamic = self.dynamic_checks
+            && matches!(&*arr_ty, Type::Array(..) | Type::Slice(_))
+            && (!proven || self.verify_proofs);
+        if !self.checked && !dynamic {
             return;
         }
         let len = self.alloc_reg();
@@ -591,14 +637,36 @@ impl<'a> FunctionTranslator<'a> {
             }
             _ => return,
         }
-        func.emit(Opcode::CheckIndex { idx, len });
+        // Report the index inside the brackets: in `a[i][j]` both index
+        // expressions share `a`'s location.
+        let loc = match &self.decl.arena.exprs[site] {
+            Expr::ArrayIndex(_, index) => self.decl.arena.locs[*index],
+            _ => self.decl.arena.locs[site],
+        };
+        let site = self.add_check_site(crate::cancel::CheckSite { loc, proven });
+        func.emit(Opcode::CheckIndex { idx, len, site });
     }
 
-    /// In checked mode, trap if the integer divisor `b` is zero.
-    fn emit_divisor_check(&mut self, b: Reg, func: &mut VMFunction) {
-        if self.checked {
-            func.emit(Opcode::CheckNonZero { src: b });
+    /// Record a runtime check and return its site: its index in the
+    /// program's `check_sites`, which a failed check reports.
+    fn add_check_site(&mut self, check: crate::cancel::CheckSite) -> u32 {
+        self.check_sites.push(check);
+        self.site_base + self.check_sites.len() as u32 - 1
+    }
+
+    /// Trap if the integer divisor `b`, the expression `divisor_id` of the
+    /// division `site`, is zero: in checked mode always, and with dynamic
+    /// checks unless the safety checker proved it non-zero (and
+    /// `verify_proofs` is off).
+    fn emit_divisor_check(&mut self, site: ExprID, divisor_id: ExprID, b: Reg, func: &mut VMFunction) {
+        let proven = self.decl.index_proven(site);
+        let dynamic = self.dynamic_checks && (!proven || self.verify_proofs);
+        if !self.checked && !dynamic {
+            return;
         }
+        let loc = self.decl.arena.locs[divisor_id];
+        let site = self.add_check_site(crate::cancel::CheckSite { loc, proven });
+        func.emit(Opcode::CheckNonZero { src: b, site });
     }
 
     /// Translate the function body.
@@ -720,6 +788,16 @@ impl<'a> FunctionTranslator<'a> {
                 self.variable_types.insert(cv.name, cv.ty);
                 // Mark as a captured variable (accessed via double indirection).
                 self.captured_vars.insert(cv.name);
+            }
+        }
+
+        // Check the `require` clauses on entry (see `FuncDecl::checked_requires`).
+        if self.decl.body.is_some() {
+            for &(req, proven) in &self.decl.checked_requires {
+                let holds = self.translate_expr(req, func);
+                let loc = self.decl.arena.locs[req];
+                let site = self.add_check_site(crate::cancel::CheckSite { loc, proven });
+                func.emit(Opcode::CheckRequire { src: holds, site });
             }
         }
 
@@ -1138,7 +1216,9 @@ impl<'a> FunctionTranslator<'a> {
                 }
             }
 
-            Expr::Binop(op, lhs_id, rhs_id) => self.translate_binop(*op, *lhs_id, *rhs_id, func),
+            Expr::Binop(op, lhs_id, rhs_id) => {
+                self.translate_binop(*op, *lhs_id, *rhs_id, expr, func)
+            }
 
             Expr::Unop(op, arg_id) => self.translate_unop(*op, *arg_id, func),
 
@@ -1440,7 +1520,9 @@ impl<'a> FunctionTranslator<'a> {
 
             Expr::Field(lhs_id, name) => self.translate_field(*lhs_id, *name, func),
 
-            Expr::ArrayIndex(arr_id, idx_id) => self.translate_array_index(*arr_id, *idx_id, func),
+            Expr::ArrayIndex(arr_id, idx_id) => {
+                self.translate_array_index(expr, *arr_id, *idx_id, func)
+            }
 
             Expr::ArrayLiteral(elements) => self.translate_array_literal(elements, expr, func),
 
@@ -1579,6 +1661,8 @@ impl<'a> FunctionTranslator<'a> {
                             arena: self.decl.arena.clone(),
                             types: self.decl.types.clone(),
                             closure_vars,
+                            proven_indices: Vec::new(),
+                            checked_requires: Vec::new(),
                             is_extern: false,
                         };
 
@@ -1742,11 +1826,13 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Translate a binary operation.
+    /// Translate the binary operation `expr`, `lhs_id op rhs_id`.
     fn translate_binop(
         &mut self,
         op: Binop,
         lhs_id: ExprID,
         rhs_id: ExprID,
+        expr: ExprID,
         func: &mut VMFunction,
     ) -> Reg {
         // Handle assignment specially.
@@ -1937,7 +2023,7 @@ impl<'a> FunctionTranslator<'a> {
 
             Binop::Div => match &*ty {
                 Type::Int32 | Type::Int8 => {
-                    self.emit_divisor_check(rhs, func);
+                    self.emit_divisor_check(expr, rhs_id, rhs, func);
                     func.emit(Opcode::IDiv {
                         dst,
                         a: lhs,
@@ -1945,7 +2031,7 @@ impl<'a> FunctionTranslator<'a> {
                     });
                 }
                 Type::UInt32 | Type::UInt8 => {
-                    self.emit_divisor_check(rhs, func);
+                    self.emit_divisor_check(expr, rhs_id, rhs, func);
                     func.emit(Opcode::UDiv {
                         dst,
                         a: lhs,
@@ -1967,7 +2053,7 @@ impl<'a> FunctionTranslator<'a> {
                     });
                 }
                 _ => {
-                    self.emit_divisor_check(rhs, func);
+                    self.emit_divisor_check(expr, rhs_id, rhs, func);
                     func.emit(Opcode::IDiv {
                         dst,
                         a: lhs,
@@ -1983,7 +2069,7 @@ impl<'a> FunctionTranslator<'a> {
                     unreachable!("type {:?} not supported for modulo", ty)
                 }
                 _ => {
-                    self.emit_divisor_check(rhs, func);
+                    self.emit_divisor_check(expr, rhs_id, rhs, func);
                     func.emit(Opcode::IRem {
                         dst,
                         a: lhs,
@@ -2336,7 +2422,7 @@ impl<'a> FunctionTranslator<'a> {
                     let rhs = self.translate_expr(rhs_id, func);
                     let slice = self.translate_expr(*arr_id, func);
                     let idx = self.translate_expr(*idx_id, func);
-                    self.emit_index_check(arr_ty, slice, idx, func);
+                    self.emit_index_check(lhs_id, arr_ty, slice, idx, func);
                     func.emit(Opcode::SliceStore32 {
                         slice,
                         index: idx,
@@ -2452,7 +2538,7 @@ impl<'a> FunctionTranslator<'a> {
                 let arr_addr = self.translate_lvalue(*arr_id, func);
                 let idx = self.translate_expr(*idx_id, func);
                 let arr_ty = self.representation_type(*arr_id);
-                self.emit_index_check(arr_ty, arr_addr, idx, func);
+                self.emit_index_check(expr, arr_ty, arr_addr, idx, func);
 
                 // f32x4 lane store: the lane address is base + idx * 4.
                 // The lane index is in 0..4: the safety checker proves it.
@@ -3561,8 +3647,10 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Translate an array index.
+    /// Translate the index expression `expr`, `arr_id[idx_id]`.
     fn translate_array_index(
         &mut self,
+        expr: ExprID,
         arr_id: ExprID,
         idx_id: ExprID,
         func: &mut VMFunction,
@@ -3570,7 +3658,7 @@ impl<'a> FunctionTranslator<'a> {
         let arr = self.translate_expr(arr_id, func);
         let idx = self.translate_expr(idx_id, func);
         let arr_ty = self.representation_type(arr_id);
-        self.emit_index_check(arr_ty, arr, idx, func);
+        self.emit_index_check(expr, arr_ty, arr, idx, func);
 
         // f32x4 element extraction: base[idx] where base is a ptr to 4 f32s
         if matches!(&*arr_ty, Type::Float32x4) {
@@ -3682,6 +3770,11 @@ impl<'a> FunctionTranslator<'a> {
         func: &mut VMFunction,
     ) -> Option<Reg> {
         let body = callee.body?;
+
+        // Inlining would skip the `require` clauses it checks on entry.
+        if !callee.checked_requires.is_empty() {
+            return None;
+        }
 
         // Only inline functions with matching parameter count.
         if callee.params.len() != arg_ids.len() {
@@ -4266,6 +4359,8 @@ mod tests {
             arena,
             types: vec![ret_ty], // Simplified - just use return type.
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -4290,6 +4385,8 @@ mod tests {
             arena,
             types: vec![mk_type(Type::Int32)],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -4324,6 +4421,8 @@ mod tests {
             arena,
             types: vec![int32, int32, int32],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -4358,6 +4457,8 @@ mod tests {
             arena,
             types: vec![f32_ty, f32_ty, f32_ty],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -4394,6 +4495,8 @@ mod tests {
             arena,
             types: vec![bool_ty, int32, int32, int32],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -4432,6 +4535,8 @@ mod tests {
             arena,
             types: vec![bool_ty, int32, int32, int32, int32],
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 

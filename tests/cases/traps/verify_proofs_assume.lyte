@@ -1,0 +1,24 @@
+// args: --dynamic-checks --verify-proofs --allow-assume
+// The `assume` makes the safety checker count the bad index as proven, so
+// dynamic checks alone would drop its runtime check. --verify-proofs keeps
+// it, and the trap says the checker had proved it couldn't happen: here
+// because the `assume` isn't true.
+//
+// expected stdout:
+// compilation successful
+// 0
+//
+// expected stderr:
+// trap: index out of bounds at <prelude>:16:7, which the safety checker proved can't happen
+
+get(s: [i32], i: i32) -> i32 {
+    assume i >= 0 && i < s.len
+    s[i]
+}
+
+main {
+    var a: [i32; 4]
+    print(get(a, 3))
+    print(get(a, 4))
+    print(99)
+}

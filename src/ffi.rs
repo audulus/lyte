@@ -284,6 +284,30 @@ pub unsafe extern "C" fn lyte_compiler_set_init_entry(
     })
 }
 
+/// Choose whether an array index the safety checker can't prove in bounds
+/// gets a runtime bounds check (`enabled`) or is a compile error (the
+/// default). See docs/CHECKED_INDEXING.md. A failed check stops the call
+/// like a failed assert, with TRAP_INDEX_OUT_OF_BOUNDS. Proven indices get
+/// no check. A `require` clause the checker can't prove at a call is checked
+/// on entry to the function instead (TRAP_REQUIRE_FAILED), and an integer
+/// divisor it can't prove non-zero is checked before the division
+/// (TRAP_DIVISION_BY_ZERO). Call before lyte_compiler_check or
+/// lyte_compiler_compile. Returns true on success.
+#[no_mangle]
+pub unsafe extern "C" fn lyte_compiler_set_dynamic_checks(
+    ptr: *mut LyteCompiler,
+    enabled: bool,
+) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    catch_panic(ptr, |c| {
+        c.last_error = None;
+        c.compiler.dynamic_checks = enabled;
+        true
+    })
+}
+
 /// Parse and type-check (including safety checks) all added source,
 /// without specializing or invoking any backend.
 /// Returns true if the program is well-typed and safe; false otherwise.
@@ -744,7 +768,9 @@ pub unsafe extern "C" fn lyte_entry_point_call(
                 gs,
             );
         }
-        result = !program.vm.cancelled;
+        // The register VM's globals have no trap header (they start at
+        // offset 0), so lyte_program_get_trap reads the trap from `vm`.
+        result = !program.vm.cancelled && program.vm.trap.is_none();
     }
 
     #[cfg(all(not(feature = "llvm"), target_os = "ios"))]
@@ -761,6 +787,7 @@ pub unsafe extern "C" fn lyte_entry_point_call(
         // Mirror the structural trap reason into the globals header so
         // read_trap_reason() works uniformly across JIT/LLVM/VM/stack.
         *(globals.add(crate::cancel::TRAP_REASON_OFFSET as usize) as *mut u32) = reason;
+        crate::cancel::write_trap_site(globals, program.backend.trap_site());
         // Any trap (cancelled / call-stack-overflow / assertion-failed)
         // surfaces as a failed call, matching the LLVM setjmp path.
         result = reason == crate::cancel::TRAP_NONE;
@@ -769,6 +796,98 @@ pub unsafe extern "C" fn lyte_entry_point_call(
     // Clear print callback.
     crate::vm::set_print_callback(None, ptr::null_mut());
     result
+}
+
+/// After lyte_entry_point_call returns false: why the last call on
+/// `globals` stopped, as a message ("cancelled", "index out of bounds",
+/// "require clause failed", ...), or NULL if it didn't trap. For a failed
+/// bounds or `require` check (with dynamic checks), `*line` and `*column`
+/// get the check's source location; otherwise they're set to 0. `line` and
+/// `column` may be NULL. The message is a static string: don't free it.
+/// Call it before calling the program again.
+#[no_mangle]
+pub unsafe extern "C" fn lyte_program_get_trap(
+    ptr: *const LyteProgram,
+    globals: *const u8,
+    line: *mut u32,
+    column: *mut u32,
+) -> *const c_char {
+    if !line.is_null() {
+        *line = 0;
+    }
+    if !column.is_null() {
+        *column = 0;
+    }
+    if ptr.is_null() {
+        return ptr::null();
+    }
+    let program = &*ptr;
+    let Some((reason, site)) = last_trap(program, globals) else {
+        return ptr::null();
+    };
+    if let Some(crate::cancel::CheckSite { loc, .. }) = program_check_sites(program).get(site) {
+        if !line.is_null() {
+            *line = loc.line;
+        }
+        if !column.is_null() {
+            *column = loc.col;
+        }
+    }
+    let message: &'static [u8] = match reason {
+        crate::cancel::TRAP_CANCELLED => b"cancelled\0",
+        crate::cancel::TRAP_CALL_STACK_OVERFLOW => b"call stack overflow\0",
+        crate::cancel::TRAP_ASSERTION_FAILED => b"assertion failed\0",
+        crate::cancel::TRAP_INDEX_OUT_OF_BOUNDS => b"index out of bounds\0",
+        crate::cancel::TRAP_REQUIRE_FAILED => b"require clause failed\0",
+        crate::cancel::TRAP_DIVISION_BY_ZERO => b"division by zero\0",
+        crate::cancel::TRAP_NONE => return ptr::null(),
+        _ => b"unknown trap\0",
+    };
+    message.as_ptr() as *const c_char
+}
+
+/// The trap reason and check site of the last call on `globals`. The
+/// native backends and the stack VM keep them in the globals header; the
+/// register VM's globals have none, so its own state has them.
+unsafe fn last_trap(program: &LyteProgram, globals: *const u8) -> Option<(u32, Option<u32>)> {
+    #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
+    {
+        let _ = globals;
+        let vm = &program.vm;
+        let reason = match vm.trap {
+            None if vm.cancelled => crate::cancel::TRAP_CANCELLED,
+            None => crate::cancel::TRAP_NONE,
+            Some(msg) => crate::cancel::trap_reason_for_message(msg).unwrap_or(u32::MAX),
+        };
+        Some((reason, vm.trap_site))
+    }
+    #[cfg(any(feature = "llvm", target_os = "ios"))]
+    {
+        let _ = program;
+        if globals.is_null() {
+            return None;
+        }
+        Some((
+            crate::cancel::read_trap_reason(globals),
+            crate::cancel::read_trap_site(globals),
+        ))
+    }
+}
+
+/// The program's runtime check locations, which a trap site indexes.
+fn program_check_sites(program: &LyteProgram) -> &crate::cancel::CheckSites {
+    #[cfg(feature = "llvm")]
+    {
+        &program.inner.check_sites
+    }
+    #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
+    {
+        &program.vm_program.check_sites
+    }
+    #[cfg(all(not(feature = "llvm"), target_os = "ios"))]
+    {
+        program.backend.check_sites()
+    }
 }
 
 /// Bind an external buffer to a global slice variable.
@@ -898,6 +1017,56 @@ mod tests {
             // process might run first.
             assert!(!check(false));
             assert!(check(true));
+        }
+    }
+
+    /// With dynamic checks, a failed check stops the call, and
+    /// lyte_program_get_trap reports why and where.
+    #[test]
+    fn get_trap_reports_a_failed_check_and_its_location() {
+        unsafe {
+            let main = CString::new("main").unwrap();
+            let entries = [main.as_ptr()];
+            let c = lyte_compiler_new(entries.as_ptr(), 1);
+            assert!(lyte_compiler_set_dynamic_checks(c, true));
+            let src = CString::new(
+                "get(s: [i32], i: i32) -> i32 { s[i] }\nmain {\n    var a: [i32; 2]\n    n = get(a, 2)\n}\nvar n: i32\n",
+            )
+            .unwrap();
+            let fname = CString::new("trap.lyte").unwrap();
+            assert!(lyte_compiler_add_source(c, src.as_ptr(), fname.as_ptr()));
+            let prog = lyte_compiler_compile(c);
+            assert!(!prog.is_null());
+            let globals = lyte_globals_alloc(prog);
+            assert!(!globals.is_null());
+
+            let (mut line, mut column) = (9, 9);
+            assert!(lyte_program_get_trap(prog, globals, &mut line, &mut column).is_null());
+            assert!(!lyte_entry_point_call(prog, 0, globals));
+            let msg = lyte_program_get_trap(prog, globals, &mut line, &mut column);
+            assert!(!msg.is_null());
+            assert_eq!(CStr::from_ptr(msg).to_str().unwrap(), "index out of bounds");
+            assert_eq!((line, column), (1, 34));
+            // NULL out-parameters are allowed.
+            assert!(!lyte_program_get_trap(prog, globals, ptr::null_mut(), ptr::null_mut()).is_null());
+
+            lyte_globals_free(globals, lyte_program_get_globals_size(prog));
+            lyte_program_free(prog);
+            lyte_compiler_free(c);
+        }
+    }
+
+    #[test]
+    fn set_dynamic_checks_is_stored_and_rejects_null() {
+        unsafe {
+            assert!(!lyte_compiler_set_dynamic_checks(ptr::null_mut(), true));
+            let c = lyte_compiler_new(ptr::null(), 0);
+            assert!(!(*c).compiler.dynamic_checks);
+            assert!(lyte_compiler_set_dynamic_checks(c, true));
+            assert!((*c).compiler.dynamic_checks);
+            assert!(lyte_compiler_set_dynamic_checks(c, false));
+            assert!(!(*c).compiler.dynamic_checks);
+            lyte_compiler_free(c);
         }
     }
 

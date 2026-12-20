@@ -54,12 +54,16 @@
 .set CTX_EXTERN_FUNCS_LEN, 192
 .set CTX_FN_CALL_EXTERN,  200
 .set CTX_TRAP_REASON,     208
+.set CTX_TRAP_SITE,       216
 
 // Trap reason codes (must match vm_arm64.rs::trap)
 .set TRAP_NONE,                0
 .set TRAP_CALL_STACK_OVERFLOW, 1
 .set TRAP_STACK_OVERFLOW,      2
 .set TRAP_ASSERTION_FAILED,    3
+.set TRAP_INDEX_OUT_OF_BOUNDS, 4
+.set TRAP_REQUIRE_FAILED,      5
+.set TRAP_DIVISION_BY_ZERO,    6
 
 // Maximum call stack depth (must match MAX_CALL_DEPTH in vm_arm64.rs).
 .set MAX_CALL_DEPTH,      4096
@@ -1575,6 +1579,65 @@ Lassert_fail:
     b       Lexit
 
 // =============================================================================
+// 190: CHECK_INDEX — trap unless regs[A] < regs[B] (unsigned)
+// AB+data: A=index, B=len, next word=site
+// =============================================================================
+Lop_check_index:
+    extract_a w0
+    extract_b w1
+    ldr     x2, [x20, x0, lsl #3]      // index
+    ldr     x3, [x20, x1, lsl #3]      // len
+    ldr     w4, [x19, x21, lsl #2]      // site from next word
+    add     x21, x21, #1
+    cmp     x2, x3
+    b.hs    Lindex_out_of_bounds        // unsigned: a negative index traps too
+    next
+Lindex_out_of_bounds:
+    // Decoded by run_asm into vm.trap = "index out of bounds".
+    str     x4, [x24, #CTX_TRAP_SITE]
+    mov     x0, #TRAP_INDEX_OUT_OF_BOUNDS
+    str     x0, [x24, #CTX_TRAP_REASON]
+    mov     x0, #0
+    b       Lexit
+
+// =============================================================================
+// 191: CHECK_NON_ZERO — trap unless regs[A] != 0 (an integer divisor)
+// A+data: A=src, next word=site
+// =============================================================================
+Lop_check_non_zero:
+    extract_a w0
+    ldr     x2, [x20, x0, lsl #3]
+    ldr     w4, [x19, x21, lsl #2]      // site from next word
+    add     x21, x21, #1
+    cbz     x2, Lcheck_non_zero_failed
+    next
+Lcheck_non_zero_failed:
+    // Decoded by run_asm into vm.trap = "division by zero".
+    str     x4, [x24, #CTX_TRAP_SITE]
+    mov     x0, #TRAP_DIVISION_BY_ZERO
+    str     x0, [x24, #CTX_TRAP_REASON]
+    mov     x0, #0
+    b       Lexit
+
+// =============================================================================
+// 192: CHECK_REQUIRE — trap unless regs[A] != 0 (a `require` clause)
+// =============================================================================
+Lop_check_require:
+    extract_a w0
+    ldr     x2, [x20, x0, lsl #3]
+    ldr     w4, [x19, x21, lsl #2]      // site from next word
+    add     x21, x21, #1
+    cbz     x2, Lrequire_failed
+    next
+Lrequire_failed:
+    // Decoded by run_asm into vm.trap = "require clause failed".
+    str     x4, [x24, #CTX_TRAP_SITE]
+    mov     x0, #TRAP_REQUIRE_FAILED
+    str     x0, [x24, #CTX_TRAP_REASON]
+    mov     x0, #0
+    b       Lexit
+
+// =============================================================================
 // 84: PUTC
 // =============================================================================
 Lop_putc:
@@ -2446,8 +2509,11 @@ Ljump_table:
     .quad Lop_ptr_add           // 187: PTR_ADD
     .quad Lop_ptr_mul           // 188: PTR_MUL
     .quad Lop_ptr_add_imm       // 189: PTR_ADD_IMM
-    // 190-255: invalid
-    .fill 66, 8, 0             // will be Lop_invalid pointers
+    .quad Lop_check_index       // 190: CHECK_INDEX
+    .quad Lop_check_non_zero    // 191: CHECK_NON_ZERO
+    .quad Lop_check_require     // 192: CHECK_REQUIRE
+    // 193-255: invalid
+    .fill 63, 8, 0             // will be Lop_invalid pointers
     // Actually we need the address of Lop_invalid, but .fill with a symbol
-    // isn't possible. We handle this by checking tag < 190 in dispatch,
+    // isn't possible. We handle this by checking tag < 193 in dispatch,
     // or just let the zero address fault (which is fine for invalid opcodes).

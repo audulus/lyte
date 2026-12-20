@@ -78,6 +78,10 @@ pub struct AsmContext {
     /// dispatch loop should branch to Lexit immediately. Decoded by
     /// run_asm into a vm.trap message string after the loop returns.
     pub trap_reason: u64, // 208:
+
+    /// For a failed bounds or `require` check, its site (the data word after
+    /// the check op). Decoded by run_asm into vm.trap_site.
+    pub trap_site: u64, // 216:
 }
 
 // Verify critical offsets with compile-time assertions
@@ -109,6 +113,7 @@ const _: () = {
     assert!(std::mem::offset_of!(AsmContext, extern_funcs_len) == 192);
     assert!(std::mem::offset_of!(AsmContext, fn_call_extern) == 200);
     assert!(std::mem::offset_of!(AsmContext, trap_reason) == 208);
+    assert!(std::mem::offset_of!(AsmContext, trap_site) == 216);
 };
 
 /// Trap reason codes used by AsmContext.trap_reason. Keep in sync with
@@ -118,6 +123,9 @@ pub mod trap {
     pub const CALL_STACK_OVERFLOW: u64 = 1;
     pub const STACK_OVERFLOW: u64 = 2;
     pub const ASSERTION_FAILED: u64 = 3;
+    pub const INDEX_OUT_OF_BOUNDS: u64 = 4;
+    pub const REQUIRE_FAILED: u64 = 5;
+    pub const DIVISION_BY_ZERO: u64 = 6;
 }
 
 // ============ Assembly entry point ============
@@ -222,14 +230,6 @@ impl VM {
     /// dispatch loop that pins VM state in callee-saved registers.
     pub fn run_asm(&mut self, program: &VMProgram) -> i64 {
         let linked = LinkedProgram::from_program(program);
-        debug_assert!(
-            !program.functions.iter().flat_map(|f| &f.code).any(|op| matches!(
-                op,
-                crate::opcode::Opcode::CheckIndex { .. }
-                    | crate::opcode::Opcode::CheckNonZero { .. }
-            )),
-            "the ARM64 interpreter can't run checked-mode programs: use VM::run"
-        );
 
         // Initialize VM state
         self.current_func = program.entry;
@@ -290,6 +290,7 @@ impl VM {
             extern_funcs_len: program.extern_funcs.len() as u64,
             fn_call_extern: helper_call_extern,
             trap_reason: trap::NONE,
+            trap_site: 0,
         };
 
         let result = unsafe { vm_arm64_enter(&mut ctx) };
@@ -300,8 +301,16 @@ impl VM {
             trap::CALL_STACK_OVERFLOW => Some("call stack overflow"),
             trap::STACK_OVERFLOW => Some("stack overflow"),
             trap::ASSERTION_FAILED => Some("assertion failed"),
+            trap::INDEX_OUT_OF_BOUNDS => Some("index out of bounds"),
+            trap::REQUIRE_FAILED => Some("require clause failed"),
+            trap::DIVISION_BY_ZERO => Some("division by zero"),
             _ => Some("unknown trap"),
         };
+        self.trap_site = matches!(
+            ctx.trap_reason,
+            trap::INDEX_OUT_OF_BOUNDS | trap::REQUIRE_FAILED | trap::DIVISION_BY_ZERO
+        )
+        .then_some(ctx.trap_site as u32);
 
         result
     }
@@ -368,6 +377,7 @@ impl VM {
             extern_funcs_len: program.extern_funcs.len() as u64,
             fn_call_extern: helper_call_extern,
             trap_reason: trap::NONE,
+            trap_site: 0,
         };
 
         let result = vm_arm64_enter(&mut ctx);
@@ -377,8 +387,16 @@ impl VM {
             trap::CALL_STACK_OVERFLOW => Some("call stack overflow"),
             trap::STACK_OVERFLOW => Some("stack overflow"),
             trap::ASSERTION_FAILED => Some("assertion failed"),
+            trap::INDEX_OUT_OF_BOUNDS => Some("index out of bounds"),
+            trap::REQUIRE_FAILED => Some("require clause failed"),
+            trap::DIVISION_BY_ZERO => Some("division by zero"),
             _ => Some("unknown trap"),
         };
+        self.trap_site = matches!(
+            ctx.trap_reason,
+            trap::INDEX_OUT_OF_BOUNDS | trap::REQUIRE_FAILED | trap::DIVISION_BY_ZERO
+        )
+        .then_some(ctx.trap_site as u32);
 
         result
     }

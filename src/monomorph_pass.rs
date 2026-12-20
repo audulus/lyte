@@ -870,6 +870,8 @@ mod tests {
             types: vec![mk_type(Type::Int32)],
             loc: test_loc(),
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         }
     }
@@ -984,6 +986,8 @@ mod tests {
             types: vec![mk_type(Type::Void); 3],
             loc: test_loc(),
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1014,6 +1018,8 @@ mod tests {
             types: vec![mk_type(Type::Int32); 3],
             loc: test_loc(),
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1044,6 +1050,8 @@ mod tests {
             types: vec![mk_type(Type::Int32); 3],
             loc: test_loc(),
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1284,6 +1292,8 @@ mod tests {
             ],
             loc: test_loc(),
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1313,6 +1323,8 @@ mod tests {
             types: vec![mk_type(Type::Int32)],
             loc: test_loc(),
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1353,6 +1365,8 @@ mod tests {
             types: vec![t_var],
             loc: test_loc(),
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 
@@ -1379,6 +1393,8 @@ mod tests {
             types: vec![i32_type, func_type, i32_type],
             loc: test_loc(),
             closure_vars: vec![],
+            proven_indices: Vec::new(),
+            checked_requires: Vec::new(),
             is_extern: false,
         };
 

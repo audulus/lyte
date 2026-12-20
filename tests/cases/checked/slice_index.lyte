@@ -7,7 +7,7 @@
 // 1
 //
 // expected stderr:
-// trap: index out of bounds
+// trap: index out of bounds at <prelude>:17:13
 
 var g: [i32]
 assume g.len == 8

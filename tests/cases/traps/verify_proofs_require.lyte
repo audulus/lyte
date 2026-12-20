@@ -1,0 +1,22 @@
+// args: --dynamic-checks --verify-proofs --allow-assume
+// With --verify-proofs, a `require` clause every call proves is still
+// checked on entry, and if it fails, the trap says the checker had proved
+// it couldn't. Here the `assume` that proves the call isn't true.
+//
+// expected stdout:
+// compilation successful
+//
+// expected stderr:
+// trap: require clause failed at <prelude>:13:13, which the safety checker proved can't happen
+
+read(buf: [i32], idx: i32) -> i32
+require idx < buf.len
+require idx >= 0
+{ buf[idx] }
+
+main {
+    var a: [i32; 4]
+    var k = 4
+    assume k >= 0 && k < 4
+    print(read(a, k))
+}
