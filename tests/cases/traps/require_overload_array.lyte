@@ -3,11 +3,12 @@
 // checks the clause the call can't prove (#175), so it traps before
 // `buf[idx]` is read.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 //
 // expected stderr:
-// trap: require clause failed at ../tests/cases/traps/require_overload_array.lyte:14:13
+// trap: require clause failed at ../tests/cases/traps/require_overload_array.lyte:15:13
 
 read(buf: [i32], idx: i32) -> i32
 require idx >= 0

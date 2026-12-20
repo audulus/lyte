@@ -3,12 +3,13 @@
 // reading out of bounds. The safety checker can't prove the index, which
 // with dynamic checks is fine: the index gets a runtime check.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 0
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_read.lyte:14:7
+// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_read.lyte:15:7
 
 get(s: [i32], i: i32) -> i32 {
     s[i]

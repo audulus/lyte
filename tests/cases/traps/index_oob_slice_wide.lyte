@@ -2,12 +2,13 @@
 // Slices of elements wider than 32 bits take the general indexing path,
 // which is checked too: for reads and for writes.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 7
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_wide.lyte:19:7
+// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_wide.lyte:20:7
 
 struct P { x: i32, y: i32 }
 

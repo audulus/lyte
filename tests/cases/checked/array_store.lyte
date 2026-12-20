@@ -1,12 +1,13 @@
 // Checked mode traps on an out-of-bounds store to an array.
 //
 // args: --allow-assume --checked
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 1
 //
 // expected stderr:
-// trap: index out of bounds at <prelude>:17:9
+// trap: index out of bounds at <prelude>:18:9
 
 var n: i32
 assume n >= 5 && n < 8

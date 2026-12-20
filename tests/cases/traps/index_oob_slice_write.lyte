@@ -1,12 +1,13 @@
 // args: --dynamic-checks
 // With dynamic checks, writing a slice past its end traps.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 5
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_write.lyte:12:7
+// trap: index out of bounds at ../tests/cases/traps/index_oob_slice_write.lyte:13:7
 
 put(s: [i32], i: i32, v: i32) {
     s[i] = v
