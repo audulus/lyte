@@ -1,0 +1,30 @@
+// expected stdout:
+// compilation successful
+// 1
+// 5
+// 1
+// 6
+// 9
+// 2
+
+// Overloads generic in array sizes resolve to the overload that fits the
+// call, not the first size-var one (#208).
+
+h<T, N>(a: [T; N]) → i32 { 1 }
+h<T, N>(a: [T; N], b: i32) → i32 { b }
+
+k<N>(a: [i32; N]) → i32 { 1 }
+k<N>(a: [i32; N], b: i32) → i32 { b }
+
+g<T>(a: T, b: T) → i32 { 9 }
+g<N>(a: [i32; N]) → i32 { 2 }
+
+main {
+    var a: [i32; 3]
+    print(h(a))
+    print(h(a, 5))
+    print(k(a))
+    print(k(a, 6))
+    print(g(a, a))
+    print(g(a))
+}

@@ -329,12 +329,29 @@ impl<'a> MonomorphPass<'a> {
                 // global function names), so skip the function loop.
                 let is_func_type = matches!(*solved_type, Type::Func(_, _));
                 if is_func_type {
+                    // Whether some overload fits the call, and the last
+                    // inference error from one that doesn't.
+                    let mut matched = false;
+                    let mut last_err = None;
                     for decl in fn_decls {
                         if let Decl::Func(target_fdecl) = decl {
                             if !target_fdecl.typevars.is_empty() {
                                 // This is a generic function - compute type arguments from solved type
-                                let type_args =
-                                    self.infer_type_arguments(target_fdecl, solved_type, fdecl)?;
+                                let type_args = match self.infer_type_arguments(
+                                    target_fdecl,
+                                    solved_type,
+                                    fdecl,
+                                ) {
+                                    Ok(type_args) => type_args,
+                                    // This overload doesn't fit the call
+                                    // (#208); another one may.
+                                    Err(e) if fn_decls.len() > 1 => {
+                                        last_err = Some(e);
+                                        continue;
+                                    }
+                                    Err(e) => return Err(e),
+                                };
+                                matched = true;
 
                                 if !type_args.is_empty() {
                                     // Create a specialized version
@@ -363,6 +380,7 @@ impl<'a> MonomorphPass<'a> {
                                     ));
                                     let mut inst = Instance::new();
                                     if unify(func_ty, solved_type, &mut inst) {
+                                        matched = true;
                                         let param_types = target_fdecl.param_types();
                                         let mangled =
                                             crate::mangle::mangle_overload(*name, &param_types);
@@ -377,6 +395,7 @@ impl<'a> MonomorphPass<'a> {
                                         fdecl.arena.exprs[expr_id] = Expr::Id(mangled);
                                     }
                                 } else {
+                                    matched = true;
                                     if !self.processed_non_generic.contains(&target_fdecl.name) {
                                         self.pending.push(Request::NonGeneric {
                                             name: target_fdecl.name,
@@ -385,6 +404,13 @@ impl<'a> MonomorphPass<'a> {
                                     }
                                 }
                             }
+                        }
+                    }
+                    // No overload fits: report it here rather than leave the
+                    // call naming the unspecialized generic.
+                    if !matched {
+                        if let Some(e) = last_err {
+                            return Err(e);
                         }
                     }
                 } // is_func_type
@@ -445,9 +471,20 @@ impl<'a> MonomorphPass<'a> {
                 // We handle it here because we need the solved argument types.
                 if let Expr::Id(fn_name) = fdecl.arena[fn_id].clone() {
                     let fn_decls = decls.find(fn_name);
+                    let overloaded = fn_decls
+                        .iter()
+                        .filter(|d| matches!(d, Decl::Func(_)))
+                        .count()
+                        > 1;
+                    // The size-var overload the call resolves to: when the
+                    // name is overloaded, the one whose type fits the call's
+                    // solved type, not just the first one (#208).
+                    let solved_fn_type = fdecl.types[fn_id];
                     let size_var_func = fn_decls.iter().find_map(|d| {
                         if let Decl::Func(f) = d {
-                            if !f.size_vars.is_empty() {
+                            if !f.size_vars.is_empty()
+                                && (!overloaded || fits_call_type(f, solved_fn_type))
+                            {
                                 Some(f)
                             } else {
                                 None
@@ -659,13 +696,16 @@ impl<'a> MonomorphPass<'a> {
     ) -> Name {
         // Check if this generic name has multiple generic overloads with the
         // same typevar count. If so, include concrete param types in the key
-        // to disambiguate (e.g. new<T>() vs new<T>(cap: i32)).
+        // to disambiguate (e.g. new<T>() vs new<T>(cap: i32)). Overloads
+        // generic only in sizes count too (h<N>(a) vs h<N>(a, b)).
         let same_typevar_count = decls
             .find(name)
             .iter()
             .filter(|d| {
-                matches!(d, Decl::Func(f) if !f.typevars.is_empty()
-                    && f.typevars.len() == generic_fdecl.typevars.len())
+                matches!(d, Decl::Func(f) if f.typevars.len() == generic_fdecl.typevars.len()
+                    && (!f.typevars.is_empty()
+                        || (!f.size_vars.is_empty()
+                            && f.size_vars.len() == generic_fdecl.size_vars.len())))
             })
             .count();
         let key = if same_typevar_count > 1 {
@@ -782,6 +822,16 @@ fn specialize(key: &MonomorphKey, generic_fdecl: &FuncDecl) -> FuncDecl {
     }
 
     specialized
+}
+
+/// Whether `target`'s type, with its type variables fresh, unifies with a
+/// call's solved callee type. Size variables unify with any size.
+fn fits_call_type(target: &FuncDecl, call_type: TypeID) -> bool {
+    let mut fresh_index = 1000;
+    let mut fresh_inst = Instance::new();
+    let fresh = target.ty().fresh_aux(&mut fresh_index, &mut fresh_inst);
+    let mut inst = Instance::new();
+    unify(fresh, call_type, &mut inst)
 }
 
 /// Substitute `ArraySize::Var(N)` → `Known(n)` in a type using the size bindings.
