@@ -1,0 +1,25 @@
+// expected stdout:
+// compilation successful
+// 6
+// 1
+// 42
+
+// Operator overloads with a slice parameter (passed a sized array) and a
+// reference parameter. They are rewritten to calls after type checking, and
+// the call keeps the overload's declared parameter types.
+
+struct P { x: i32 }
+
+__add(a: P, b: [i32]) -> i32 { if b.len > 0 { a.x + b[0] } else { 0 } }
+__mul(a: P, b: &i32) -> i32 { b = 42; a.x }
+
+main {
+    var p: P
+    p.x = 1
+    var arr: [i32; 2]
+    arr[0] = 5
+    print(p + arr)
+    var n = 5
+    print(p * n)
+    print(n)
+}

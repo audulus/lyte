@@ -695,7 +695,21 @@ fn rewrite_qualified_enums(arena: &mut ExprArena, decls: &DeclTable) {
 ///
 /// Float `%` is rewritten the same way: no backend has a primitive float
 /// remainder instruction, so it lowers to the stdlib's `__mod` overloads.
-fn rewrite_overloaded_binops(fdecl: &mut FuncDecl) {
+/// The types of the non-generic operator overloads (`__add` and so on), by
+/// name, for `rewrite_overloaded_binops`.
+fn operator_overload_types(decls: &DeclTable) -> HashMap<Name, Vec<TypeID>> {
+    let mut types: HashMap<Name, Vec<TypeID>> = HashMap::new();
+    for d in &decls.decls {
+        if let Decl::Func(f) = d {
+            if f.name.starts_with("__") && f.typevars.is_empty() && f.size_vars.is_empty() {
+                types.entry(f.name).or_default().push(f.ty());
+            }
+        }
+    }
+    types
+}
+
+fn rewrite_overloaded_binops(fdecl: &mut FuncDecl, operator_types: &HashMap<Name, Vec<TypeID>>) {
     let n = fdecl.arena.exprs.len();
     for i in 0..n {
         if let Expr::Binop(op, lhs, rhs) = fdecl.arena.exprs[i].clone() {
@@ -715,6 +729,18 @@ fn rewrite_overloaded_binops(fdecl: &mut FuncDecl) {
                 let fn_ty = func(tuple(vec![lhs_ty, rhs_ty]), result_ty);
 
                 let overload = Name::new(op.overload_name().into());
+                // The backends take the callee's parameter types from its
+                // type, so give a non-generic overload its declared type:
+                // the operand types show a `&T` parameter as `T` and a slice
+                // parameter as the array passed to it.
+                let fn_ty = operator_types
+                    .get(&overload)
+                    .and_then(|tys| {
+                        tys.iter().copied().find(|ty| {
+                            crate::types::unify(fn_ty, *ty, &mut crate::Instance::new())
+                        })
+                    })
+                    .unwrap_or(fn_ty);
                 let fn_id = fdecl.arena.add(Expr::Id(overload), fdecl.arena.locs[i]);
                 // Extend types array to cover the new expression
                 while fdecl.types.len() <= fn_id {
@@ -1334,9 +1360,10 @@ impl Compiler {
             }
     
             // Rewrite overloaded binary ops (e.g. Point + Point) to function calls.
+            let operator_types = operator_overload_types(&self.decls);
             for decl in &mut self.decls.decls {
                 if let Decl::Func(ref mut fdecl) = decl {
-                    rewrite_overloaded_binops(fdecl);
+                    rewrite_overloaded_binops(fdecl, &operator_types);
                 }
             }
     

@@ -2472,15 +2472,10 @@ impl<'a> FunctionTranslator<'a> {
                 None
             };
 
-            // Get callee param types for slice coercion.
-            let param_types: Vec<TypeID> = {
-                let callee_decls = self.decls.find(name);
-                if let Some(Decl::Func(f)) = callee_decls.first() {
-                    f.param_types()
-                } else {
-                    vec![]
-                }
-            };
+            // Callee param types for references and slice coercion. The
+            // checker records a named function's declared type (for an
+            // overload, the chosen one's).
+            let param_types: Vec<TypeID> = self.closure_param_types(fn_id);
 
             // Push output pointer as first arg if sret.
             if let Some(slot) = output_slot {

@@ -1,0 +1,13 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/references/ref_param_overload_alias.lyte:12:5: cannot pass 'x' to multiple borrowed parameters (borrowed arguments must not alias)
+//         swap(x, x)
+//         ^
+
+swap(a: &i32, b: &i32) { let t = a; a = b; b = t }
+swap(a: f32, b: f32) { }
+
+main {
+    var x = 1
+    swap(x, x)
+}

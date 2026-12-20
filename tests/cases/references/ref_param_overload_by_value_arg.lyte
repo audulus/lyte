@@ -1,0 +1,17 @@
+// expected stdout:
+// compilation successful
+// 100
+// assert(true)
+
+// A call that resolves to a by-value overload takes any argument, even where
+// another overload takes a reference.
+
+bump(x: &i32) { x = 100 }
+bump(x: f32) -> f32 { x + 1.0 }
+
+main {
+    var i = 1
+    bump(i)
+    print(i)
+    assert(bump(1.5) == 2.5)
+}

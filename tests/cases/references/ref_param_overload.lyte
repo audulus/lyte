@@ -1,0 +1,72 @@
+// expected stdout:
+// compilation successful
+// 101
+// assert(true)
+// 15
+// 15
+// assert(true)
+// assert(true)
+// 4
+// 5
+// 7
+// 100
+// 105
+
+// Calls to overloaded functions with reference parameters (#188).
+
+struct Point {
+    x: i32,
+    y: i32
+}
+
+bump(x: &i32) { x = x + 100 }
+bump(x: f32) -> f32 { x + 1.0 }
+
+// The reference parameter isn't first, and the call returns a value.
+add_to(n: i32, acc: &i32) -> i32 { acc = acc + n; acc }
+add_to(n: f32, acc: &f32) -> f32 { acc = acc + n; acc }
+
+move_by(p: &Point, d: i32) { p.x = p.x + d; p.y = p.y + d }
+move_by(p: &Point, d: f32) { }
+
+fill(a: &[i32; 4], v: i32) {
+    var i = 0
+    while i < 4 {
+        a[i] = v
+        i = i + 1
+    }
+}
+fill(a: &[f32; 4], v: f32) { }
+
+main {
+    var i = 1
+    bump(i)
+    print(i)
+    var fv = 1.5
+    assert(bump(fv) == 2.5)
+
+    var acc = 10
+    print(add_to(5, acc))
+    print(acc)
+    var facc = 1.0
+    assert(add_to(2.0, facc) == 3.0)
+    assert(facc == 3.0)
+
+    var p: Point
+    p.x = 1
+    p.y = 2
+    move_by(p, 3)
+    print(p.x)
+    print(p.y)
+
+    var a: [i32; 4]
+    fill(a, 7)
+    print(a[3])
+
+    // A reference to an array element and to a struct field.
+    var b: [i32; 4]
+    bump(b[2])
+    print(b[2])
+    bump(p.y)
+    print(p.y)
+}
