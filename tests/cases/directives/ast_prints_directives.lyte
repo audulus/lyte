@@ -1,0 +1,13 @@
+// --ast prints the file's directives, so its output is the whole program
+// and can be fed back in.
+//
+// args: --ast
+// expected stdout:
+// @dynamic_checks
+// main() {
+//     print(1)
+// }
+
+@dynamic_checks
+
+main { print(1) }

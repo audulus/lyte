@@ -87,7 +87,6 @@ pub mod stack_depth;
 
 pub mod stack_discover;
 
-pub mod stack_vm;
 
 pub mod stack_inline;
 pub mod stack_jump_thread;

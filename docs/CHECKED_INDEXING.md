@@ -232,8 +232,7 @@ Where it differs from the sketch above:
   as a third immediate), and the tee-store fusion the optimizer forms. The
   general path (wider elements, structs) uses `checked.slice.index_addr` and
   `checked.array.index_addr`, which replace `load64, i64.const, ptr.mul,
-  ptr.add` with one op. The Rust `StackVM`, which implements no fused ops,
-  implements only the unfused checked ones.
+  ptr.add` with one op.
 - **AOT** refused `--dynamic-checks` until step 9: the trap helper isn't
   available at link time.
 - **Tests:** `tests/cases/traps/index_oob_*.lyte` cover slice and array
