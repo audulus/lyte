@@ -1,0 +1,21 @@
+// expected stdout:
+// compilation successful
+// 7
+// 1
+
+// The no-alias check uses the overload a call resolves to (#207, #212): passing
+// `x` twice to the by-value `swap` is fine. A local that shadows a declared
+// function is checked against its own type, not the declaration's.
+
+swap(a: &i32, b: &i32) { let t = a; a = b; b = t }
+swap(a: f32, b: f32) { print(7) }
+
+bump(x: &i32) { x = 5 }
+
+main {
+    var x = 1.0
+    swap(x, x)
+
+    let bump = |x: i32| { print(x) }
+    bump(1)
+}
