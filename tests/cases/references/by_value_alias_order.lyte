@@ -1,0 +1,83 @@
+// Copying a by-value aggregate argument (see by_value_alias_global.lyte)
+// keeps arguments evaluated left to right, including a call in an earlier
+// borrowed argument's index and plain reads before an argument that runs a
+// call (#193).
+//
+// expected stdout:
+// compilation successful
+// 7
+// 0
+// 9
+// 1
+// 9
+// 7
+// 5
+// 7
+
+var G: [i32; 4]
+var N: i32
+
+set7() -> i32 {
+    G[0] = 7
+    0
+}
+
+bump() -> i32 {
+    G[0] = 9
+    N = 2
+    0
+}
+
+make() -> [i32; 4] {
+    G[0] = 7
+    [1, 2, 3, 4]
+}
+
+borrow_index(p: &i32, a: [i32; 4]) {
+    print(a[0])
+}
+
+read_before(x: i32, n: i32, a: [i32; 4]) {
+    G[0] = 1
+    print(x)
+    print(a[0])
+}
+
+index_before(p: &i32, n: i32, a: [i32; 4]) {
+    G[0] = 1
+    print(p)
+    print(a[0])
+}
+
+fresh_slice(s: [i32], a: [i32; 4]) {
+    G[0] = 1
+    print(a[0])
+}
+
+write_through(p: &i32, a: [i32; 4]) {
+    p = 5
+    print(p)
+    print(a[0])
+}
+
+main {
+    // `set7` runs before `G` is read.
+    borrow_index(G[set7()], G)
+
+    // `G[0]` is read before `bump` runs.
+    G[0] = 0
+    read_before(G[0], bump(), G)
+
+    // `p` is `&G[0]`: `N` is read before `bump` changes it.
+    G[0] = 0
+    N = 0
+    index_before(G[N], bump(), G)
+
+    // `make` runs before `G` is read.
+    G[0] = 0
+    fresh_slice(make(), G)
+
+    // `a` is still a copy taken after `set7` ran.
+    G[0] = 0
+    write_through(G[set7()], G)
+}
