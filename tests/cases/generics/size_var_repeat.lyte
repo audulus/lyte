@@ -1,0 +1,19 @@
+// expected stdout:
+// compilation successful
+// 2
+// 0
+
+// `[x; N]` in a function with size variable N has size N (#217).
+
+zeros<N>(a: [i32; N]) -> [i32; N] {
+    let z = [0; N]
+    z
+}
+
+main {
+    var a: [i32; 2]
+    a[0] = 5
+    let z = zeros(a)
+    print(z.len)
+    print(z[0])
+}

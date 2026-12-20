@@ -7,7 +7,8 @@ use std::ops::Deref;
 /// The size of an array: either a known integer or a generic size parameter.
 #[derive(Clone, Hash, Eq, PartialEq)]
 pub enum ArraySize {
-    /// Concrete size. 0 means unknown/unspecified (unifies with any size).
+    /// Concrete size. The checker also gives 0 to a repeat expression whose
+    /// size isn't a literal or a size variable (`[x; n]`).
     Known(i32),
     /// Size variable from a generic parameter (e.g. `N` in `f<N>`). Inside
     /// the declaring function it is rigid: it only matches itself.

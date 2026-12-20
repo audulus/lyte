@@ -1,0 +1,18 @@
+// expected stdout:
+// compilation successful
+// 3
+// 7
+
+// Explicit type arguments fill in the type variables; size variables are
+// still inferred from the call (#217).
+
+count<T, N>(a: [T; N]) -> i32 { N }
+
+first<T, N>(a: [T; N]) -> T { a[0] }
+
+main {
+    var a: [i32; 3]
+    a[0] = 7
+    print(count⟨i32⟩(a))
+    print(first⟨i32⟩(a))
+}

@@ -265,15 +265,28 @@ impl<'a> MonomorphPass<'a> {
                             for (tv, ta) in target_fdecl.typevars.iter().zip(type_args.iter()) {
                                 inst.insert(mk_type(Type::Var(*tv)), *ta);
                             }
-                            let candidate_ty = target_fdecl.ty().subst(&inst);
+                            let mut fresh_index = 1000;
+                            let candidate_ty = target_fdecl
+                                .ty()
+                                .subst(&inst)
+                                .fresh_aux(&mut fresh_index, &mut Instance::new());
                             let mut unify_inst = Instance::new();
                             if !unify(candidate_ty, solved_type, &mut unify_inst) {
                                 continue;
                             }
+                            // Size variables aren't among the explicit type
+                            // arguments; read them from the solved call type.
+                            let mut size_bindings = HashMap::new();
+                            infer_size_bindings_pair(target_fdecl.ty(), solved_type, &mut size_bindings);
+                            let size_args: Vec<i32> = target_fdecl
+                                .size_vars
+                                .iter()
+                                .map(|sv| size_bindings.get(sv).copied().unwrap_or(0))
+                                .collect();
                             let mangled = self.request_instantiation(
                                 *name,
                                 type_args.clone(),
-                                vec![],
+                                size_args,
                                 target_fdecl,
                                 decls,
                             );
