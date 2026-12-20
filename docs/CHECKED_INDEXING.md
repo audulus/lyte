@@ -194,7 +194,8 @@ prefer a per-script pragma over a host-only setting.
 7. `--verify-proofs` and the fuzzer changes. **Done** (see "Step 7 as
    built" below).
 8. Division by zero. **Done**, as a trap (see "Step 8 as built" below).
-9. AOT support: the trap needs a helper the host links in.
+9. AOT support: the trap needs a helper the host links in. **Done** (see
+   "Step 9 as built" below).
 
 ## Step 2 as built
 
@@ -225,8 +226,8 @@ Where it differs from the sketch above:
   `checked.array.index_addr`, which replace `load64, i64.const, ptr.mul,
   ptr.add` with one op. The Rust `StackVM`, which implements no fused ops,
   implements only the unfused checked ones.
-- **AOT** refuses `--dynamic-checks`: the trap helper isn't available at
-  link time.
+- **AOT** refused `--dynamic-checks` until step 9: the trap helper isn't
+  available at link time.
 - **Tests:** `tests/cases/traps/index_oob_*.lyte` cover slice and array
   reads and writes, negative indices, wider elements and nested arrays, on
   all five backends. They use `assume` to get a bad index past the checker,
@@ -431,6 +432,28 @@ a runtime check that traps with "division by zero" (`TRAP_DIVISION_BY_ZERO
   an index, alike on every backend. In the soundness fuzzer every program
   now compiles in verify mode (unproven divisors no longer stop it), with
   about 8 proven checks each, and in 3,000 programs none failed.
+
+## Step 9 as built
+
+`--aot` now compiles `--dynamic-checks` (and `--verify-proofs`). The object
+can't call the Rust trap helpers or long-jump to a `setjmp` the JIT path
+sets up, so it does what it already does for `assert`:
+
+- **Weak hooks.** A failed check calls `<prefix>_index_trap`,
+  `<prefix>_require_trap` or `<prefix>_div_trap` with the state and the
+  check's site. The object defines a weak default for each hook it uses,
+  which aborts. A host overrides one to report the failure; it must not
+  return (abort, or long-jump out), since the code after the call is
+  unreachable.
+- **Header.** For the hooks the program uses, the generated `.h` declares
+  them and adds the site tables `<prefix>_check_site_line`,
+  `<prefix>_check_site_column` and `<prefix>_check_site_proven`, with
+  `<PREFIX>_CHECK_SITE_COUNT`. It also lists the new trap codes 4 to 6. A
+  program without runtime checks gets the same object and header as before.
+- **Test.** `aot_dynamic_checks_call_the_trap_hook` (macOS arm64) compiles
+  an object for this machine, links it into two C harnesses with `cc`, and
+  runs them: one overrides the hook and prints the failed check's line and
+  column, the other keeps the default and aborts.
 
 ## Open questions
 

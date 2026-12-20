@@ -1587,23 +1587,16 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             return;
         }
         let check = crate::cancel::CheckSite { loc: decl.arena.locs[divisor_id], proven };
-        self.emit_nonzero_check(
-            divisor.into_int_value(),
-            check,
-            "__llvm_lyte_div_trap",
-            llvm_lyte_div_trap as *const () as usize,
-        );
+        let (sym, addr) = self.io_builtin_sym("div_trap", llvm_lyte_div_trap as *const () as usize);
+        self.emit_nonzero_check(divisor.into_int_value(), check, &sym, addr);
     }
 
     /// Call llvm_lyte_require_trap (which longjmps out) unless the `require`
     /// clause value `holds` is non-zero.
     fn emit_require_check(&mut self, holds: IntValue<'ctx>, check: crate::cancel::CheckSite) {
-        self.emit_nonzero_check(
-            holds,
-            check,
-            "__llvm_lyte_require_trap",
-            llvm_lyte_require_trap as *const () as usize,
-        );
+        let (sym, addr) =
+            self.io_builtin_sym("require_trap", llvm_lyte_require_trap as *const () as usize);
+        self.emit_nonzero_check(holds, check, &sym, addr);
     }
 
     /// Call the trap helper `trap_name` (at `trap_addr`, taking the globals
@@ -1691,11 +1684,11 @@ impl<'a, 'ctx> FunctionTranslator<'a, 'ctx> {
             .fn_type(&[self.ptr_ty().into(), self.i32_ty().into()], false);
         let site = self.state.check_sites.add(check);
         let site = self.i32_ty().const_int(site as u64, false);
-        let trap_fn = self.state.get_or_declare_extern(
-            "__llvm_lyte_index_trap",
-            trap_ty,
-            llvm_lyte_index_trap as *const () as usize,
-        );
+        // In AOT mode, the weak `<prefix>_index_trap` hook (see
+        // `llvm_aot::emit_weak_hooks`).
+        let (sym, addr) =
+            self.io_builtin_sym("index_trap", llvm_lyte_index_trap as *const () as usize);
+        let trap_fn = self.state.get_or_declare_extern(&sym, trap_ty, addr);
         // Lets LLVM lay the trap path out of line.
         for attr in ["cold", "noreturn"] {
             let kind = inkwell::attributes::Attribute::get_named_enum_kind_id(attr);

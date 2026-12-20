@@ -857,8 +857,8 @@ pub struct Compiler {
     /// is checked when the function is entered, and an integer divisor it
     /// can't prove non-zero is checked before the division (all are listed
     /// in `last_safety_hints`; see docs/CHECKED_INDEXING.md). Other safety
-    /// errors, such as an unproven f32x4 lane index, are still errors. Not
-    /// supported by AOT.
+    /// errors, such as an unproven f32x4 lane index, are still errors. In AOT
+    /// objects a failed check calls a weak `<prefix>_*_trap` hook.
     pub dynamic_checks: bool,
     /// With dynamic checks, keep the runtime checks the safety checker proved
     /// can't fail too, and report one that does as the checker's mistake
@@ -1508,12 +1508,7 @@ impl Compiler {
                         .into(),
                 );
             }
-            if self.dynamic_checks {
-                return Err(
-                    "--aot doesn't support --dynamic-checks yet (the bounds-check trap is unavailable at link time)"
-                        .into(),
-                );
-            }
+
             let entry_points = self.effective_entry_points();
             crate::llvm_aot::compile_aot(
                 &self.decls,
@@ -1522,6 +1517,7 @@ impl Compiler {
                 prefix,
                 target,
                 self.print_ir,
+                (self.dynamic_checks, self.verify_proofs),
             )
         })
     }
