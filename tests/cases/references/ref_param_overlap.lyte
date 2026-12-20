@@ -1,29 +1,13 @@
 // Memory a reference parameter points at can be reached another way during
-// the call, so LLVM mustn't mark the parameter noalias (#177): through
-// another borrowed argument the checker's same-variable rule doesn't catch,
-// or through a variable a closure the callee calls captures.
+// the call, so LLVM mustn't mark the parameter noalias (#177): through a
+// variable a closure the callee calls captures. (Overlapping borrowed
+// arguments, like `two(a[i], a[1])` or `whole(s, s.x)`, are rejected by the
+// checker; see ref_alias_index_lit.lyte and ref_alias_prefix.lyte.)
 //
 // expected stdout:
 // compilation successful
-// 0
-// 7
-// 8
 // 1
 // 5
-
-struct S { x: i32 }
-
-two(p: &i32, q: &i32) {
-    let before = q
-    p = 7
-    print(before)
-    print(q)
-}
-
-whole(p: &S, q: &i32) {
-    p.x = 8
-    print(q)
-}
 
 call(p: &i32, g: (i32) -> i32) {
     let before = p
@@ -33,11 +17,6 @@ call(p: &i32, g: (i32) -> i32) {
 }
 
 main {
-    var a: [i32; 4]
-    let i = 1
-    two(a[i], a[1])
-    var s: S
-    whole(s, s.x)
     var x = 1
     let g = |y: i32| {
         x = 5
