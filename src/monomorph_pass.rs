@@ -49,6 +49,10 @@ pub struct MonomorphPass<'a> {
 
     /// Requests made by the function body currently being processed.
     pending: Vec<Request<'a>>,
+
+    /// The declarations (in the input table) of the functions emitted, or
+    /// specialized: everything else is unreachable.
+    reached: HashSet<*const FuncDecl>,
 }
 
 impl<'a> MonomorphPass<'a> {
@@ -59,6 +63,7 @@ impl<'a> MonomorphPass<'a> {
             out_decls: Vec::new(),
             processed_non_generic: HashSet::new(),
             pending: Vec::new(),
+            reached: HashSet::new(),
         }
     }
 
@@ -190,6 +195,7 @@ impl<'a> MonomorphPass<'a> {
                 if !self.processed_non_generic.insert(name) {
                     return Ok(None);
                 }
+                self.reached.insert(func as *const FuncDecl);
                 let mut func = func.clone();
                 func.name = name;
                 (None, func)
@@ -201,6 +207,7 @@ impl<'a> MonomorphPass<'a> {
                 // Check for infinite recursion
                 self.recursion_detector.check(&key)?;
                 self.recursion_detector.begin_instantiation(key.clone());
+                self.reached.insert(generic as *const FuncDecl);
                 let func = specialize(&key, generic);
                 self.instantiations.insert(key.clone(), func.name);
                 (Some(key), func)
@@ -698,6 +705,12 @@ impl<'a> MonomorphPass<'a> {
     /// The mangled names of all functions newly created by monomorphization
     /// (i.e., specialized versions of generic functions). Excludes entry
     /// points and any pre-existing non-generic functions.
+    /// Whether `f`, a function in the table monomorphized, is reachable:
+    /// emitted, or specialized.
+    pub fn reached(&self, f: &FuncDecl) -> bool {
+        self.reached.contains(&(f as *const FuncDecl))
+    }
+
     pub fn instantiated_names(&self) -> impl Iterator<Item = Name> + '_ {
         self.instantiations.values().copied()
     }

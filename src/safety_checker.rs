@@ -97,7 +97,7 @@ fn int_type_bounds(ty: &Type) -> Option<(i64, i64)> {
 /// the callee writes it under another name, and one assigned in a function
 /// with size variables, which is only checked once monomorphization has
 /// specialized it.
-fn trackable_globals(decls: &DeclTable) -> Vec<(Name, (i64, i64))> {
+pub(crate) fn trackable_globals(decls: &DeclTable) -> Vec<(Name, (i64, i64))> {
     let mut excluded: HashSet<Name> = HashSet::new();
     for d in &decls.decls {
         let (Decl::Func(f) | Decl::Macro(f)) = d else { continue };
@@ -134,6 +134,26 @@ fn trackable_globals(decls: &DeclTable) -> Vec<(Name, (i64, i64))> {
     tracked.sort();
     tracked.dedup_by_key(|(name, _)| *name);
     tracked
+}
+
+/// Whether `f`'s body assigns one of `globals` itself (a local that
+/// shadows it doesn't count), directly or through a reference argument.
+pub(crate) fn writes_global(f: &FuncDecl, globals: &HashSet<Name>) -> bool {
+    let Some(body) = f.body else { return false };
+    let no_function = |_: &Name| false;
+    let mut walk = SummaryWalk {
+        arena: &f.arena,
+        func: f,
+        scope: f.params.iter().map(|p| p.name).collect(),
+        global_names: globals,
+        is_function: &no_function,
+        assigned: BTreeSet::new(),
+        mentioned: BTreeSet::new(),
+        calls: BTreeSet::new(),
+        unbounded: false,
+    };
+    walk.walk(body);
+    !walk.assigned.is_empty()
 }
 
 /// What a call to each function can assign: for every function name, the
@@ -3840,7 +3860,7 @@ impl SafetyChecker {
     /// the only declaration of that name, it takes no parameters, and
     /// nothing in the program names it, so nothing but the host can call it.
     /// (A call from the program would run it on globals that aren't zero.)
-    fn init_entry_ok(name: Name, decls: &DeclTable) -> bool {
+    pub(crate) fn init_entry_ok(name: Name, decls: &DeclTable) -> bool {
         let found = decls.find(name);
         let [Decl::Func(f)] = found else {
             return false;
