@@ -473,11 +473,22 @@ pub struct SafetyError {
     /// An integer divisor that wasn't proven non-zero. With dynamic checks
     /// that's a hint, not an error: the division gets a runtime check.
     pub divisor: bool,
-    /// For a `require` clause that couldn't be proved at a call, the
-    /// function called and the clause (an expression in its arena). With
-    /// dynamic checks that's a hint, not an error: the function checks the
-    /// clause when it's entered instead.
-    pub require_of: Option<(Name, ExprID)>,
+    /// For a `require` clause that couldn't be proved at a call, the call
+    /// (see `RequireOf`). With dynamic checks that's a hint, not an error:
+    /// the function checks the clause when it's entered instead.
+    pub require_of: Option<RequireOf>,
+}
+
+/// A call at which a `require` clause couldn't be proved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RequireOf {
+    /// The function called.
+    pub callee: Name,
+    /// The clause: an expression in the callee's arena.
+    pub clause: ExprID,
+    /// The function the call is in (for a call in a lambda, the function
+    /// the lambda is in).
+    pub caller: Name,
 }
 
 impl SafetyError {
@@ -3315,7 +3326,11 @@ impl SafetyChecker {
                     location: caller.arena.locs[call_expr],
                     bounds: false,
                     divisor: false,
-                    require_of: Some((callee.name, req)),
+                    require_of: Some(RequireOf {
+                        callee: callee.name,
+                        clause: req,
+                        caller: caller.name,
+                    }),
                     message: msg,
                     known,
                 });

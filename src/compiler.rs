@@ -727,6 +727,84 @@ fn rewrite_overloaded_binops(fdecl: &mut FuncDecl) {
     }
 }
 
+/// The functions in `new`, monomorphization's output from `old`, that
+/// `check`'s safety results still hold for: the non-specialized ones that
+/// `check` checked, that were the only declaration of their name in `old`,
+/// and that come out as they were there (see `same_for_safety`). Each is
+/// named as it was in `old`.
+fn unchanged_functions(
+    old: &DeclTable,
+    new: &[Decl],
+    specialized: &HashSet<Name>,
+) -> HashSet<Name> {
+    new.iter()
+        .filter_map(|d| match d {
+            Decl::Func(f) if !specialized.contains(&f.name) => match old.find(f.name) {
+                // `check` skips a function with size variables.
+                [Decl::Func(g)]
+                    if g.typevars.is_empty()
+                        && g.size_vars.is_empty()
+                        && same_for_safety(g, f, old, new) =>
+                {
+                    Some(f.name)
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `new`, what monomorphization made of `old` (a function in
+/// `decls`, into `new_decls`), is the same to the safety checker.
+/// Monomorphization rewrites a call to a generic function, a use of a
+/// generic global, and a call to an overload, so a function with one is
+/// changed. Except a call to a builtin
+/// (`sin` to `sin$f32`, say) whose every overload has no body and no
+/// `require` clauses: the checker treats a call to one the same under
+/// either name.
+fn same_for_safety(
+    old: &FuncDecl,
+    new: &FuncDecl,
+    decls: &DeclTable,
+    new_decls: &[Decl],
+) -> bool {
+    if old == new {
+        return true;
+    }
+    if old.arena.exprs.len() != new.arena.exprs.len() {
+        return false;
+    }
+    let is_builtin = |d: &Decl| {
+        matches!(d, Decl::Func(f) if f.body.is_none() && !f.is_extern && f.requires.is_empty())
+    };
+    let builtin = |name: Name| {
+        let found = decls.find(name);
+        !found.is_empty() && found.iter().all(is_builtin)
+    };
+    let new_builtin = |name: Name| {
+        let mut found = new_decls.iter().filter(|d| d.name() == name).peekable();
+        found.peek().is_some() && found.all(is_builtin)
+    };
+    let mut renamed = vec![];
+    for (i, (a, b)) in old.arena.exprs.iter().zip(&new.arena.exprs).enumerate() {
+        if a != b {
+            match (a, b) {
+                (Expr::Id(from), Expr::Id(to)) if builtin(*from) && new_builtin(*to) => {
+                    renamed.push(i)
+                }
+                _ => return false,
+            }
+        }
+    }
+    // Everything else has to be the same.
+    let mut new = new.clone();
+    for i in renamed {
+        new.arena.exprs[i] = old.arena.exprs[i].clone();
+    }
+    *old == new
+}
+
 /// Rename non-generic overloaded functions (both declarations and call sites)
 /// so each overload gets a unique symbol. e.g. two `add` overloads with
 /// different param types become `add$i32$i32` and `add$f32$f32`.
@@ -874,6 +952,29 @@ pub struct Compiler {
     /// The global invariants the last safety check found (see
     /// `SafetyChecker::global_invariants`), for checking specializations.
     global_invariants: HashMap<Name, crate::interval::IndexInterval>,
+    /// With dynamic checks, what the last safety check proved, for
+    /// `specialize` to reuse (see `CheckProofs`).
+    check_proofs: Option<CheckProofs>,
+    /// Whether the last `specialize` planned dynamic checks reusing
+    /// `check_proofs`, and the functions it reused them for.
+    #[cfg(test)]
+    reused_for: Option<HashSet<Name>>,
+}
+
+/// What `Compiler::check`'s safety check found that dynamic checks need,
+/// so `specialize` doesn't check the whole program again: the program's
+/// functions that come out of monomorphization unchanged keep these
+/// results, and only the rest are checked again (`plan_dynamic_checks`).
+/// Sites are keyed by function name, which is only taken to identify a
+/// function that was the only declaration of its name.
+struct CheckProofs {
+    /// The indices and divisions proven, per function
+    /// (`SafetyChecker::proven_indices`).
+    proven: HashMap<Name, Vec<ExprID>>,
+    /// The calls at which a `require` clause couldn't be proved.
+    unproven_requires: Vec<RequireOf>,
+    /// The init entry the checker used (`SafetyChecker::init_entry`).
+    init_entry: Option<Name>,
 }
 
 /// Native stack the compiler's passes run on. The parser and every later
@@ -921,6 +1022,9 @@ impl Compiler {
             host_globals: None,
             init_entry: None,
             global_invariants: HashMap::new(),
+            check_proofs: None,
+            #[cfg(test)]
+            reused_for: None,
         };
         c.parse(STDLIB, "<stdlib>");
         c.stdlib_trees = c.ast.len();
@@ -1070,6 +1174,7 @@ impl Compiler {
             self.last_type_errors.clear();
             self.last_safety_errors.clear();
             self.last_safety_hints.clear();
+            self.check_proofs = None;
             let mut decls = builtin_decls();
             for tree in &self.ast {
                 decls.append(&mut tree.decls.clone());
@@ -1225,6 +1330,17 @@ impl Compiler {
             }
             safety_checker.check(&self.decls);
             self.global_invariants = safety_checker.global_invariants();
+            if self.dynamic_checks {
+                self.check_proofs = Some(CheckProofs {
+                    proven: safety_checker.proven_indices(),
+                    unproven_requires: safety_checker
+                        .errors
+                        .iter()
+                        .filter_map(|e| e.require_of)
+                        .collect(),
+                    init_entry: safety_checker.init_entry,
+                });
+            }
             if !self.report_safety_errors(safety_checker.errors) {
                 has_errors = true;
             }
@@ -1273,6 +1389,23 @@ impl Compiler {
             // pre-monomorph because they contained size variables).
             let specialized_names: std::collections::HashSet<Name> =
                 pass.instantiated_names().collect();
+            // With dynamic checks, the functions `check`'s results still
+            // hold for, found while `self.decls` is still what it checked.
+            let reuse = match self.check_proofs.take() {
+                Some(proofs) if self.dynamic_checks => {
+                    let unchanged = unchanged_functions(&self.decls, &all_decls, &specialized_names);
+                    // The callees of `require` failures that were the only
+                    // declaration of their name.
+                    let unique: HashSet<Name> = proofs
+                        .unproven_requires
+                        .iter()
+                        .map(|r| r.callee)
+                        .filter(|&name| self.decls.find(name).len() == 1)
+                        .collect();
+                    Some((proofs, unchanged, unique))
+                }
+                _ => None,
+            };
             self.decls = DeclTable::new(all_decls);
     
             // Rename non-generic overloaded functions to unique symbols.
@@ -1291,9 +1424,10 @@ impl Compiler {
             // Their bodies were skipped pre-monomorph because they had non-empty
             // size_vars; now sizes are concrete (`[T; Known(K)]`) so bounds and
             // require clauses can be verified properly.
+            let mut sc = SafetyChecker::new();
+            sc.set_global_invariants(self.global_invariants.clone());
+            let mut specialized_requires = Vec::new();
             if !specialized_names.is_empty() {
-                let mut sc = SafetyChecker::new();
-                sc.set_global_invariants(self.global_invariants.clone());
                 for decl in &self.decls.decls {
                     if let Decl::Func(f) = decl {
                         if specialized_names.contains(&f.name) {
@@ -1301,8 +1435,10 @@ impl Compiler {
                         }
                     }
                 }
-                let count = sc.errors.len();
-                if !self.report_safety_errors(sc.errors) {
+                let errors = std::mem::take(&mut sc.errors);
+                specialized_requires.extend(errors.iter().filter_map(|e| e.require_of));
+                let count = errors.len();
+                if !self.report_safety_errors(errors) {
                     return Err(format!("safety check failed for {} call(s)", count));
                 }
             }
@@ -1315,7 +1451,19 @@ impl Compiler {
             // only appends expressions and replaces field reads, so the ids
             // stay valid.
             if self.dynamic_checks {
-                self.plan_dynamic_checks();
+                let planned = reuse.map_or(false, |(proofs, unchanged, unique)| {
+                    self.plan_dynamic_checks_reusing(
+                        sc,
+                        specialized_requires,
+                        &specialized_names,
+                        proofs,
+                        &unchanged,
+                        &unique,
+                    )
+                });
+                if !planned {
+                    self.plan_dynamic_checks();
+                }
             }
 
             // Hoist loop-invariant struct field reads (after monomorphization
@@ -1355,20 +1503,127 @@ impl Compiler {
     }
 
     /// For dynamic checks: run the safety checker over the current
-    /// declarations, store in each function the indices it proves
-    /// (`FuncDecl::proven_indices`) and the `require` clauses some call
-    /// couldn't be proved at (`FuncDecl::checked_requires`). Its errors are
-    /// otherwise ignored: `check` already reported the program's. With
-    /// `verify_proofs`, every clause is checked, each marked with whether
-    /// every call proved it.
+    /// declarations, and plan their checks from what it proves (see
+    /// `apply_dynamic_check_plan`). Its errors are otherwise ignored:
+    /// `check` already reported the program's.
     fn plan_dynamic_checks(&mut self) {
         let mut sc = SafetyChecker::new();
         sc.init_entry = self
             .init_entry
             .filter(|name| self.effective_entry_points().contains(name));
         sc.check(&self.decls);
-        let unproven_requires: HashSet<(Name, ExprID)> =
-            sc.errors.iter().filter_map(|e| e.require_of).collect();
+        let unproven_requires: HashSet<(Name, ExprID)> = sc
+            .errors
+            .iter()
+            .filter_map(|e| e.require_of)
+            .map(|r| (r.callee, r.clause))
+            .collect();
+        let proven = sc.proven_indices();
+        self.apply_dynamic_check_plan(&unproven_requires, proven);
+    }
+
+    /// Like `plan_dynamic_checks`, without checking the whole program again:
+    /// a function in `unchanged` (one monomorphization left as `check` saw
+    /// it) keeps what `check` proved there (`proofs`); the specialized ones
+    /// were just checked by `sc` (whose `require` failures are
+    /// `specialized_requires`), and `sc` checks the rest now.
+    ///
+    /// `check`'s results hold for the program as compiled: it's the same
+    /// program, and they're what a program without dynamic checks is
+    /// compiled on. But they name functions as `check` saw them, so they're
+    /// only used for names that were `unique` then and name the same
+    /// function now. Returns false, having changed nothing, if a `require`
+    /// failure can't be placed like that; the caller then plans from a new
+    /// check of the whole program.
+    fn plan_dynamic_checks_reusing(
+        &mut self,
+        mut sc: SafetyChecker,
+        specialized_requires: Vec<RequireOf>,
+        specialized_names: &HashSet<Name>,
+        proofs: CheckProofs,
+        unchanged: &HashSet<Name>,
+        unique: &HashSet<Name>,
+    ) -> bool {
+        // An unchanged function only keeps its results under a name that
+        // still names just it (renaming overloads could take it away).
+        let mut counts: HashMap<Name, usize> = HashMap::new();
+        for decl in &self.decls.decls {
+            *counts.entry(decl.name()).or_default() += 1;
+        }
+        let unchanged: HashSet<Name> = unchanged
+            .iter()
+            .copied()
+            .filter(|name| counts.get(name) == Some(&1))
+            .collect();
+
+        let mut unproven_requires: HashSet<(Name, ExprID)> = specialized_requires
+            .iter()
+            .map(|r| (r.callee, r.clause))
+            .collect();
+        for r in &proofs.unproven_requires {
+            // A failure in a function that isn't unchanged is found again
+            // below, if that function is still in the program.
+            if !unchanged.contains(&r.caller) {
+                continue;
+            }
+            // The call in an unchanged function names the same callee as
+            // when it was checked; that's the function of that name now if
+            // it was the only one then and is the only one now.
+            if !unique.contains(&r.callee) || counts.get(&r.callee) != Some(&1) {
+                return false;
+            }
+            unproven_requires.insert((r.callee, r.clause));
+        }
+
+        // Check everything else that's new or changed, as `check` did.
+        sc.init_entry = proofs.init_entry;
+        for decl in &self.decls.decls {
+            if let Decl::Func(f) = decl {
+                if f.body.is_some()
+                    && !specialized_names.contains(&f.name)
+                    && !unchanged.contains(&f.name)
+                {
+                    sc.check_decl(decl, &self.decls);
+                }
+            }
+        }
+        unproven_requires.extend(
+            sc.errors
+                .iter()
+                .filter_map(|e| e.require_of)
+                .map(|r| (r.callee, r.clause)),
+        );
+
+        let mut proven = sc.proven_indices();
+        for name in &unchanged {
+            match proofs.proven.get(name) {
+                Some(sites) => {
+                    proven.insert(*name, sites.clone());
+                }
+                None => {
+                    proven.remove(name);
+                }
+            }
+        }
+        self.apply_dynamic_check_plan(&unproven_requires, proven);
+        #[cfg(test)]
+        {
+            self.reused_for = Some(unchanged);
+        }
+        true
+    }
+
+    /// For dynamic checks: store in each function the indices proven
+    /// (`FuncDecl::proven_indices`, from `proven`) and the `require` clauses
+    /// some call couldn't be proved at (`FuncDecl::checked_requires`, from
+    /// `unproven_requires`, by function name and clause). With
+    /// `verify_proofs`, every clause is checked, each marked with whether
+    /// every call proved it.
+    fn apply_dynamic_check_plan(
+        &mut self,
+        unproven_requires: &HashSet<(Name, ExprID)>,
+        mut proven: HashMap<Name, Vec<ExprID>>,
+    ) {
         let verify_proofs = self.verify_proofs;
         let entry_points = self.effective_entry_points();
         for decl in &mut self.decls.decls {
@@ -1389,7 +1644,6 @@ impl Compiler {
                     .collect();
             }
         }
-        let mut proven = sc.proven_indices();
         // Sites are keyed by function name and expression id, which only
         // identifies a site if no two functions share a name. Renaming makes
         // that so, but if it ever weren't, checks stay on for those names.
@@ -2494,6 +2748,105 @@ mod tests {
         assert!(index_checks >= 6, "only {index_checks} index checks");
         assert_eq!(divisor_checks, 0);
         assert!(count_stack_checks(&stack) >= 6);
+    }
+
+    /// With dynamic checks, `specialize` reuses `check`'s safety results
+    /// for the functions monomorphization leaves alone, and plans the same
+    /// checks as checking the whole program again would.
+    #[test]
+    fn dynamic_checks_reuse_matches_full_plan() {
+        let code = "
+            var g: [i32; 4]
+            var n: i32
+
+            read(buf: [i32], idx: i32) -> i32
+            require idx >= 0
+            require idx < buf.len
+            { buf[idx] }
+
+            read(buf: [i32], idx: i32, s: i32) -> i32
+            require idx >= 0
+            require idx < buf.len
+            { buf[idx] * s }
+
+            get<T>(buf: [T], idx: i32) -> T
+            require idx >= 0
+            require idx < buf.len
+            { buf[idx] }
+
+            first<T, N>(a: [T; N]) -> T { a[0] }
+
+            dead(a: [i32]) -> i32 { read(a, 100) + a[7] }
+
+            inv(x: i32) -> i32
+            require x >= 1
+            { 100 / x }
+
+            helper(a: [i32], i: i32) -> i32 {
+                if i >= 0 && i < a.len { read(a, i) + inv(i + 1) } else { 0 }
+            }
+
+            wrap(x: i32) -> i32 { inv(x) + inv(x + 1 - x) }
+
+            main {
+                var a: [i32; 4]
+                var k = 3
+                n = (n + 1) % 4
+                g[n] = helper(a, 2) + read(a, 1, 2) + read(a, k, 2)
+                g[k] = get(a, k) + first(a) + a[k % 4] + inv(k - 3)
+                var s = 0
+                for i in 0 .. 4 {
+                    s = s + a[i] / (i + 1) + get(a, i)
+                }
+                print(s + read(a, 5) + a[n] / g[0] + wrap(k))
+            }
+        ";
+        let plan = |reuse: bool, verify_proofs: bool| {
+            let mut compiler = Compiler::new();
+            compiler.quiet = true;
+            compiler.dynamic_checks = true;
+            compiler.verify_proofs = verify_proofs;
+            compiler.parse(code, "reuse.lyte");
+            assert!(compiler.check(), "check failed: {:?}", compiler.last_errors);
+            if !reuse {
+                compiler.check_proofs = None;
+            }
+            compiler.specialize().expect("specialize failed");
+            if reuse {
+                // `wrap` (with a failed call) and `inv` are reused; `main`
+                // and `helper` call a generic function or an overload.
+                let reused = compiler.reused_for.clone().expect("didn't reuse");
+                let names: Vec<&str> = reused.iter().map(|n| n.as_str()).collect();
+                for name in ["wrap", "inv"] {
+                    assert!(names.contains(&name), "{names:?}");
+                }
+                for name in ["main", "helper"] {
+                    assert!(!names.contains(&name), "{names:?}");
+                }
+            }
+            let mut plan: Vec<(String, Vec<ExprID>, Vec<(ExprID, bool)>)> = compiler
+                .decls
+                .decls
+                .iter()
+                .filter_map(|d| match d {
+                    Decl::Func(f) => Some((
+                        f.name.to_string(),
+                        f.proven_indices.clone(),
+                        f.checked_requires.clone(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            plan.sort();
+            plan
+        };
+        for verify_proofs in [false, true] {
+            let reused = plan(true, verify_proofs);
+            assert_eq!(reused, plan(false, verify_proofs));
+            // Something is proven, and something is checked.
+            assert!(reused.iter().any(|(_, proven, _)| !proven.is_empty()));
+            assert!(reused.iter().any(|(_, _, checked)| checked.iter().any(|&(_, p)| !p)));
+        }
     }
 
     #[cfg(target_arch = "aarch64")]
