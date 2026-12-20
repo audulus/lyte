@@ -4,12 +4,13 @@
 // entered instead. The second call breaks `idx < buf.len`, so it traps
 // before `buf[idx]` is read.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 5
 //
 // expected stderr:
-// trap: require clause failed at ../tests/cases/traps/require_unproven.lyte:16:13
+// trap: require clause failed at ../tests/cases/traps/require_unproven.lyte:17:13
 
 read(buf: [i32], idx: i32) -> i32
 require idx >= 0

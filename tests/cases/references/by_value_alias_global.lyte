@@ -1,0 +1,54 @@
+// A by-value aggregate argument naming a global is a value even if the
+// callee assigns to that global, directly, through something it calls, or
+// when the argument reaches it through a reference parameter.
+//
+// expected stdout:
+// compilation successful
+// 0
+// 0
+// 0
+// 5
+// 1
+// 1
+
+var G: [i32; 4]
+
+poke(v: i32) {
+    G[0] = v
+}
+
+direct(a: [i32; 4]) {
+    G[0] = 5
+    print(a[0])
+}
+
+indirect(a: [i32; 4]) {
+    poke(6)
+    print(a[0])
+}
+
+through_ref(p: &[i32; 4]) {
+    direct(p)
+}
+
+bump() -> i32 {
+    G[0] = G[0] + 1
+    0
+}
+
+// Arguments are evaluated left to right: `bump` runs before `a` is read.
+ordered(n: i32, a: [i32; 4]) {
+    print(a[0])
+}
+
+main {
+    direct(G)
+    G[0] = 0
+    indirect(G)
+    G[0] = 0
+    through_ref(G)
+    print(G[0])
+    G[0] = 0
+    ordered(bump(), G)
+    print(G[0])
+}

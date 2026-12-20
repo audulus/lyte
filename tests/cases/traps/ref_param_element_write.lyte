@@ -1,0 +1,23 @@
+// args: --dynamic-checks
+// `p` aliases an element of the global `A`, so writing it makes `a[p]` out
+// of bounds even though `p < 4` was tested: the safety checker can't prove
+// it, and the dynamic check traps. (#173)
+//
+// expected exit status: 3
+// expected stdout:
+// compilation successful
+//
+// expected stderr:
+// trap: index out of bounds at ../tests/cases/traps/ref_param_element_write.lyte:19:17
+
+var A: [i32; 4]
+var a: [i32; 4]
+
+use(p: &i32) {
+    if p >= 0 && p < 4 {
+        A[0] = 9
+        print(a[p])
+    }
+}
+
+main { use(A[0]) }

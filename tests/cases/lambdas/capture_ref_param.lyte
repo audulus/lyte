@@ -1,0 +1,61 @@
+// args: --dynamic-checks
+// A lambda that captures a reference parameter captures the reference, not
+// the value: reads inside it see writes made through the alias after the
+// lambda was made, and writes inside it go to the referent. Covers a read
+// (`use`), a write (`write`) and a lambda nested in another (`nested`).
+// `bump` writes `G`, which `p` aliases, so the safety checker can't prove
+// `a[p]` (#173): run with dynamic checks.
+//
+// expected stdout:
+// compilation successful
+// 12
+// 2
+// 103
+// 3
+// 8
+
+var G: i32
+var a: [i32; 4]
+
+bump(f: i32 -> i32) -> i32 {
+    G = 2
+    f(0)
+}
+
+set(f: i32 -> i32) {
+    print(f(3))
+}
+
+use(p: &i32) {
+    if p >= 0 && p < 4 {
+        let g = |x| { a[p] + x }
+        print(bump(g))
+        print(p)
+    }
+}
+
+write(p: &i32) {
+    let h = |x| { p = x
+        p + 100 }
+    set(h)
+}
+
+nested(p: &i32) -> i32 {
+    let outer = |x| {
+        let inner = |y| { p + y }
+        G = 7
+        inner(x)
+    }
+    outer(1)
+}
+
+main {
+    a[0] = 10
+    a[1] = 11
+    a[2] = 12
+    a[3] = 13
+    use(G)
+    write(G)
+    print(G)
+    print(nested(G))
+}

@@ -1215,16 +1215,8 @@ impl<'ctx> LLVMJITState<'ctx> {
 
         // Which reference parameters may be noalias. Slices always are: see
         // the comment on the attribute below.
-        let noalias_refs = self.noalias_ok.contains(&decl.name)
-            && decl.closure_vars.is_empty()
-            && !decl.params.iter().any(|p| {
-                p.ty.map_or(true, |ty| {
-                    matches!(
-                        &*ty,
-                        crate::Type::Array(..) | crate::Type::Name(..) | crate::Type::Tuple(_)
-                    )
-                })
-            });
+        let noalias_refs =
+            self.noalias_ok.contains(&decl.name) && decl.closure_vars.is_empty();
         let noalias_param = |ty: crate::TypeID| -> bool {
             match &*ty {
                 crate::Type::Slice(_) => true,
@@ -1253,10 +1245,10 @@ impl<'ctx> LLVMJITState<'ctx> {
             //   captures: `noalias_ok` holds only functions that, counting
             //   what they call, name no global and call no function value.
             //   Lambdas aren't in it.
-            // - no by-value aggregate parameter: those are passed as a
-            //   pointer to the caller's storage, so `f(a, a)` with
-            //   `f(p: &[i32; 4], a: [i32; 4])` gives the callee two pointers
-            //   to one array.
+            // - a by-value aggregate parameter is passed as a pointer to the
+            //   caller's storage, but never to storage a borrowed argument
+            //   of the same call may name: `arg_copies` copies it first
+            //   (`f(a, a)` with `f(p: &[i32; 4], a: [i32; 4])`).
             // Other borrowed parameters can't reach it: the checker rejects
             // borrowed arguments that may overlap (`f(s, s.x)`,
             // `f(a[i], a[j])`, a slice copy next to its original).
@@ -4703,12 +4695,14 @@ mod noalias_tests {
     }
 
     #[test]
-    fn reference_beside_by_value_aggregate_is_not_noalias() {
+    fn reference_beside_by_value_aggregate_is_noalias() {
+        // `f(arr, arr)` copies the by-value argument (`arg_copies`), so `p`
+        // is the only pointer to its array during the call.
         let src = r#"
             f(p: &[i32; 4], a: [i32; 4]) { p[0] = 5; print(a[0]) }
             main { var arr: [i32; 4]; f(arr, arr) }
         "#;
-        assert_eq!(noalias_params(src, "f"), vec![false, false]);
+        assert_eq!(noalias_params(src, "f"), vec![true, false]);
     }
 
     #[test]

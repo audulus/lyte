@@ -110,7 +110,9 @@ LyteProgram* lyte_compiler_compile(LyteCompiler* compiler);
 /// Free a compiled program.
 void lyte_program_free(LyteProgram* program);
 
-/// Get the size in bytes of the globals buffer.
+/// Get the size in bytes of the globals buffer. It includes space the
+/// library reserves for cancellation and trap state, so it's never 0, even
+/// for a program with no globals. Allocate buffers with lyte_globals_alloc.
 size_t lyte_program_get_globals_size(const LyteProgram* program);
 
 /// Get the number of global variables.
@@ -169,7 +171,8 @@ bool lyte_entry_point_call(LyteProgram* program, size_t entry_point, uint8_t* gl
 /// bounds or `require` check (with dynamic checks), *line and *column get
 /// the check's source location; otherwise they're set to 0. `line` and
 /// `column` may be NULL. The message is a static string: don't free it.
-/// Call it before calling the program again.
+/// Call it after the call returns and before calling the program on
+/// `globals` again, not while a call on `globals` is running.
 const char* lyte_program_get_trap(const LyteProgram* program, const uint8_t* globals,
                                   uint32_t* line, uint32_t* column);
 

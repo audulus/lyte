@@ -4,13 +4,14 @@
 // `12 / i` aren't and still trap when out of bounds or zero, also in a
 // lambda nested in another.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 31
 // 30
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/lambda_index_dynamic.lyte:28:32
+// trap: index out of bounds at ../tests/cases/traps/lambda_index_dynamic.lyte:29:32
 
 apply(f: i32 -> i32, x: i32) -> i32 { f(x) }
 

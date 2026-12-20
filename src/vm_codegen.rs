@@ -1052,6 +1052,11 @@ impl<'a> FunctionTranslator<'a> {
                 addr: slot_addr,
             });
             actual_addr
+        } else if self.reference_vars.contains(name) {
+            // Reference parameter: the register already holds the address of
+            // the referent, so the closure shares that storage directly and
+            // sees writes made through any alias.
+            *self.variables.get(name).unwrap()
         } else if self.reg_promoted.contains(name) {
             // Register-promoted scalar: spill to a local slot so we have a stable address.
             let val_reg = *self.variables.get(name).unwrap();

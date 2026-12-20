@@ -2,6 +2,7 @@
 // gracefully. The program has already printed its leading output, then
 // the assertion fires and the interpreter stops.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 1

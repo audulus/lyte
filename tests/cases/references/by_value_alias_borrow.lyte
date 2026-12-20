@@ -1,0 +1,48 @@
+// A by-value aggregate argument is a value even when a borrowed argument of
+// the same call names the same storage: the callee's write through the
+// borrow mustn't show through the by-value parameter.
+//
+// expected stdout:
+// compilation successful
+// 0
+// 0
+// 0
+// 9
+// 7
+// 5
+
+struct S {
+    x: i32,
+    y: i32
+}
+
+f(p: &[i32; 4], a: [i32; 4]) {
+    let before = a[0]
+    p[0] = 5
+    print(before)
+    print(a[0])
+}
+
+g(p: &i32, s: S) {
+    p = 9
+    print(s.x)
+}
+
+// Disjoint fields don't alias: `s.y` is passed straight through.
+h(p: &i32, y: S) {
+    p = 7
+}
+
+main {
+    var arr: [i32; 4]
+    f(arr, arr)
+
+    var s: S
+    g(s.x, s)
+    print(s.x)
+
+    var t: S
+    h(t.x, t)
+    print(t.x)
+    print(arr[0])
+}
