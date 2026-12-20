@@ -105,6 +105,55 @@ impl FuncDecl {
         self.proven_indices.binary_search(&expr).is_ok()
     }
 
+    /// Whether a parameter may be passed by reference (an unknown type
+    /// counts as one).
+    fn has_reference_param(&self) -> bool {
+        self.params
+            .iter()
+            .any(|p| p.ty.map_or(true, |ty| matches!(*ty, Type::Reference(_))))
+    }
+
+    /// The function a codegen compiles the lambda whose body is `body` (in
+    /// this function's arena) into. It shares this function's arena and
+    /// types, so expression ids are unchanged and the sites the safety
+    /// checker proved here, which include those in lambda bodies, stay
+    /// proven in the lambda (only matters for `body`'s own sites).
+    ///
+    /// Except if this function has a reference parameter: the lambda can
+    /// capture it, and it can alias a global that a call writes before the
+    /// lambda runs, which the safety checker doesn't account for. Then the
+    /// lambda checks every site.
+    pub fn lambda(
+        &self,
+        name: Name,
+        params: Vec<Param>,
+        body: ExprID,
+        ret: TypeID,
+        closure_vars: Vec<ClosureVar>,
+    ) -> FuncDecl {
+        FuncDecl {
+            name,
+            typevars: vec![],
+            size_vars: vec![],
+            params,
+            body: Some(body),
+            ret,
+            constraints: vec![],
+            requires: vec![],
+            loc: self.loc,
+            arena: self.arena.clone(),
+            types: self.types.clone(),
+            closure_vars,
+            proven_indices: if self.has_reference_param() {
+                Vec::new()
+            } else {
+                self.proven_indices.clone()
+            },
+            checked_requires: Vec::new(),
+            is_extern: false,
+        }
+    }
+
     /// Every name mentioned anywhere inside a lambda body in this function.
     ///
     /// A `var` that a lambda captures is shared by address, so it has to live
