@@ -352,7 +352,9 @@ pub struct LyteProgram {
     /// The trap (reason, site) of the last call on each globals buffer
     /// that trapped, keyed by the buffer's address. The register VM's
     /// globals have no trap header, so lyte_program_get_trap reads this.
-    traps: std::cell::RefCell<std::collections::HashMap<usize, (u32, Option<u32>)>>,
+    /// A mutex, since hosts may allocate buffers or read traps on another
+    /// thread while the audio thread calls the program.
+    traps: std::sync::Mutex<std::collections::HashMap<usize, (u32, Option<u32>)>>,
     globals_size: usize,
     globals_info: Vec<GlobalInfo>,
     entry_points: Vec<Option<EntryPointInfo>>,
@@ -782,7 +784,7 @@ pub unsafe extern "C" fn lyte_entry_point_call(
             None => crate::cancel::TRAP_NONE,
             Some(msg) => crate::cancel::trap_reason_for_message(msg).unwrap_or(u32::MAX),
         };
-        let mut traps = program.traps.borrow_mut();
+        let mut traps = program.traps.lock().unwrap_or_else(|e| e.into_inner());
         if reason == crate::cancel::TRAP_NONE {
             traps.remove(&(globals as usize));
         } else {
@@ -873,7 +875,7 @@ unsafe fn last_trap(program: &LyteProgram, globals: *const u8) -> Option<(u32, O
         if globals.is_null() {
             return None;
         }
-        let traps = program.traps.borrow();
+        let traps = program.traps.lock().unwrap_or_else(|e| e.into_inner());
         Some(
             traps
                 .get(&(globals as usize))
@@ -942,7 +944,11 @@ pub unsafe extern "C" fn lyte_globals_alloc(ptr: *const LyteProgram) -> *mut u8 
     let mem = std::alloc::alloc_zeroed(layout);
     // A new buffer may reuse a freed one's address: forget that one's trap.
     #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
-    (*ptr).traps.borrow_mut().remove(&(mem as usize));
+    (*ptr)
+        .traps
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(mem as usize));
     // Initialize cancel counter.
     if !mem.is_null() {
         *(mem as *mut i32) = crate::cancel::CANCEL_CHECK_INTERVAL;
