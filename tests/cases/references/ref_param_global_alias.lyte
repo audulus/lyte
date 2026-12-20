@@ -1,0 +1,31 @@
+// A reference parameter can point at a global the callee also writes
+// directly, so reads through it must see the write (#177: LLVM marked
+// reference parameters noalias and reused the stale value).
+//
+// expected stdout:
+// compilation successful
+// 3
+// 7
+// 9
+// 9
+
+var G: i32
+
+read_after_write(p: &i32) {
+    let before = p
+    G = 7
+    print(before)
+    print(p)
+}
+
+write_then_read_global(p: &i32) {
+    p = 9
+    print(G)
+}
+
+main {
+    G = 3
+    read_after_write(G)
+    write_then_read_global(G)
+    print(G)
+}

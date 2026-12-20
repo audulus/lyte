@@ -242,6 +242,24 @@ fn call_summaries(decls: &DeclTable) -> CallSummaries {
     }
 }
 
+/// The functions that, counting everything they call, name no global and
+/// make no call that can't be bounded (extern, macro, or through a function
+/// value). Only such a function's reference and slice parameters can be
+/// marked `noalias` by a backend: the checker keeps two borrowed arguments of
+/// one call apart, but a borrowed argument can be a global, or a variable a
+/// called closure captures, that the callee then reaches some other way
+/// (#177).
+///
+/// Lambdas aren't declarations, so they never appear: their bodies reach
+/// captured variables through the closure.
+pub(crate) fn global_free_functions(decls: &DeclTable) -> HashSet<Name> {
+    call_summaries(decls)
+        .mentions
+        .into_iter()
+        .filter_map(|(name, set)| set.filter(|s| s.is_empty()).map(|_| name))
+        .collect()
+}
+
 /// What `call_summaries` finds.
 struct CallSummaries {
     /// The globals some function in the program can assign.
@@ -421,6 +439,16 @@ fn expr_constraint_name(id: ExprID, arena: &ExprArena) -> Option<Name> {
             // Intern a compound name "base.field" so it works as a constraint key.
             Some(Name::new(format!("{}.{}", *base_name, **field).into()))
         }
+        _ => None,
+    }
+}
+
+/// The variable at the root of a place expression, through fields and
+/// indexing: `a` for `a[i].x`.
+fn place_root(id: ExprID, arena: &ExprArena) -> Option<Name> {
+    match &arena[id] {
+        Expr::Id(name) => Some(*name),
+        Expr::Field(base, _) | Expr::ArrayIndex(base, _) => place_root(*base, arena),
         _ => None,
     }
 }
@@ -931,6 +959,13 @@ pub struct SafetyChecker {
     /// isn't in `vars`, but it still shadows a global of the same name.
     fn_params: Vec<Name>,
 
+    /// The parameters of the function (or lambda) being checked that may be
+    /// passed by reference: a `&T` one, or one without a type annotation.
+    /// One can alias a global or another of them, so a write to any of
+    /// those may change it, and a write through it may change them (see
+    /// `push_aliases`).
+    ref_params: Vec<Name>,
+
     /// The globals the program declares, which are in scope everywhere.
     /// Computed when the first function is checked.
     global_names: HashSet<Name>,
@@ -996,6 +1031,7 @@ impl SafetyChecker {
             invariant_names: vec![],
             observed: HashMap::new(),
             fn_params: vec![],
+            ref_params: vec![],
             global_names: HashSet::new(),
             declared: vec![],
             lambda_assigned: vec![],
@@ -2034,12 +2070,21 @@ impl SafetyChecker {
                     if let Some(name) = expr_constraint_name(*lhs, &decl.arena) {
                         // The old value's facts, including relational ones
                         // like `i < a.len` and its fields', no longer hold.
+                        // Nor do those of anything it may alias.
+                        let mut aliases = Vec::new();
+                        self.push_aliases(name, &mut aliases);
+                        aliases.retain(|n| *n != name);
+                        self.forget_all(&aliases);
                         self.forget_all(&[name]);
                         if rhs_range != IndexInterval::default() {
                             self.replace(name, Some(rhs_range.min), Some(rhs_range.max));
                         } else {
                             self.replace(name, None, None);
                         }
+                    } else {
+                        let mut aliases = Vec::new();
+                        self.push_element_aliases(*lhs, decl, &mut aliases);
+                        self.forget_all(&aliases);
                     }
 
                     return IndexInterval::default();
@@ -2220,6 +2265,7 @@ impl SafetyChecker {
                 {
                     let mut call_assigned = Vec::new();
                     self.collect_call_assigned(*body, decl, &mut call_assigned);
+                    self.collect_alias_assigned(*body, decl, &mut call_assigned);
                     let mut incremented = Vec::new();
                     Self::collect_assigned_vars(*body, &decl.arena, &mut incremented);
                     for name in incremented {
@@ -2329,10 +2375,11 @@ impl SafetyChecker {
                 let max_iterations = (end_r.clamp_to(i32_lo, i32_hi).max as i128
                     - start_r.clamp_to(i32_lo, i32_hi).min as i128)
                     .max(0);
-                // A call can change a variable in ways the increment check
-                // can't see.
+                // A call, or a write to something it may alias, can change a
+                // variable in ways the increment check can't see.
                 let mut call_assigned = Vec::new();
                 self.collect_call_assigned(*body, decl, &mut call_assigned);
+                self.collect_alias_assigned(*body, decl, &mut call_assigned);
                 let mut incremented = Vec::new();
                 Self::collect_assigned_vars(*body, &decl.arena, &mut incremented);
                 for name in incremented {
@@ -2898,17 +2945,22 @@ impl SafetyChecker {
             self.in_init = false;
         }
         if call_args.is_none() {
-            for name in self.fn_assigned.clone() {
-                self.forget(name);
-            }
+            // With their fields: a whole reference parameter is in there
+            // when a global it may alias is assigned.
+            let fn_assigned = self.fn_assigned.clone();
+            self.forget_all(&fn_assigned);
             // It runs from a call, where the globals hold their invariants.
             let names = self.invariant_names.clone();
             self.assume_global_invariants(&names);
         }
 
+        let saved_ref_params = self.ref_params.clone();
         for (i, param) in params.iter().enumerate() {
             let ty = param.ty.or_else(|| solved_param_tys.get(i).copied());
             let is_u32 = ty == Some(mk_type(Type::UInt32));
+            if ty.map_or(true, |ty| matches!(*ty, Type::Reference(_))) {
+                self.ref_params.push(param.name);
+            }
 
             // The param shadows any captured variable of the same name.
             self.forget(param.name);
@@ -2965,6 +3017,7 @@ impl SafetyChecker {
             self.observe_globals();
         }
         self.in_init = saved_in_init;
+        self.ref_params = saved_ref_params;
 
         self.vars = saved_vars;
         self.constraints = saved_constraints;
@@ -3112,6 +3165,9 @@ impl SafetyChecker {
         if let Expr::Binop(Binop::Assign, lhs, _) = &decl.arena[expr] {
             if let Some(name) = expr_constraint_name(*lhs, &decl.arena) {
                 out.push(name);
+                self.push_aliases(name, out);
+            } else {
+                self.push_element_aliases(*lhs, decl, out);
             }
         }
         for child in decl.arena[expr].subexprs() {
@@ -3152,15 +3208,106 @@ impl SafetyChecker {
             Some(set) => Box::new(set.iter()),
             None => Box::new(self.globals.iter().flatten()),
         };
+        let mut candidates = candidates.peekable();
+        // A global a local hides here can still be assigned, and a
+        // reference parameter may alias it.
+        let assigns_global = !builtin && candidates.peek().is_some();
         let globals = candidates.filter(|g| !self.vars.iter().any(|v| v.name == **g));
-        for name in globals.chain(&self.lambda_assigned).filter(|_| !builtin) {
-            if !out.contains(name) {
-                out.push(*name);
-            }
-        }
+        let mut assigned: Vec<Name> =
+            globals.chain(&self.lambda_assigned).filter(|_| !builtin).copied().collect();
         for arg in ref_args(*callee, args, decl) {
             if let Some(name) = expr_constraint_name(arg, &decl.arena) {
+                assigned.push(name);
+            } else {
+                self.push_element_aliases(arg, decl, out);
+            }
+        }
+        if assigns_global {
+            assigned.extend(self.ref_params.iter().copied());
+        }
+        for name in assigned {
+            if !out.contains(&name) {
                 out.push(name);
+            }
+            self.push_aliases(name, out);
+        }
+    }
+
+    /// What the assignments in `expr` may change besides their targets,
+    /// through aliasing (see `push_aliases` and `push_element_aliases`).
+    fn collect_alias_assigned(&self, expr: ExprID, decl: &FuncDecl, out: &mut Vec<Name>) {
+        if let Expr::Binop(Binop::Assign, lhs, _) = &decl.arena[expr] {
+            match expr_constraint_name(*lhs, &decl.arena) {
+                Some(name) => self.push_aliases(name, out),
+                None => self.push_element_aliases(*lhs, decl, out),
+            }
+        }
+        for child in decl.arena[expr].subexprs() {
+            self.collect_alias_assigned(child, decl, out);
+        }
+    }
+
+    /// Push onto `out` what else a write to `name` (a variable, or a field
+    /// as a compound `h.index` name) may change. A reference parameter can
+    /// alias a global or another reference parameter, so a write to a
+    /// global or through a reference parameter may change every reference
+    /// parameter, and a write through one may change every global. Except a
+    /// global with an invariant: `trackable_globals` leaves out any global
+    /// passed to a reference parameter, so none can alias one.
+    fn push_aliases(&self, name: Name, out: &mut Vec<Name>) {
+        let root = Name::str(name.split('.').next().unwrap_or(&name));
+        let via_ref = self.ref_params.contains(&root);
+        let global = !via_ref && self.global_names.contains(&root) && !self.shadowed(root);
+        if !via_ref && !global {
+            return;
+        }
+        let mut push = |n: Name| {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        };
+        // A write to a field leaves the other fields of its root alone.
+        for &p in self.ref_params.iter().filter(|p| **p != root) {
+            push(p);
+        }
+        if via_ref {
+            for &g in &self.global_names {
+                if g != root && !self.shadowed(g) && !self.global_invariants.contains_key(&g) {
+                    push(g);
+                }
+            }
+        }
+    }
+
+    /// Push onto `out` what else a write to `place`, a place with no
+    /// constraint name (an element, like `a[i]` or `a[i].x`), may change: a
+    /// reference parameter can alias an element of a global array, or of an
+    /// array a parameter refers to (a slice or a reference), so a write to
+    /// one may change every reference parameter. (Element values aren't
+    /// tracked, so a write through a reference parameter changes nothing
+    /// known about an element.)
+    fn push_element_aliases(&self, place: ExprID, decl: &FuncDecl, out: &mut Vec<Name>) {
+        let Some(root) = place_root(place, &decl.arena) else { return };
+        let global = self.global_names.contains(&root) && !self.shadowed(root);
+        // A local whose type holds no slice or reference holds its own
+        // elements. Anything else (a struct, say) might refer to others.
+        fn owns_elements(ty: TypeID) -> bool {
+            match &*ty {
+                Type::Array(elem, _) => owns_elements(*elem),
+                Type::Tuple(tys) => tys.iter().all(|t| owns_elements(*t)),
+                t => int_type_bounds(t).is_some()
+                    || matches!(t, Type::Bool | Type::Float32 | Type::Float64 | Type::Float32x4),
+            }
+        }
+        let param = decl.params.iter().any(|p| p.name == root) || self.ref_params.contains(&root);
+        let local = self.vars.iter().rev().find(|v| v.name == root);
+        let own = !param && local.is_some_and(|v| owns_elements(v.ty));
+        if own || (!global && !param && local.is_none()) {
+            return;
+        }
+        for &p in self.ref_params.iter().filter(|p| **p != root) {
+            if !out.contains(&p) {
+                out.push(p);
             }
         }
     }
@@ -3207,26 +3354,49 @@ impl SafetyChecker {
     }
 
     /// The function a call by name to `callee_expr` with `nargs` arguments
-    /// calls. Disambiguates overloads by matching the function type the type
-    /// checker recorded for the callee expression.
+    /// calls, found as the type checker found it: the one declaration of
+    /// that name and arity whose type, with fresh type variables, unifies
+    /// with the function type recorded for the callee expression. That
+    /// allows for generic instantiation and for an array passed where the
+    /// parameter is a slice, which the recorded type shows as the array.
+    ///
+    /// If no single declaration fits, `Err` holds every function of that
+    /// name and arity (possibly none): any of them may be the callee.
     fn resolve_callee<'a>(
         callee_expr: ExprID,
         nargs: usize,
         caller: &FuncDecl,
         decls: &'a DeclTable,
-    ) -> Option<&'a FuncDecl> {
+    ) -> Result<&'a FuncDecl, Vec<&'a FuncDecl>> {
         let Expr::Id(callee_name) = &caller.arena[callee_expr] else {
-            return None;
+            return Err(vec![]);
         };
-        let callee_ty = caller.types.get(callee_expr).copied();
-        decls.find(*callee_name).into_iter().find_map(|d| match d {
-            Decl::Func(f)
-                if f.params.len() == nargs && callee_ty.map_or(true, |cty| f.ty() == cty) =>
-            {
-                Some(f)
-            }
-            _ => None,
-        })
+        let candidates: Vec<&FuncDecl> = decls
+            .find(*callee_name)
+            .into_iter()
+            .filter_map(|d| match d {
+                Decl::Func(f) if f.params.len() == nargs => Some(f),
+                _ => None,
+            })
+            .collect();
+        let fits: Vec<&FuncDecl> = match caller.types.get(callee_expr).copied() {
+            Some(cty) => candidates
+                .iter()
+                .copied()
+                .filter(|f| {
+                    // Fresh variables numbered far from any the checker made,
+                    // so they can't collide with one left in `cty`.
+                    let mut next_anon = usize::MAX / 2;
+                    let fty = f.ty().fresh(&mut next_anon);
+                    unify_succeeds(cty, fty, &mut Instance::new())
+                })
+                .collect(),
+            None => candidates.clone(),
+        };
+        match fits[..] {
+            [f] => Ok(f),
+            _ => Err(candidates),
+        }
     }
 
     /// The interval of what the call `call_expr` returns, given its
@@ -3259,7 +3429,7 @@ impl SafetyChecker {
         let Some(ret_bounds) = caller.types.get(call_expr).and_then(|t| int_type_bounds(t)) else {
             return IndexInterval::default();
         };
-        let Some(callee) = Self::resolve_callee(callee_expr, args.len(), caller, decls) else {
+        let Ok(callee) = Self::resolve_callee(callee_expr, args.len(), caller, decls) else {
             return IndexInterval::default();
         };
         let ptr = callee as *const FuncDecl;
@@ -3295,9 +3465,13 @@ impl SafetyChecker {
     /// Check that all `require` clauses on the callee hold at this call site.
     /// Reports a SafetyError for any clause that cannot be proved.
     ///
-    /// Resolves the callee by name; if there are multiple overloads, picks the
-    /// one whose arity matches and whose param types match the caller's argument
-    /// types. Conservatively skips when the callee can't be uniquely resolved.
+    /// Resolves the callee as `resolve_callee` does. If it can't tell which
+    /// function is called, the clauses of every function of that name and
+    /// arity must hold. A call of a local or global holding a function value
+    /// isn't a call of a declared function, so it has none to check; nor does
+    /// an unresolved call in a generic function, which is checked again in
+    /// each of its instantiations (`Compiler::specialize`), where its types
+    /// are concrete.
     fn check_call_requires(
         &mut self,
         callee_expr: ExprID,
@@ -3306,10 +3480,32 @@ impl SafetyChecker {
         caller: &FuncDecl,
         decls: &DeclTable,
     ) {
-        let Some(callee) = Self::resolve_callee(callee_expr, args.len(), caller, decls) else {
-            return;
-        };
+        if let Expr::Id(name) = &caller.arena[callee_expr] {
+            if self.shadowed(*name) || self.global_names.contains(name) {
+                return;
+            }
+        }
+        match Self::resolve_callee(callee_expr, args.len(), caller, decls) {
+            Ok(callee) => self.check_requires_of(callee, args, call_expr, caller, decls),
+            Err(_) if !caller.typevars.is_empty() => (),
+            Err(candidates) => {
+                for callee in candidates {
+                    self.check_requires_of(callee, args, call_expr, caller, decls);
+                }
+            }
+        }
+    }
 
+    /// Check that the `require` clauses of `callee` hold at the call
+    /// `call_expr`, with arguments `args` (see `check_call_requires`).
+    fn check_requires_of(
+        &mut self,
+        callee: &FuncDecl,
+        args: &[ExprID],
+        call_expr: ExprID,
+        caller: &FuncDecl,
+        decls: &DeclTable,
+    ) {
         if callee.requires.is_empty() {
             return;
         }
@@ -3713,6 +3909,13 @@ impl SafetyChecker {
                 }
             }
 
+            self.ref_params = func_decl
+                .params
+                .iter()
+                .filter(|p| p.ty.map_or(true, |ty| matches!(*ty, Type::Reference(_))))
+                .map(|p| p.name)
+                .collect();
+
             // Size variables are i32-valued symbolic constants in the body.
             // Treat them as non-negative (array sizes are always >= 1) so the
             // checker can reason about `for i in 0 .. N` and `arr[idx]` for
@@ -3812,6 +4015,7 @@ impl SafetyChecker {
                 .unwrap_or_default();
 
             self.fn_params.clear();
+            self.ref_params.clear();
             self.vars.clear();
             self.constraints.clear();
             self.len_bounds.clear();

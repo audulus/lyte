@@ -33,6 +33,19 @@ cargo run --bin lyte hello.lyte -r
 cargo test --workspace
 ```
 
+The CLI's exit status says how the run went, on every backend and with `--checked`:
+
+| Status | Meaning |
+|--------|---------|
+| 0 | Success |
+| 1 | Compile error (parse, type or safety check, codegen), unreadable file, or internal compiler error |
+| 2 | Bad command line |
+| 3 | The program trapped: a failed check or `assert`, call stack overflow, or cancellation. The trap is printed on stderr as `trap: ...` |
+
+Given a directory, the CLI compiles its files together as one program, so the status is that program's.
+
+Golden tests declare a nonzero status with `// expected exit status: 3`.
+
 ## Documentation
 
 - [Lyte DSP Quick Start](docs/quickstart.md) - practical Audulus DSP node examples and current DSP authoring notes.
@@ -430,7 +443,7 @@ if !program.entryPoint(named: "process")!.call(globals: globals),
 }
 ```
 
-The trap is kept per globals buffer: a call on one buffer doesn't change another's, and the next call on the same buffer replaces it. See `docs/CHECKED_INDEXING.md`.
+The trap is kept in the globals buffer itself: a call on one buffer doesn't change another's, a new buffer starts with none, and the next call on the same buffer replaces it. Calls take no lock to record it. See `docs/CHECKED_INDEXING.md`.
 
 On the JIT backends, Lyte locals live on the calling thread's stack. The compiler allows stack frames up to 1 MB, and all backends allow nested calls to use about 4 MB of frames in total before trapping. So call JIT entry points from a thread with a stack of at least 8 MB, which leaves margin for the host's own frames. A smaller stack can crash the process instead of trapping. The 512 KB default for secondary pthreads on macOS is far too small. The VM backends keep locals in their own preallocated 4 MB buffer and don't depend on the thread stack size.
 

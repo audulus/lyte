@@ -1,0 +1,37 @@
+// skip-backend: vm
+// skip-backend: asm
+// A lambda capturing a reference parameter reads and writes through the
+// reference, so it sees (and makes) writes to the global it aliases (#177).
+// (The register VM backends can't capture a reference parameter yet: #176.)
+//
+// expected stdout:
+// compilation successful
+// 8
+// 42
+// 42
+// 42
+
+var G: i32
+
+read(p: &i32) {
+    let g = |x: i32| { p + x }
+    G = 7
+    print(g(1))
+}
+
+write(p: &i32) {
+    let w = |x: i32| {
+        p = x
+        0
+    }
+    w(42)
+    print(G)
+    print(p)
+}
+
+main {
+    G = 3
+    read(G)
+    write(G)
+    print(G)
+}

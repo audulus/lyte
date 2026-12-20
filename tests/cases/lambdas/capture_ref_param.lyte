@@ -1,9 +1,10 @@
-// skip-backend: llvm
+// args: --dynamic-checks
 // A lambda that captures a reference parameter captures the reference, not
 // the value: reads inside it see writes made through the alias after the
 // lambda was made, and writes inside it go to the referent. Covers a read
 // (`use`), a write (`write`) and a lambda nested in another (`nested`).
-// (LLVM captures the value; see #177.)
+// `bump` writes `G`, which `p` aliases, so the safety checker can't prove
+// `a[p]` (#173): run with dynamic checks.
 //
 // expected stdout:
 // compilation successful

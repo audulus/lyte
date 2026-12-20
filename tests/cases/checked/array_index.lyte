@@ -3,12 +3,13 @@
 // (n is 0 when main runs), standing in for an unsound proof.
 //
 // args: --allow-assume --checked
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 1
 //
 // expected stderr:
-// trap: index out of bounds at <prelude>:19:15
+// trap: index out of bounds at <prelude>:20:15
 
 var n: i32
 assume n >= 5 && n < 8

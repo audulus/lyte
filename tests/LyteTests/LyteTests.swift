@@ -256,3 +256,28 @@ import Testing
     #expect(main.call(globals: globals))
     #expect(program.lastTrap(globals: globals) == nil)
 }
+
+@Test func programWithNoGlobalsReportsTrapsPerBuffer() throws {
+    let compiler = LyteCompiler(entryPoints: ["main"])
+    compiler.dynamicChecks = true
+    let program = try compiler.compile(source: """
+        get(s: [i32], i: i32) -> i32 { s[i] }
+        main {
+            var a: [i32; 2]
+            let n = get(a, 2)
+        }
+        """, filename: "trap.lyte")
+    #expect(program.globals.isEmpty)
+    #expect(program.globalsSize > 0)
+    let main = try #require(program.entryPoint(named: "main"))
+
+    // A buffer that trapped and was freed doesn't lend its trap to the
+    // next one, which may get its address.
+    do {
+        let globals = program.allocGlobals()
+        #expect(main.call(globals: globals) == false)
+        #expect(program.lastTrap(globals: globals)?.message == "index out of bounds")
+    }
+    let globals = program.allocGlobals()
+    #expect(program.lastTrap(globals: globals) == nil)
+}

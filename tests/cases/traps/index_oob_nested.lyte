@@ -2,12 +2,13 @@
 // Each index of a nested array is checked: here the inner one is out of
 // bounds while the outer one is fine.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 6
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/index_oob_nested.lyte:15:13
+// trap: index out of bounds at ../tests/cases/traps/index_oob_nested.lyte:16:13
 
 var grid: [[i32; 3]; 2]
 

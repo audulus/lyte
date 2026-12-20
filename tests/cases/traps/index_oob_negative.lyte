@@ -1,12 +1,13 @@
 // args: --dynamic-checks
 // A negative index traps: the check compares unsigned.
 //
+// expected exit status: 3
 // expected stdout:
 // compilation successful
 // 1
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/index_oob_negative.lyte:13:7
+// trap: index out of bounds at ../tests/cases/traps/index_oob_negative.lyte:14:7
 
 get(i: i32) -> i32 {
     let a = [1, 2, 3]

@@ -1,6 +1,5 @@
-// skip-backend: llvm
 // Lambdas capturing reference parameters of float, array and struct type
-// share the referent with the caller. (LLVM captures the value; see #177.)
+// share the referent with the caller.
 //
 // expected stdout:
 // compilation successful
