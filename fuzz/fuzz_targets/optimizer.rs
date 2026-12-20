@@ -3,6 +3,7 @@ use libfuzzer_sys::fuzz_target;
 use lyte::vm::{Opcode, VMFunction, VMProgram, VM};
 use lyte::opcode::Reg;
 use lyte::vm_optimize::{compact, optimize};
+use std::collections::HashSet;
 use std::io::Write;
 use std::os::unix::io::AsRawFd;
 
@@ -310,7 +311,7 @@ fuzz_target!(|data: &[u8]| {
     let mut opt_code = code.clone();
     let mut opt_local_slots = FAR_SLOT + 1;
     let mut opt_locals_size = LOCALS_SIZE;
-    if let Some(alloc) = optimize(&mut opt_code, 0, opt_local_slots) {
+    if let Some(alloc) = optimize(&mut opt_code, 0, opt_local_slots, &HashSet::new()) {
         compact(&mut opt_code);
         // Size the frame as vm_codegen does: spilled registers get slots
         // after the variable slots, then the register save area follows.
