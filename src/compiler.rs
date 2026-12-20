@@ -1539,6 +1539,9 @@ impl Compiler {
                 for decl in &mut self.decls.decls {
                     if let Decl::Func(ref mut fdecl) = decl {
                         hoist_loop_invariant_fields(fdecl, &effects);
+                        // Copy by-value aggregate arguments the call could
+                        // write while it runs (see `arg_copies`).
+                        crate::arg_copies::copy_aliased_args(fdecl, &effects);
                     }
                 }
             }

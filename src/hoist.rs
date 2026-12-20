@@ -14,7 +14,7 @@ type GlobalWrites = Option<HashSet<Name>>;
 /// global-granularity summary exact enough to be useful: a loop calling a
 /// function that touches no globals keeps all of its hoists.
 pub struct SideEffects {
-    globals: HashSet<Name>,
+    pub(crate) globals: HashSet<Name>,
     per_func: HashMap<Name, GlobalWrites>,
 }
 
@@ -131,7 +131,7 @@ impl SideEffects {
     /// including one whose name shadows a function of the same name: the
     /// summary is keyed by name, so consulting it there would describe a
     /// callee this call never reaches.
-    fn writes_of_call(
+    pub(crate) fn writes_of_call(
         &self,
         func: ExprID,
         fdecl: &FuncDecl,
@@ -213,7 +213,7 @@ fn scan_effects(
 /// in the function that declares a local. The local half is function-wide
 /// rather than scope-precise: shadowing a function name is rare, and the extra
 /// conservatism only costs hoists.
-fn shadowed_names(fdecl: &FuncDecl, globals: &HashSet<Name>) -> HashSet<Name> {
+pub(crate) fn shadowed_names(fdecl: &FuncDecl, globals: &HashSet<Name>) -> HashSet<Name> {
     let mut names: HashSet<Name> = fdecl.params.iter().map(|p| p.name).collect();
     names.extend(globals.iter().copied());
     if let Some(body) = fdecl.body {
