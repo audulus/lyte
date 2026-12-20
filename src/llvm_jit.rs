@@ -389,72 +389,6 @@ fn is_llvm_value_type(ty: crate::TypeID) -> bool {
     matches!(*ty, crate::Type::Float32x4)
 }
 
-/// Whether a value of type `a` and one of type `b` can share memory: one
-/// type is the other or holds it, in an array element, tuple member or
-/// struct field. Unknown and generic named types are assumed to.
-fn types_may_overlap(decls: &DeclTable, a: crate::TypeID, b: crate::TypeID) -> bool {
-    type_may_hold(decls, a, b, 0) || type_may_hold(decls, b, a, 0)
-}
-
-/// Whether a value of type `t` and the elements of a slice of `elem` can
-/// share memory. A slice's elements are an array of `elem`, so `t` must be
-/// inside an element or hold such an array.
-fn slice_may_overlap(decls: &DeclTable, t: crate::TypeID, elem: crate::TypeID) -> bool {
-    type_may_hold(decls, elem, t, 0) || holds_array_of(decls, t, elem, 0)
-}
-
-/// Whether `outer` is or holds an array whose elements have type `elem`.
-/// Unknown and generic named types are assumed to.
-fn holds_array_of(decls: &DeclTable, outer: crate::TypeID, elem: crate::TypeID, depth: u32) -> bool {
-    if depth > 64 {
-        return true;
-    }
-    match &*outer {
-        crate::Type::Array(e, _) => **e == *elem || holds_array_of(decls, *e, elem, depth + 1),
-        crate::Type::Tuple(members) => members
-            .iter()
-            .any(|m| holds_array_of(decls, *m, elem, depth + 1)),
-        crate::Type::Name(name, _) => {
-            let found = decls.find(*name);
-            match found.first() {
-                Some(crate::Decl::Enum { .. }) if found.len() == 1 => false,
-                Some(crate::Decl::Struct(st)) if found.len() == 1 && st.typevars.is_empty() => st
-                    .fields
-                    .iter()
-                    .any(|f| holds_array_of(decls, f.ty, elem, depth + 1)),
-                _ => true,
-            }
-        }
-        crate::Type::Var(_) | crate::Type::Anon(_) => true,
-        _ => false,
-    }
-}
-
-fn type_may_hold(decls: &DeclTable, outer: crate::TypeID, inner: crate::TypeID, depth: u32) -> bool {
-    if *outer == *inner || depth > 64 {
-        return true;
-    }
-    match &*outer {
-        crate::Type::Array(elem, _) => type_may_hold(decls, *elem, inner, depth + 1),
-        crate::Type::Tuple(members) => members
-            .iter()
-            .any(|m| type_may_hold(decls, *m, inner, depth + 1)),
-        crate::Type::Name(name, _) => {
-            let found = decls.find(*name);
-            match found.first() {
-                Some(crate::Decl::Enum { .. }) if found.len() == 1 => false,
-                Some(crate::Decl::Struct(st)) if found.len() == 1 && st.typevars.is_empty() => st
-                    .fields
-                    .iter()
-                    .any(|f| type_may_hold(decls, f.ty, inner, depth + 1)),
-                _ => true,
-            }
-        }
-        crate::Type::Var(_) | crate::Type::Anon(_) => true,
-        _ => false,
-    }
-}
-
 fn is_slice(ty: crate::TypeID) -> bool {
     matches!(&*ty, crate::Type::Slice(_))
 }
@@ -1291,24 +1225,10 @@ impl<'ctx> LLVMJITState<'ctx> {
                     )
                 })
             });
-        let noalias_param = |i: usize, ty: crate::TypeID| -> bool {
+        let noalias_param = |ty: crate::TypeID| -> bool {
             match &*ty {
                 crate::Type::Slice(_) => true,
-                crate::Type::Reference(t) => {
-                    noalias_refs
-                        && decl.params.iter().enumerate().all(|(j, other)| {
-                            j == i
-                                || match other.ty.as_deref() {
-                                    Some(crate::Type::Reference(u)) => {
-                                        !types_may_overlap(decls, *t, *u)
-                                    }
-                                    Some(crate::Type::Slice(u)) => {
-                                        !slice_may_overlap(decls, *t, *u)
-                                    }
-                                    _ => true,
-                                }
-                        })
-                }
+                crate::Type::Reference(_) => noalias_refs,
                 _ => false,
             }
         };
@@ -1337,10 +1257,10 @@ impl<'ctx> LLVMJITState<'ctx> {
             //   pointer to the caller's storage, so `f(a, a)` with
             //   `f(p: &[i32; 4], a: [i32; 4])` gives the callee two pointers
             //   to one array.
-            // - no other borrowed parameter whose memory could overlap by
-            //   type. The checker rejects the same variable passed twice,
-            //   but not `f(s, s.x)` or `f(a[i], a[j])`.
-            if noalias_param(i, ty) {
+            // Other borrowed parameters can't reach it: the checker rejects
+            // borrowed arguments that may overlap (`f(s, s.x)`,
+            // `f(a[i], a[j])`, a slice copy next to its original).
+            if noalias_param(ty) {
                 let noalias = self.context.create_enum_attribute(
                     inkwell::attributes::Attribute::get_named_enum_kind_id("noalias"),
                     0,
@@ -4792,7 +4712,10 @@ mod noalias_tests {
     }
 
     #[test]
-    fn references_that_may_overlap_are_not_noalias() {
+    fn borrowed_references_are_noalias() {
+        // The checker rejects borrowed arguments that may overlap, so two
+        // references of related types, or a reference next to a slice,
+        // both get noalias.
         let src = r#"
             struct S { x: i32 }
             two(p: &i32, q: &i32) { p = 7; print(q) }
@@ -4802,19 +4725,20 @@ mod noalias_tests {
             holder(p: &H, s: [i32]) { p.v[0] = 1 }
             main {
                 var b: [i32; 4]
-                elem(b[0], b)
+                var c: [i32; 4]
+                elem(b[0], c)
                 var h: H
-                holder(h, h.v)
+                holder(h, b)
                 var a: [i32; 4]
-                let i = 1
-                two(a[i], a[1])
+                two(a[0], a[1])
                 var s: S
-                whole(s, s.x)
+                var y = 1
+                whole(s, y)
             }
         "#;
-        assert_eq!(noalias_params(src, "two"), vec![false, false]);
-        assert_eq!(noalias_params(src, "elem"), vec![false, true]);
-        assert_eq!(noalias_params(src, "holder"), vec![false, true]);
-        assert_eq!(noalias_params(src, "whole"), vec![false, false]);
+        assert_eq!(noalias_params(src, "two"), vec![true, true]);
+        assert_eq!(noalias_params(src, "elem"), vec![true, true]);
+        assert_eq!(noalias_params(src, "holder"), vec![true, true]);
+        assert_eq!(noalias_params(src, "whole"), vec![true, true]);
     }
 }
