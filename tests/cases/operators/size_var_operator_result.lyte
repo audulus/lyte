@@ -1,0 +1,26 @@
+// expected stdout:
+// compilation successful
+// 11
+// 22
+
+// An operator overload's size-variable result takes the operands' size (#217).
+
+__add<N>(a: [i32; N], b: [i32; N]) -> [i32; N] {
+    var c: [i32; N]
+    for i in 0 .. N {
+        c[i] = a[i] + b[i]
+    }
+    c
+}
+
+main {
+    var a: [i32; 2]
+    a[0] = 1
+    a[1] = 2
+    var b: [i32; 2]
+    b[0] = 10
+    b[1] = 20
+    let c = a + b
+    print(c[0])
+    print(c[1])
+}

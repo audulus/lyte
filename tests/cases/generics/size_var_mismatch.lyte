@@ -1,0 +1,15 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/generics/size_var_mismatch.lyte:14:11: argument types don't match function: ([i32; 2], [i32; 2]) → i32 vs ([i32; 2], [i32; 3]) → i32
+//         print(first(a, b))
+//               ^
+
+// One size variable can't be two sizes in the same call (#217).
+
+first<N>(a: [i32; N], b: [i32; N]) -> i32 { a[0] + b[0] }
+
+main {
+    var a: [i32; 2]
+    var b: [i32; 3]
+    print(first(a, b))
+}

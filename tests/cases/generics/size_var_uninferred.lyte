@@ -1,0 +1,17 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/generics/size_var_uninferred.lyte:16:13: could not fully infer type (resolved to () → [i32; ?2])
+//         let w = zeros()
+//                 ^
+
+// A size variable that nothing at the call determines is an error, not a
+// crash in monomorphization (#217).
+
+zeros<N>() -> [i32; N] {
+    var z: [i32; N]
+    z
+}
+
+main {
+    let w = zeros()
+}

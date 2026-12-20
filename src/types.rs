@@ -9,8 +9,12 @@ use std::ops::Deref;
 pub enum ArraySize {
     /// Concrete size. 0 means unknown/unspecified (unifies with any size).
     Known(i32),
-    /// Size variable from a generic parameter (e.g. `N` in `f<N>`).
+    /// Size variable from a generic parameter (e.g. `N` in `f<N>`). Inside
+    /// the declaring function it is rigid: it only matches itself.
     Var(Name),
+    /// Anonymous size unknown, made when a generic signature is instantiated
+    /// (`fresh_aux`) and bound by `unify`, like `Type::Anon` for types.
+    Anon(usize),
 }
 
 impl ArraySize {
@@ -19,6 +23,28 @@ impl ArraySize {
         match self {
             ArraySize::Known(n) => *n,
             ArraySize::Var(name) => panic!("size variable {} is not concrete", name),
+            ArraySize::Anon(i) => panic!("size unknown ?{} is not concrete", i),
+        }
+    }
+
+    /// The type that stands for this size in an `Instance`.
+    ///
+    /// Size unknowns are bound in the same `Instance` as type unknowns, so
+    /// that `unify_succeeds` undoes them and the solver carries them along
+    /// for free: the size `s` is keyed as the type `[void; s]`, and is bound
+    /// to `[void; s']`.
+    fn key(&self) -> TypeID {
+        mk_type(Type::Array(mk_type(Type::Void), self.clone()))
+    }
+
+    /// Follows the bindings of a size unknown as far as possible.
+    pub fn find(&self, inst: &Instance) -> ArraySize {
+        match self {
+            ArraySize::Anon(_) => match &*find(self.key(), inst) {
+                Type::Array(_, sz) => sz.clone(),
+                _ => unreachable!("size bound to a non-size"),
+            },
+            _ => self.clone(),
         }
     }
 }
@@ -28,6 +54,7 @@ impl std::fmt::Display for ArraySize {
         match self {
             ArraySize::Known(n) => write!(f, "{}", n),
             ArraySize::Var(name) => write!(f, "{}", name),
+            ArraySize::Anon(i) => write!(f, "?{}", i),
         }
     }
 }
@@ -37,6 +64,7 @@ impl std::fmt::Debug for ArraySize {
         match self {
             ArraySize::Known(n) => write!(f, "{}", n),
             ArraySize::Var(name) => write!(f, "{}", name),
+            ArraySize::Anon(i) => write!(f, "?{}", i),
         }
     }
 }
@@ -153,6 +181,7 @@ impl TypeID {
         match &*self {
             Type::Anon(_) | Type::Var(_) => true,
             Type::Tuple(v) => v.iter().any(|t| t.contains_var()),
+            Type::Array(_, ArraySize::Anon(_)) => true,
             Type::Array(t, _) | Type::Slice(t) | Type::Reference(t) => t.contains_var(),
             Type::Func(a, b) => a.contains_var() || b.contains_var(),
             Type::Name(_, args) => args.iter().any(|t| t.contains_var()),
@@ -166,6 +195,7 @@ impl TypeID {
             Type::Anon(_) => true,
             Type::Var(_) => false,
             Type::Tuple(v) => v.iter().any(|t| t.contains_anon()),
+            Type::Array(_, ArraySize::Anon(_)) => true,
             Type::Array(t, _) | Type::Slice(t) | Type::Reference(t) => t.contains_anon(),
             Type::Func(a, b) => a.contains_anon() || b.contains_anon(),
             Type::Name(_, args) => args.iter().any(|t| t.contains_anon()),
@@ -180,7 +210,24 @@ impl TypeID {
                 let vv = v.iter().map(|t| t.fresh_aux(index, inst)).collect();
                 mk_type(Type::Tuple(vv))
             }
-            Type::Array(a, sz) => mk_type(Type::Array(a.fresh_aux(index, inst), sz.clone())),
+            Type::Array(a, sz) => {
+                let elem = a.fresh_aux(index, inst);
+                let sz = match sz {
+                    ArraySize::Var(_) => {
+                        let fresh = *inst.entry(sz.key()).or_insert_with(|| {
+                            let t = ArraySize::Anon(*index).key();
+                            *index += 1;
+                            t
+                        });
+                        match &*fresh {
+                            Type::Array(_, sz) => sz.clone(),
+                            _ => unreachable!("size bound to a non-size"),
+                        }
+                    }
+                    _ => sz.clone(),
+                };
+                mk_type(Type::Array(elem, sz))
+            }
             Type::Slice(a) => mk_type(Type::Slice(a.fresh_aux(index, inst))),
             Type::Reference(a) => mk_type(Type::Reference(a.fresh_aux(index, inst))),
             Type::Var(_) => *inst.entry(self).or_insert_with(|| {
@@ -218,7 +265,7 @@ impl TypeID {
         match &*t {
             Type::Tuple(v) => mk_type(Type::Tuple(v.iter().map(|t| t.subst(inst)).collect())),
             Type::Func(a, b) => mk_type(Type::Func(a.subst(inst), b.subst(inst))),
-            Type::Array(a, n) => mk_type(Type::Array(a.subst(inst), n.clone())),
+            Type::Array(a, n) => mk_type(Type::Array(a.subst(inst), n.find(inst))),
             Type::Slice(a) => mk_type(Type::Slice(a.subst(inst))),
             Type::Reference(a) => mk_type(Type::Reference(a.subst(inst))),
             Type::Anon(_) => find(t, inst),
@@ -355,9 +402,9 @@ impl TypeID {
             }
             Type::Array(ty, sz) => match sz {
                 ArraySize::Known(n) => ty.size_impl(decls, report)?.checked_mul(*n)?,
-                ArraySize::Var(name) => {
+                ArraySize::Var(_) | ArraySize::Anon(_) => {
                     if report {
-                        panic!("size variable {} is not concrete", name);
+                        panic!("size {} is not concrete", sz);
                     }
                     0
                 }
@@ -590,6 +637,26 @@ fn bind(key: TypeID, value: TypeID, inst: &mut Instance, log: &mut UnifyLog) {
     }
 }
 
+/// Find a binding of size unknowns that makes two sizes equal. A size
+/// variable (`N` in the function declaring it) is rigid: it only matches
+/// itself or an unknown.
+fn unify_sizes(a: &ArraySize, b: &ArraySize, inst: &mut Instance, log: &mut UnifyLog) -> bool {
+    let a = a.find(inst);
+    let b = b.find(inst);
+    match (&a, &b) {
+        _ if a == b => true,
+        (ArraySize::Anon(_), _) => {
+            bind(a.key(), b.key(), inst, log);
+            true
+        }
+        (_, ArraySize::Anon(_)) => {
+            bind(b.key(), a.key(), inst, log);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn unify_logged(lhs: TypeID, rhs: TypeID, inst: &mut Instance, log: &mut UnifyLog) -> bool {
     let lhs = find(lhs, inst);
     let rhs = find(rhs, inst);
@@ -631,11 +698,7 @@ fn unify_logged(lhs: TypeID, rhs: TypeID, inst: &mut Instance, log: &mut UnifyLo
                 }
             }
             (Type::Array(a, sa), Type::Array(b, sb)) => {
-                let sizes_ok = match (sa, sb) {
-                    (ArraySize::Var(_), _) | (_, ArraySize::Var(_)) => true,
-                    (ArraySize::Known(a), ArraySize::Known(b)) => *a == *b,
-                };
-                sizes_ok && unify_logged(*a, *b, inst, log)
+                unify_sizes(sa, sb, inst, log) && unify_logged(*a, *b, inst, log)
             }
             (Type::Slice(a), Type::Slice(b)) => unify_logged(*a, *b, inst, log),
             (Type::Slice(a), Type::Array(b, _)) | (Type::Array(b, _), Type::Slice(a)) => {
@@ -676,9 +739,10 @@ pub fn unify_with_vars(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
                 .zip(v1.iter())
                 .all(|(a, b)| unify_with_vars(*a, *b, inst)),
             (Type::Array(a, sa), Type::Array(b, sb)) => {
+                // Sizes aren't inferred here; only known sizes must agree.
                 let sizes_ok = match (sa, sb) {
-                    (ArraySize::Var(_), _) | (_, ArraySize::Var(_)) => true,
                     (ArraySize::Known(a), ArraySize::Known(b)) => *a == *b,
+                    _ => true,
                 };
                 sizes_ok && unify_with_vars(*a, *b, inst)
             }
@@ -965,5 +1029,38 @@ mod tests {
 
         let anon_ty = mk_type(Type::Anon(42));
         assert_eq!(anon_ty.pretty_print(), "?42");
+    }
+
+    #[test]
+    fn size_vars_are_instantiated_per_use() {
+        let i32_ty = mk_type(Type::Int32);
+        let n = ArraySize::Var(Name::str("N"));
+        let arr_n = mk_type(Type::Array(i32_ty, n.clone()));
+        let arr = |k| mk_type(Type::Array(i32_ty, ArraySize::Known(k)));
+
+        // f<N>(a: [i32; N], b: [i32; N]) -> [i32; N]
+        let sig = func(tuple(vec![arr_n, arr_n]), arr_n);
+        let mut index = 0;
+        let fresh = sig.fresh(&mut index);
+        let Type::Func(dom, rng) = &*fresh else { panic!() };
+        // One unknown for N, shared by every use of it.
+        assert!(matches!(&**rng, Type::Array(_, ArraySize::Anon(_))));
+        assert_eq!(*dom, tuple(vec![*rng, *rng]));
+
+        // Two different sizes can't both be N.
+        let mut inst = Instance::new();
+        assert!(!unify_succeeds(*dom, tuple(vec![arr(2), arr(3)]), &mut inst));
+        assert!(inst.is_empty(), "unify_succeeds must undo size bindings");
+
+        // Matching sizes bind N, and the result takes that size.
+        assert!(unify(*dom, tuple(vec![arr(2), arr(2)]), &mut inst));
+        assert_eq!(rng.subst(&inst), arr(2));
+
+        // In its own function, N is rigid: it only matches itself.
+        let mut inst = Instance::new();
+        assert!(unify(arr_n, arr_n, &mut inst));
+        assert!(!unify(arr_n, arr(2), &mut inst));
+        let m = mk_type(Type::Array(i32_ty, ArraySize::Var(Name::str("M"))));
+        assert!(!unify(arr_n, m, &mut inst));
     }
 }

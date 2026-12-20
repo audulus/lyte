@@ -1,0 +1,37 @@
+// expected stdout:
+// compilation successful
+// 11
+// 22
+// 2
+
+// A size variable in a result type takes the call's size (#217), so the
+// caller can index the result.
+
+add<N>(a: [i32; N], b: [i32; N]) -> [i32; N] {
+    var c: [i32; N]
+    for i in 0 .. N {
+        c[i] = a[i] + b[i]
+    }
+    c
+}
+
+// The result size comes only from what the caller asks for.
+zeros<N>() -> [i32; N] {
+    var z: [i32; N]
+    z
+}
+
+main {
+    var a: [i32; 2]
+    a[0] = 1
+    a[1] = 2
+    var b: [i32; 2]
+    b[0] = 10
+    b[1] = 20
+    let c = add(a, b)
+    print(c[0])
+    print(c[1])
+    var w: [i32; 2]
+    w = zeros()
+    print(w.len)
+}

@@ -494,8 +494,10 @@ impl<'a> MonomorphPass<'a> {
                         }
                     });
                     if let Some(target_fdecl) = size_var_func {
-                        // Infer size bindings from argument types vs generic param types.
-                        let size_bindings = infer_size_bindings(target_fdecl, &arg_ids, fdecl);
+                        // Infer size bindings from the solved callee and argument
+                        // types vs the generic signature.
+                        let size_bindings =
+                            infer_size_bindings(target_fdecl, solved_fn_type, &arg_ids, fdecl);
                         if !size_bindings.is_empty() {
                             let size_args: Vec<i32> = target_fdecl
                                 .size_vars
@@ -896,13 +898,18 @@ fn infer_size_bindings_pair(generic: TypeID, concrete: TypeID, out: &mut HashMap
     }
 }
 
-/// Infer size var bindings for a call to `target` given the solved types of the argument expressions.
+/// Infer size var bindings for a call to `target` given the solved callee
+/// type and the solved types of the argument expressions. The checker
+/// instantiates size variables per call (#217), so the callee type has them
+/// all, including ones that appear only in the result (`zeros<N>() -> [i32; N]`).
 fn infer_size_bindings(
     target: &FuncDecl,
+    callee_ty: TypeID,
     arg_ids: &[ExprID],
     caller: &FuncDecl,
 ) -> HashMap<Name, i32> {
     let mut out = HashMap::new();
+    infer_size_bindings_pair(target.ty(), callee_ty, &mut out);
     for (param, &arg_id) in target.params.iter().zip(arg_ids.iter()) {
         if let Some(param_ty) = param.ty {
             let concrete_ty = caller.types[arg_id];

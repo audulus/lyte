@@ -1,0 +1,19 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/generics/size_var_rigid.lyte:12:7: assignment requires matching types: [i32; 3] vs [i32; N]
+//         b = a
+//           ^
+
+// Inside the function declaring it, a size variable is a size of its own,
+// not any size (#217).
+
+pick<N>(a: [i32; N]) -> i32 {
+    var b: [i32; 3]
+    b = a
+    b[0]
+}
+
+main {
+    var a: [i32; 3]
+    print(pick(a))
+}

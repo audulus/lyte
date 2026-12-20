@@ -1,0 +1,16 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/generics/size_var_slice_arg.lyte:11:22: could not fully infer type (resolved to ([i32; ?1]) → i32)
+//     g(s: [i32]) -> i32 { f(s) }
+//                          ^
+
+// A slice has no size to give `N` (#217).
+
+f<N>(a: [i32; N]) -> i32 { N }
+
+g(s: [i32]) -> i32 { f(s) }
+
+main {
+    var a: [i32; 3]
+    print(g(a))
+}
