@@ -222,6 +222,19 @@ unsafe extern "C" fn helper_call_extern(
 // ============ Maximum call stack depth ============
 const MAX_CALL_DEPTH: usize = 4096;
 
+/// A call stack for the assembly interpreter: MAX_CALL_DEPTH frames, since
+/// the assembly bounds pushes by that constant rather than by a length.
+pub(crate) fn new_call_stack() -> Vec<AsmCallFrame> {
+    vec![
+        AsmCallFrame {
+            func_idx: 0,
+            ip: 0,
+            locals_base: 0,
+        };
+        MAX_CALL_DEPTH
+    ]
+}
+
 // ============ VM::run_asm implementation ============
 
 impl VM {
@@ -251,16 +264,9 @@ impl VM {
             return 0;
         }
 
-        // Pre-allocate call stack
-        let mut call_stack = Vec::with_capacity(MAX_CALL_DEPTH);
-        call_stack.resize(
-            MAX_CALL_DEPTH,
-            AsmCallFrame {
-                func_idx: 0,
-                ip: 0,
-                locals_base: 0,
-            },
-        );
+        // The call stack was allocated with the VM; the assembly bounds
+        // pushes by MAX_CALL_DEPTH, so it must be that long.
+        debug_assert_eq!(self.asm_call_stack.len(), MAX_CALL_DEPTH);
 
         let mut ctx = AsmContext {
             ops: linked.ops.as_ptr() as *const u32,
@@ -277,7 +283,7 @@ impl VM {
             constants: program.constants.as_ptr(),
             cancelled_ptr: &mut self.cancelled as *mut bool as *mut u8,
             closure_ptr: 0,
-            call_stack: call_stack.as_mut_ptr(),
+            call_stack: self.asm_call_stack.as_mut_ptr(),
             call_stack_len: 0,
             current_func: program.entry as u64,
             locals_cap: self.locals.len() as u64,
@@ -338,16 +344,9 @@ impl VM {
             return 0;
         }
 
-        // Pre-allocate call stack
-        let mut call_stack = Vec::with_capacity(MAX_CALL_DEPTH);
-        call_stack.resize(
-            MAX_CALL_DEPTH,
-            AsmCallFrame {
-                func_idx: 0,
-                ip: 0,
-                locals_base: 0,
-            },
-        );
+        // The call stack was allocated with the VM; the assembly bounds
+        // pushes by MAX_CALL_DEPTH, so it must be that long.
+        debug_assert_eq!(self.asm_call_stack.len(), MAX_CALL_DEPTH);
 
         let mut ctx = AsmContext {
             ops: linked.ops.as_ptr() as *const u32,
@@ -364,7 +363,7 @@ impl VM {
             constants: program.constants.as_ptr(),
             cancelled_ptr: &mut self.cancelled as *mut bool as *mut u8,
             closure_ptr: 0,
-            call_stack: call_stack.as_mut_ptr(),
+            call_stack: self.asm_call_stack.as_mut_ptr(),
             call_stack_len: 0,
             current_func: func_idx as u64,
             locals_cap: self.locals.len() as u64,

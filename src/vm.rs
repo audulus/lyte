@@ -1375,6 +1375,12 @@ pub struct VM {
 
     /// User data passed to cancel callback.
     cancel_userdata: *mut u8,
+
+    /// Call stack for the ARM64 assembly interpreter, allocated once here
+    /// so running a program (in particular each FFI entry-point call, which
+    /// happens on the host's audio thread) doesn't allocate.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) asm_call_stack: Vec<crate::vm_arm64::AsmCallFrame>,
 }
 
 impl Default for VM {
@@ -1401,6 +1407,8 @@ impl VM {
             closure_ptr: 0,
             cancel_callback: None,
             cancel_userdata: std::ptr::null_mut(),
+            #[cfg(target_arch = "aarch64")]
+            asm_call_stack: crate::vm_arm64::new_call_stack(),
         }
     }
 
@@ -1593,7 +1601,7 @@ impl VM {
 
         #[cfg(debug_assertions)]
         {
-            self.debug_func_name = program.functions[func_idx as usize].name.clone();
+            self.debug_func_name.clone_from(&program.functions[func_idx as usize].name);
         }
 
         // === Dispatch loop: match on raw u8 tag → LLVM compiles to jump table ===
@@ -2333,7 +2341,7 @@ impl VM {
 
                         #[cfg(debug_assertions)]
                         {
-                            self.debug_func_name = program.functions[func as usize].name.clone();
+                            self.debug_func_name.clone_from(&program.functions[func as usize].name);
                         }
 
                         let needed = locals_base + linked.func_locals[func as usize] as usize;
@@ -2373,8 +2381,7 @@ impl VM {
 
                         #[cfg(debug_assertions)]
                         {
-                            self.debug_func_name =
-                                program.functions[func_idx as usize].name.clone();
+                            self.debug_func_name.clone_from(&program.functions[func_idx as usize].name);
                         }
                     }
 
@@ -2413,8 +2420,7 @@ impl VM {
 
                         #[cfg(debug_assertions)]
                         {
-                            self.debug_func_name =
-                                program.functions[func_idx as usize].name.clone();
+                            self.debug_func_name.clone_from(&program.functions[func_idx as usize].name);
                         }
 
                         let needed = locals_base + linked.func_locals[func_idx as usize] as usize;
@@ -2486,8 +2492,7 @@ impl VM {
 
                         #[cfg(debug_assertions)]
                         {
-                            self.debug_func_name =
-                                program.functions[frame.func_idx as usize].name.clone();
+                            self.debug_func_name.clone_from(&program.functions[frame.func_idx as usize].name);
                         }
                     }
 
@@ -2503,8 +2508,7 @@ impl VM {
 
                         #[cfg(debug_assertions)]
                         {
-                            self.debug_func_name =
-                                program.functions[frame.func_idx as usize].name.clone();
+                            self.debug_func_name.clone_from(&program.functions[frame.func_idx as usize].name);
                         }
                     }
 
