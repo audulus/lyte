@@ -81,6 +81,10 @@ cargo fuzz run differential
 cargo fuzz run checker_soundness
 ```
 
+In CI, `.github/workflows/fuzz.yml` fuzzes every target nightly and on pushes
+to main, but never on pull requests; PRs instead replay its corpus and the
+crash inputs in `fuzz/regressions/` (see `fuzz/README.md`).
+
 `--checked` runs a program on the VM in checked mode from the CLI (whatever
 `--backend` says); golden tests for it are in `tests/cases/checked/`.
 

@@ -39,3 +39,19 @@ Useful flags:
 ```
 cargo +nightly fuzz run compile_jit -- -max_total_time=120 -max_len=256
 ```
+
+## CI
+
+Fuzzing in CI is split in two:
+
+- **Fuzz** (`.github/workflows/fuzz.yml`) fuzzes every target for 5 minutes
+  nightly, on every push to main, and on demand (Actions -> Fuzz -> Run
+  workflow, which takes the number of seconds). It never runs on pull
+  requests, so it never fails one. It keeps each target's corpus in the
+  Actions cache between runs, and uploads crashing inputs as
+  `fuzz-artifacts-<target>`.
+- **fuzz-replay** (a job in `.github/workflows/rust.yml`) runs on every push
+  and pull request. It doesn't fuzz: it runs every input in that corpus and in
+  `fuzz/regressions/` once (`-- -runs=0`), so it gives the same answer on
+  every run. See `regressions/README.md` for turning a crash into a
+  regression input.

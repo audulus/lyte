@@ -1,0 +1,144 @@
+name: Fuzz
+
+# Exploratory fuzzing, kept out of the Rust workflow on purpose so it never
+# fails a pull request. Fuzzing is random: a run can find a bug that predates
+# the commit under test, and a rerun may not find it again, so as a PR check
+# it would go red on changes that have nothing to do with the bug. PRs get a
+# repeatable check instead: the fuzz-replay job in rust.yml replays the corpus
+# this workflow builds up, plus the crashes checked into fuzz/regressions/.
+#
+# When this workflow fails, download the fuzz-artifacts-<target> artifact,
+# reproduce with `cargo +nightly fuzz run <target> <file>`, open an issue, and
+# once it's fixed add the (minimized) input under fuzz/regressions/<target>/.
+#
+# The corpus of each target is kept in the Actions cache: restored from the
+# newest saved entry, grown by the run, and saved under a new key (cache
+# entries can't be overwritten). Only runs on main save, so PR replays only
+# ever see inputs main has run.
+
+on:
+  schedule:
+    - cron: '17 7 * * *'  # nightly
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: 'Seconds to fuzz each target'
+        required: false
+        default: '300'
+
+# One run at a time; a push that lands mid-run queues behind it.
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  FUZZ_SECONDS: ${{ inputs.seconds || '300' }}
+
+jobs:
+  fuzz:
+
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - lexer
+          - parser
+          - checker
+          - checker_soundness
+          - compile_jit
+          - compile_vm
+          - differential
+          - optimizer
+          - packing
+
+    steps:
+    - uses: actions/checkout@v5
+    - name: Install nightly toolchain
+      run: rustup toolchain install nightly --profile minimal
+    - name: Cache Rust dependencies and cargo-fuzz
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: fuzz -> target
+        shared-key: fuzz
+        # Every matrix job builds the same thing; let one of them save it.
+        save-if: ${{ github.ref == 'refs/heads/main' && matrix.target == 'lexer' }}
+    - name: Install cargo-fuzz
+      run: cargo +nightly install cargo-fuzz --locked
+    - name: Restore corpus
+      uses: actions/cache/restore@v4
+      with:
+        path: fuzz/corpus/${{ matrix.target }}
+        key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: fuzz-corpus-${{ matrix.target }}-
+    - name: Fuzz ${{ matrix.target }}
+      run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=$FUZZ_SECONDS
+    - name: Save corpus
+      if: always() && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v4
+      with:
+        path: fuzz/corpus/${{ matrix.target }}
+        key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+    - name: List fuzz artifacts on failure
+      if: failure()
+      run: find fuzz/artifacts -type f -print || true
+    - name: Upload fuzz artifacts on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: fuzz-artifacts-${{ matrix.target }}
+        path: fuzz/artifacts/
+        if-no-files-found: ignore
+        retention-days: 14
+
+  differential-llvm:
+
+    runs-on: ubuntu-24.04  # apt.llvm.org has no clang-19 for newer Ubuntu releases
+
+    env:
+      LLVM_SYS_191_PREFIX: /usr/lib/llvm-19
+      LIBRARY_PATH: /usr/lib/llvm-19/lib
+
+    steps:
+    - uses: actions/checkout@v5
+    - name: Install LLVM 19
+      run: ci/apt-install-llvm.sh llvm-19-dev libpolly-19-dev libzstd-dev
+    - name: Install nightly toolchain
+      run: rustup toolchain install nightly --profile minimal
+    - name: Cache Rust dependencies and cargo-fuzz
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: fuzz -> target
+        shared-key: fuzz-llvm
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Install cargo-fuzz
+      run: cargo +nightly install cargo-fuzz --locked
+    - name: Restore corpus
+      uses: actions/cache/restore@v4
+      with:
+        path: fuzz/corpus/differential
+        key: fuzz-corpus-differential-llvm-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: fuzz-corpus-differential-llvm-
+    - name: Differential fuzz JIT vs VM vs LLVM
+      run: cargo +nightly fuzz run differential --features llvm -- -max_total_time=$FUZZ_SECONDS
+    - name: Save corpus
+      if: always() && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v4
+      with:
+        path: fuzz/corpus/differential
+        key: fuzz-corpus-differential-llvm-${{ github.run_id }}-${{ github.run_attempt }}
+    - name: List fuzz artifacts on failure
+      if: failure()
+      run: find fuzz/artifacts -type f -print || true
+    - name: Upload fuzz artifacts on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: fuzz-artifacts-differential-llvm
+        path: fuzz/artifacts/
+        if-no-files-found: ignore
+        retention-days: 14
