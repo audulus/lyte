@@ -1,17 +1,19 @@
 // args: --dynamic-checks
 // skip-backend: vm
 // skip-backend: asm
-// A lambda that captures a reference parameter keeps every check: `p`
-// aliases the global `G`, which `bump` writes before calling the lambda, so
-// `a[p]` is out of bounds even though `p < 4` was tested. (The VM backends
-// can't capture a reference parameter yet.)
+// A lambda that captures a reference parameter can't trust what's known
+// about it where it's defined: `p` aliases the global `G`, which `bump`
+// writes before calling the lambda, so `a[p]` is out of bounds even though
+// `p < 4` was tested. The safety checker can't prove it, so it keeps its
+// dynamic check (#173). (The VM backends can't capture a reference
+// parameter yet.)
 //
 // expected exit status: 3
 // expected stdout:
 // compilation successful
 //
 // expected stderr:
-// trap: index out of bounds at ../tests/cases/traps/lambda_index_ref_param.lyte:26:25
+// trap: index out of bounds at ../tests/cases/traps/lambda_index_ref_param.lyte:28:25
 
 var G: i32
 var a: [i32; 4]
