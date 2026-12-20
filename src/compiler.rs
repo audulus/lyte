@@ -2123,22 +2123,6 @@ impl Compiler {
         })
     }
 
-    /// Run the code using the stack VM interpreter.
-    pub fn run_stack(&mut self) -> Result<i64, String> {
-        with_compiler_stack(|| {
-            let program = self.compile_stack()?;
-            if program.entry_points.is_empty() {
-                return Err(self.no_entry_point_error());
-            }
-            let mut vm = crate::stack_vm::StackVM::new();
-            let result = vm.run(&program);
-            match vm.error {
-                Some(err) => Err(err.to_string()),
-                None => Ok(result),
-            }
-        })
-    }
-
     /// Run the code using the VM interpreter.
     pub fn run_vm(&mut self) -> Result<i64, String> {
         with_compiler_stack(|| {
