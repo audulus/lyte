@@ -388,7 +388,9 @@ fn run(args: Args) -> i32 {
                 eprintln!("compile: {:.0}µs", compile_elapsed.as_micros());
             }
             let start = Instant::now();
-            compiler.run();
+            if !compiler.run() {
+                return EXIT_COMPILE_ERROR;
+            }
             trapped |= compiler.last_trap.is_some();
             let elapsed = start.elapsed();
             if args.timing {
@@ -418,7 +420,10 @@ fn run(args: Args) -> i32 {
             } else {
                 #[cfg(feature = "cranelift")]
                 {
-                    let _ = compiler.jit();
+                    if let Err(e) = compiler.jit() {
+                        eprintln!("compilation error: {}", e);
+                        return EXIT_COMPILE_ERROR;
+                    }
                 }
             }
         }

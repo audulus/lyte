@@ -1985,8 +1985,10 @@ impl Compiler {
         })
     }
 
+    /// Compile with Cranelift and run. Returns false if compilation failed
+    /// (the error is printed); a trap is in `last_trap`.
     #[cfg(feature = "cranelift")]
-    pub fn run(&mut self) {
+    pub fn run(&mut self) -> bool {
         self.last_trap = None;
         with_compiler_stack(|| {
             let r = self.jit();
@@ -2018,8 +2020,12 @@ impl Compiler {
                     eprintln!("trap: {}", text);
                 }
                 jit.free_memory();
+                true
             } else if let Err(e) = r {
                 eprintln!("compilation error: {}", e);
+                false
+            } else {
+                false
             }
         })
     }
