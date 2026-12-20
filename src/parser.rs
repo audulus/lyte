@@ -1070,15 +1070,23 @@ fn parse_atom(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -
 
             let mut tup = vec![];
             loop {
+                let start = cx.lex.i;
                 let rr = parse_lambda(arena, typevars, cx);
                 tup.push(rr);
                 if cx.lex.tok == Token::Rparen || cx.lex.tok == Token::End {
+                    cx.next();
+                    break;
+                }
+                if cx.lex.i == start {
+                    // The element consumed nothing: the current token
+                    // belongs to an enclosing construct (say a `}` left
+                    // after the nesting limit skipped this element).
+                    // Looping would report the same error forever.
+                    expect(Token::Rparen, cx);
                     break;
                 }
                 expect(Token::Comma, cx);
             }
-
-            cx.next();
 
             if tup.len() > 1 {
                 let e = Expr::Tuple(tup);
@@ -2199,6 +2207,32 @@ mod tests {
     #[test]
     fn round_trip_const_with_array() {
         assert_round_trip("const N = 10\nfn fill(a: [i32; 10]) → i32 {\n    a[0]\n}");
+    }
+
+    #[test]
+    fn tuple_stops_at_enclosing_bracket_past_nesting_limit() {
+        // Past the nesting limit, an element of `(` that starts at the
+        // enclosing block's `}` is skipped without consuming anything. The
+        // tuple loop used to report "expected Comma" forever there
+        // (fuzz/regressions/parser/tuple-past-nesting-limit).
+        // The `(` opens level MAX_NESTING_DEPTH + 1 (counting f's braces),
+        // so its element is the first thing past the limit.
+        let depth = MAX_NESTING_DEPTH as usize;
+        let src = format!("fn f() {}({}", "{".repeat(depth), "}".repeat(depth));
+        // The parser recurses once per level: give it the large stack the
+        // compiler entry points do.
+        let errors = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut errors = vec![];
+                parse_program_str(&src, &mut errors);
+                errors
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(!errors.is_empty());
+        assert!(errors.len() < 10, "{} errors: {:?}", errors.len(), &errors[..10]);
     }
 
     #[test]
