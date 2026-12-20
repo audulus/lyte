@@ -829,6 +829,48 @@ pub enum Opcode {
         site: u32,
     },
 
+    // Checked twins of the indexing ops: they trap with "index out of
+    // bounds" unless `0 <= index < len` (the index read as a signed 64-bit
+    // value), comparing inside the op instead of in a separate `CheckIndex`.
+    // `site` as for `CheckIndex`.
+
+    /// `SliceLoad32`, checked against the slice's length.
+    SliceLoad32Checked {
+        dst: Reg,
+        slice: Reg,
+        index: Reg,
+        site: u32,
+    },
+
+    /// `SliceStore32`, checked against the slice's length.
+    SliceStore32Checked {
+        slice: Reg,
+        index: Reg,
+        src: Reg,
+        site: u32,
+    },
+
+    /// dst = base + index * elem_size, for the fixed-size array of `len`
+    /// elements at `base`.
+    ArrayIndexAddrChecked {
+        dst: Reg,
+        base: Reg,
+        index: Reg,
+        len: u32,
+        elem_size: u16,
+        site: u32,
+    },
+
+    /// dst = slice.data + index * elem_size, checked against the slice's
+    /// length.
+    SliceIndexAddrChecked {
+        dst: Reg,
+        slice: Reg,
+        index: Reg,
+        elem_size: u32,
+        site: u32,
+    },
+
     // ============ Math Builtins ============
     /// Unary f32 math: dst = op(src)
     SinF32 {
@@ -1224,9 +1266,12 @@ impl Opcode {
             | Opcode::MinF64 { dst, .. }
             | Opcode::MaxF64 { dst, .. }
             | Opcode::LoadSlot32 { dst, .. }
-            | Opcode::SliceLoad32 { dst, .. } => Some(*dst),
+            | Opcode::SliceLoad32 { dst, .. }
+            | Opcode::SliceLoad32Checked { dst, .. }
+            | Opcode::ArrayIndexAddrChecked { dst, .. }
+            | Opcode::SliceIndexAddrChecked { dst, .. } => Some(*dst),
 
-            Opcode::SliceStore32 { .. } => None,
+            Opcode::SliceStore32 { .. } | Opcode::SliceStore32Checked { .. } => None,
 
             // Call/CallIndirect/CallClosure/CallExtern implicitly define r0 (return value register).
             Opcode::Call { .. }
@@ -1405,6 +1450,9 @@ impl Opcode {
             | Opcode::MaxF64 { dst, .. }
             | Opcode::LoadSlot32 { dst, .. }
             | Opcode::SliceLoad32 { dst, .. }
+            | Opcode::SliceLoad32Checked { dst, .. }
+            | Opcode::ArrayIndexAddrChecked { dst, .. }
+            | Opcode::SliceIndexAddrChecked { dst, .. }
             | Opcode::GetClosurePtr { dst } => {
                 *dst = new_dst;
                 true
@@ -1620,10 +1668,16 @@ impl Opcode {
 
             Opcode::StoreSlot32 { src, .. } => *src == reg,
 
-            Opcode::SliceLoad32 { slice, index, .. } => *slice == reg || *index == reg,
-            Opcode::SliceStore32 { slice, index, src } => {
-                *slice == reg || *index == reg || *src == reg
-            }
+            Opcode::SliceLoad32 { slice, index, .. }
+            | Opcode::SliceLoad32Checked { slice, index, .. }
+            | Opcode::SliceIndexAddrChecked { slice, index, .. }
+            | Opcode::ArrayIndexAddrChecked {
+                base: slice, index, ..
+            } => *slice == reg || *index == reg,
+            Opcode::SliceStore32 { slice, index, src }
+            | Opcode::SliceStore32Checked {
+                slice, index, src, ..
+            } => *slice == reg || *index == reg || *src == reg,
         }
     }
 
@@ -1965,7 +2019,12 @@ impl Opcode {
                     }
                 }
             }
-            Opcode::SliceLoad32 { slice, index, .. } => {
+            Opcode::SliceLoad32 { slice, index, .. }
+            | Opcode::SliceLoad32Checked { slice, index, .. }
+            | Opcode::SliceIndexAddrChecked { slice, index, .. }
+            | Opcode::ArrayIndexAddrChecked {
+                base: slice, index, ..
+            } => {
                 if *slice == old {
                     *slice = new;
                 }
@@ -1973,7 +2032,10 @@ impl Opcode {
                     *index = new;
                 }
             }
-            Opcode::SliceStore32 { slice, index, src } => {
+            Opcode::SliceStore32 { slice, index, src }
+            | Opcode::SliceStore32Checked {
+                slice, index, src, ..
+            } => {
                 if *slice == old {
                     *slice = new;
                 }
@@ -2287,11 +2349,19 @@ impl Opcode {
                 f(*b);
             }
             Opcode::StoreSlot32 { src, .. } => f(*src),
-            Opcode::SliceLoad32 { slice, index, .. } => {
+            Opcode::SliceLoad32 { slice, index, .. }
+            | Opcode::SliceLoad32Checked { slice, index, .. }
+            | Opcode::SliceIndexAddrChecked { slice, index, .. }
+            | Opcode::ArrayIndexAddrChecked {
+                base: slice, index, ..
+            } => {
                 f(*slice);
                 f(*index);
             }
-            Opcode::SliceStore32 { slice, index, src } => {
+            Opcode::SliceStore32 { slice, index, src }
+            | Opcode::SliceStore32Checked {
+                slice, index, src, ..
+            } => {
                 f(*slice);
                 f(*index);
                 f(*src);
@@ -2614,12 +2684,27 @@ impl Opcode {
             Opcode::StoreSlot32 { src, .. } => {
                 *src = map[*src as usize];
             }
-            Opcode::SliceLoad32 { dst, slice, index } => {
+            Opcode::SliceLoad32 { dst, slice, index }
+            | Opcode::SliceLoad32Checked {
+                dst, slice, index, ..
+            }
+            | Opcode::SliceIndexAddrChecked {
+                dst, slice, index, ..
+            }
+            | Opcode::ArrayIndexAddrChecked {
+                dst,
+                base: slice,
+                index,
+                ..
+            } => {
                 *dst = map[*dst as usize];
                 *slice = map[*slice as usize];
                 *index = map[*index as usize];
             }
-            Opcode::SliceStore32 { slice, index, src } => {
+            Opcode::SliceStore32 { slice, index, src }
+            | Opcode::SliceStore32Checked {
+                slice, index, src, ..
+            } => {
                 *slice = map[*slice as usize];
                 *index = map[*index as usize];
                 *src = map[*src as usize];

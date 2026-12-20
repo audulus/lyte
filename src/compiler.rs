@@ -2271,12 +2271,24 @@ mod tests {
         compiler.compile_stack().expect("stack compile failed");
     }
 
-    /// Counts the checked-mode opcodes in a VM program.
+    /// Counts the index checks (`CheckIndex` and the checked index ops) and
+    /// divisor checks in a VM program.
     fn count_checks(program: &VMProgram) -> (usize, usize) {
         use crate::opcode::Opcode;
         let ops = || program.functions.iter().flat_map(|f| &f.code);
         (
-            ops().filter(|op| matches!(op, Opcode::CheckIndex { .. })).count(),
+            ops()
+                .filter(|op| {
+                    matches!(
+                        op,
+                        Opcode::CheckIndex { .. }
+                            | Opcode::SliceLoad32Checked { .. }
+                            | Opcode::SliceStore32Checked { .. }
+                            | Opcode::ArrayIndexAddrChecked { .. }
+                            | Opcode::SliceIndexAddrChecked { .. }
+                    )
+                })
+                .count(),
             ops().filter(|op| matches!(op, Opcode::CheckNonZero { .. })).count(),
         )
     }
