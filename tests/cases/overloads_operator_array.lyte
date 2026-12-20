@@ -1,0 +1,82 @@
+// Operator overloads on array, tuple and slice operands call the overload
+// rather than compiling as a builtin op (#192).
+//
+// expected stdout:
+// compilation successful
+// 6
+// 4
+// 13
+// 22
+// 8
+// 10
+// 3
+// 6
+// 4
+// 6
+// 7
+
+__add(a: [i32; 4], b: [i32; 4]) → i32 { return a[0] + b[0] }
+
+__sub(a: [i32; 3], b: [i32; 3]) → [i32; 3] {
+    var r: [i32; 3]
+    for i in 0 .. 3 {
+        r[i] = a[i] - b[i]
+    }
+    r
+}
+
+__mul(a: [i32; 2], k: i32) → [i32; 2] {
+    var r: [i32; 2]
+    r[0] = a[0] * k
+    r[1] = a[1] * k
+    r
+}
+
+__mul(k: i32, a: [i32; 2]) → [i32; 2] {
+    a * k
+}
+
+__add(a: (i32, i32), b: (i32, i32)) → (i32, i32) {
+    (a.0 + b.0, a.1 + b.1)
+}
+
+__or(a: [i32], b: [i32]) → i32 {
+    a.len + b.len
+}
+
+main {
+    var x: [i32; 4]
+    x[0] = 3
+    print(x + x)
+
+    var a: [i32; 3]
+    var b: [i32; 3]
+    for i in 0 .. 3 {
+        a[i] = 10 * (i + 1)
+        b[i] = 6 + i
+    }
+    let d = a - b
+    print(d[0])
+    print(d[1])
+    print(d[2])
+
+    var v: [i32; 2]
+    v[0] = 4
+    v[1] = 5
+    let w = v * 2
+    print(w[0])
+    print(w[1])
+    let u = 3 * [1, 2]
+    print(u[0])
+    print(u[1])
+
+    let t = (1, 2) + (3, 4)
+    print(t.0)
+    print(t.1)
+
+    print(fslices(x, a))
+}
+
+fslices(p: [i32], q: [i32]) → i32 {
+    p | q
+}
