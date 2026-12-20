@@ -1,0 +1,20 @@
+// args: --dynamic-checks --entry run
+// With dynamic checks, an entry point that takes parameters checks its
+// `require` clauses on entry: the host passes the arguments, so no call in
+// the program proves them. The CLI calls `run` with i = 0, which breaks
+// `i >= 1`, so it traps before `a[i - 1]`, whose proof assumes the clause.
+//
+// expected stdout:
+// compilation successful
+//
+// expected stderr:
+// trap: require clause failed at ../tests/cases/traps/require_entry_point.lyte:15:11
+
+run(i: i32)
+require i <= 4
+require i >= 1
+{
+    var a: [i32; 4]
+    a[i - 1] = 1
+    print(a[0])
+}
