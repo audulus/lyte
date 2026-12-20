@@ -68,7 +68,8 @@ The option is exposed as:
 - `--dynamic-checks` on the CLI
 - a compile option in the FFI / Swift API, so Audulus can choose per script
   (or per patch)
-- possibly a per-script pragma, so the choice travels with the source
+- an `@dynamic_checks` directive at the top of a script, so the choice
+  travels with the source (see "Per-script opt-in as built" below)
 
 In dynamic mode the checker still runs, but only as an optimizer: its proofs
 remove checks, and its failures become hints. It is never skipped, because
@@ -293,9 +294,9 @@ these back to the default mode's times.
   `require` clauses too, until step 5). f32x4 lane indices also stay errors,
   since they never get runtime checks.
 - **Output.** The CLI doesn't print hints. The LSP shows them as hints
-  ("checked at runtime: ..."), but it never turns dynamic mode on yet, so
-  it shows none until there's a per-script setting (see the open
-  questions).
+  ("checked at runtime: ..."). It has no host setting, so it shows them
+  for scripts with the `@dynamic_checks` directive (see "Per-script opt-in
+  as built").
 - **Tests.** The trap tests now use plain unproven indices, with no
   `assume`: they compile only in dynamic mode, and each bad index traps. A
   unit test checks that an unproven index is a hint in dynamic mode and an
@@ -455,13 +456,71 @@ sets up, so it does what it already does for `assert`:
   runs them: one overrides the hook and prints the failed check's line and
   column, the other keeps the default and aborts.
 
+## Per-script opt-in as built
+
+Issue #155. A script asks for dynamic checks itself:
+
+```
+// A delay line that relies on runtime bounds checks.
+@dynamic_checks
+
+var buf: [f32; 48000]
+...
+```
+
+- **Syntax: a directive, `@name` alone on a line.** `@` already starts a
+  macro invocation in an expression, but never a declaration, so at the top
+  level it is free and adds no keyword (`pragma` or `dynamic_checks` as
+  keywords would break existing identifiers). It reads like a Swift
+  attribute. Only `@dynamic_checks` exists so far; the parser returns
+  directives as `parser::Directives` from `parse_program_with_directives`
+  (`parse_program` drops them), so they aren't declarations and no pass
+  over `Decl` sees them.
+- **Position: before the first declaration.** Comments and blank lines may
+  come first, so golden-test headers and license comments are fine. A
+  directive after a declaration, an unknown name (`@bogus`), or anything
+  else on the directive's line is a parse error, and a misplaced directive
+  has no effect. Keeping directives at the top makes the setting visible at
+  a glance and keeps it a file-level property.
+- **Scope: the whole compile.** Files are compiled as one program, so a
+  directive in any parsed file turns dynamic checks on for all of them
+  (the CLI given a directory, the LSP with several open documents, an FFI
+  host adding several sources). Dynamic mode is sound either way (an
+  unproven index gets a check), so the cost of the wider scope is only that
+  another file's unproven indices compile with checks instead of being
+  rejected.
+- **Host interaction: OR.** `Compiler::dynamic_checks` stays the host's
+  setting (`--dynamic-checks`, `lyte_compiler_set_dynamic_checks`);
+  `Compiler::dynamic_checks_enabled()` is true if it or a directive is set,
+  and is what the checker and codegen consult. So the host can force
+  dynamic mode on, but can't refuse it: a script written for runtime checks
+  would just fail to compile otherwise. The FFI and Swift layers need no
+  change. A host that wants to refuse (say, to require statically proven
+  scripts) would need a tri-state setting (on / script's choice / off);
+  that's left open below.
+- **Not the default.** A script without the directive compiles exactly as
+  before: every unproven index is a compile error unless the host turns
+  dynamic mode on.
+- **LSP.** It runs no host setting, so the directive is what turns its
+  "checked at runtime" hints on.
+- **Tests.** `tests/cases/directives/`: `dynamic_checks_trap.lyte` (an
+  unproven index compiles with no flag and traps on every backend),
+  `dynamic_checks_missing.lyte` (the same program without the directive is
+  rejected), and parse errors for a directive after a declaration, an
+  unknown directive, and trailing tokens. Unit tests cover the parser
+  (`test_directives`), the host/script OR
+  (`dynamic_checks_directive_turns_dynamic_mode_on`) and the LSP hints
+  (`dynamic_checks_directive_turns_errors_into_hints`).
+- **Not done.** `--ast` and `Decl::pretty_print` don't print directives.
+
 ## Open questions
 
 - **What Audulus does when a node traps on the audio thread:** mute it, show
   an error badge, or retry on the next block? A trap is only better than the
   current silent zero if the user can see it.
-- **Where the option lives:** a per-script pragma (travels with the source,
-  visible to the LSP), a host setting, or both.
+- **Where the option lives:** both, as built: a host setting and the
+  `@dynamic_checks` directive, OR'd. Open: whether a host should be able to
+  refuse a script's directive (a tri-state host setting).
 - **Whether dynamic mode should ever become the default**, once there is data
   from scripts that opt in.
 - **Hoisting checks out of loops:** if a loop runs `0..n` and indexes `a[i]`,

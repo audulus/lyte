@@ -1,0 +1,23 @@
+// args: --check
+// The same program as dynamic_checks_trap.lyte without the directive: the
+// safety checker can't prove the index, so it's rejected as before.
+//
+// expected stdout:
+// ❌ ../tests/cases/directives/dynamic_checks_missing.lyte:17:5: couldn't prove index is >= 0
+//         a[i]
+//         ^
+//    known: i: no bounds known
+// ❌ ../tests/cases/directives/dynamic_checks_missing.lyte:17:5: couldn't prove index is less than array length
+//         a[i]
+//         ^
+//    known: i: no bounds known; a.len = 3
+
+get(i: i32) -> i32 {
+    let a = [1, 2, 3]
+    a[i]
+}
+
+main {
+    print(get(0))
+    print(get(0 - 1))
+}

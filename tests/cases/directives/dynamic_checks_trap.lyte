@@ -1,0 +1,23 @@
+// The `@dynamic_checks` directive turns dynamic checks on with no
+// --dynamic-checks flag: the unproven index compiles, gets a runtime check,
+// and the bad one traps.
+//
+// expected stdout:
+// compilation successful
+// 1
+//
+// expected stderr:
+// trap: index out of bounds at ../tests/cases/directives/dynamic_checks_trap.lyte:16:7
+
+@dynamic_checks
+
+get(i: i32) -> i32 {
+    let a = [1, 2, 3]
+    a[i]
+}
+
+main {
+    print(get(0))
+    print(get(0 - 1))
+    print(99)
+}
