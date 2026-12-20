@@ -1221,7 +1221,10 @@ impl<'ctx> LLVMJITState<'ctx> {
 
             // Slice parameters get noalias: the type checker enforces that no two
             // slice arguments in a call can alias (Fortran-style restrict).
-            if matches!(&*ty, crate::Type::Slice(_) | crate::Type::Reference(_)) {
+            // Reference parameters must not: a `&T` can point at a global the
+            // callee (or a lambda capturing the parameter) also writes
+            // directly, and noalias would let LLVM reuse a stale load (#177).
+            if matches!(&*ty, crate::Type::Slice(_)) {
                 let noalias = self.context.create_enum_attribute(
                     inkwell::attributes::Attribute::get_named_enum_kind_id("noalias"),
                     0,
