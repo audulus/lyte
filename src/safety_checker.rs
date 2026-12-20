@@ -3225,26 +3225,49 @@ impl SafetyChecker {
     }
 
     /// The function a call by name to `callee_expr` with `nargs` arguments
-    /// calls. Disambiguates overloads by matching the function type the type
-    /// checker recorded for the callee expression.
+    /// calls, found as the type checker found it: the one declaration of
+    /// that name and arity whose type, with fresh type variables, unifies
+    /// with the function type recorded for the callee expression. That
+    /// allows for generic instantiation and for an array passed where the
+    /// parameter is a slice, which the recorded type shows as the array.
+    ///
+    /// If no single declaration fits, `Err` holds every function of that
+    /// name and arity (possibly none): any of them may be the callee.
     fn resolve_callee<'a>(
         callee_expr: ExprID,
         nargs: usize,
         caller: &FuncDecl,
         decls: &'a DeclTable,
-    ) -> Option<&'a FuncDecl> {
+    ) -> Result<&'a FuncDecl, Vec<&'a FuncDecl>> {
         let Expr::Id(callee_name) = &caller.arena[callee_expr] else {
-            return None;
+            return Err(vec![]);
         };
-        let callee_ty = caller.types.get(callee_expr).copied();
-        decls.find(*callee_name).into_iter().find_map(|d| match d {
-            Decl::Func(f)
-                if f.params.len() == nargs && callee_ty.map_or(true, |cty| f.ty() == cty) =>
-            {
-                Some(f)
-            }
-            _ => None,
-        })
+        let candidates: Vec<&FuncDecl> = decls
+            .find(*callee_name)
+            .into_iter()
+            .filter_map(|d| match d {
+                Decl::Func(f) if f.params.len() == nargs => Some(f),
+                _ => None,
+            })
+            .collect();
+        let fits: Vec<&FuncDecl> = match caller.types.get(callee_expr).copied() {
+            Some(cty) => candidates
+                .iter()
+                .copied()
+                .filter(|f| {
+                    // Fresh variables numbered far from any the checker made,
+                    // so they can't collide with one left in `cty`.
+                    let mut next_anon = usize::MAX / 2;
+                    let fty = f.ty().fresh(&mut next_anon);
+                    unify_succeeds(cty, fty, &mut Instance::new())
+                })
+                .collect(),
+            None => candidates.clone(),
+        };
+        match fits[..] {
+            [f] => Ok(f),
+            _ => Err(candidates),
+        }
     }
 
     /// The interval of what the call `call_expr` returns, given its
@@ -3277,7 +3300,7 @@ impl SafetyChecker {
         let Some(ret_bounds) = caller.types.get(call_expr).and_then(|t| int_type_bounds(t)) else {
             return IndexInterval::default();
         };
-        let Some(callee) = Self::resolve_callee(callee_expr, args.len(), caller, decls) else {
+        let Ok(callee) = Self::resolve_callee(callee_expr, args.len(), caller, decls) else {
             return IndexInterval::default();
         };
         let ptr = callee as *const FuncDecl;
@@ -3313,9 +3336,13 @@ impl SafetyChecker {
     /// Check that all `require` clauses on the callee hold at this call site.
     /// Reports a SafetyError for any clause that cannot be proved.
     ///
-    /// Resolves the callee by name; if there are multiple overloads, picks the
-    /// one whose arity matches and whose param types match the caller's argument
-    /// types. Conservatively skips when the callee can't be uniquely resolved.
+    /// Resolves the callee as `resolve_callee` does. If it can't tell which
+    /// function is called, the clauses of every function of that name and
+    /// arity must hold. A call of a local or global holding a function value
+    /// isn't a call of a declared function, so it has none to check; nor does
+    /// an unresolved call in a generic function, which is checked again in
+    /// each of its instantiations (`Compiler::specialize`), where its types
+    /// are concrete.
     fn check_call_requires(
         &mut self,
         callee_expr: ExprID,
@@ -3324,10 +3351,32 @@ impl SafetyChecker {
         caller: &FuncDecl,
         decls: &DeclTable,
     ) {
-        let Some(callee) = Self::resolve_callee(callee_expr, args.len(), caller, decls) else {
-            return;
-        };
+        if let Expr::Id(name) = &caller.arena[callee_expr] {
+            if self.shadowed(*name) || self.global_names.contains(name) {
+                return;
+            }
+        }
+        match Self::resolve_callee(callee_expr, args.len(), caller, decls) {
+            Ok(callee) => self.check_requires_of(callee, args, call_expr, caller, decls),
+            Err(_) if !caller.typevars.is_empty() => (),
+            Err(candidates) => {
+                for callee in candidates {
+                    self.check_requires_of(callee, args, call_expr, caller, decls);
+                }
+            }
+        }
+    }
 
+    /// Check that the `require` clauses of `callee` hold at the call
+    /// `call_expr`, with arguments `args` (see `check_call_requires`).
+    fn check_requires_of(
+        &mut self,
+        callee: &FuncDecl,
+        args: &[ExprID],
+        call_expr: ExprID,
+        caller: &FuncDecl,
+        decls: &DeclTable,
+    ) {
         if callee.requires.is_empty() {
             return;
         }

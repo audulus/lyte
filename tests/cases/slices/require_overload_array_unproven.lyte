@@ -1,0 +1,24 @@
+// args: --check
+// An overloaded callee's `require` clauses are checked at a call that
+// passes an array where the parameter is a slice (#175).
+//
+// expected stdout:
+// ❌ ../tests/cases/slices/require_overload_array_unproven.lyte:23:11: couldn't prove require clause `idx < buf.len` for call to `read`
+//         print(read(a, 1000))
+//               ^
+//    known: clause `1000 < a.len`; a.len = 4
+
+read(buf: [i32], idx: i32) -> i32
+require idx >= 0
+require idx < buf.len
+{ buf[idx] }
+
+read(buf: [i32], idx: i32, s: i32) -> i32
+require idx >= 0
+require idx < buf.len
+{ buf[idx] * s }
+
+main {
+    var a: [i32; 4]
+    print(read(a, 1000))
+}

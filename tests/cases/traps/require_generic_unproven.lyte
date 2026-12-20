@@ -1,0 +1,20 @@
+// args: --dynamic-checks
+// With dynamic checks, the generic callee checks the clause the call
+// can't prove (#174), so it traps before `buf[idx]` is read.
+//
+// expected stdout:
+// compilation successful
+//
+// expected stderr:
+// trap: require clause failed at ../tests/cases/traps/require_generic_unproven.lyte:13:13
+
+get<T>(buf: [T], idx: i32) -> T
+require idx >= 0
+require idx < buf.len
+{ buf[idx] }
+
+main {
+    var a: [i32; 4]
+    var i = 7
+    print(get(a, i))
+}
