@@ -375,7 +375,8 @@ pub struct LyteProgram {
 /// it: only lyte_entry_point_call writes it, and lyte_program_get_trap reads
 /// it. Keeping the trap in the buffer, rather than in a table on the
 /// program, means the call takes no lock and allocates nothing, and a
-/// buffer's trap can't outlive it.
+/// buffer's trap can't outlive it. The trailer is one 64-bit word, written
+/// and read atomically (see `write_vm_trap`).
 #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
 fn vm_trap_trailer_offset(vm_globals_size: usize) -> usize {
     vm_globals_size.next_multiple_of(8)
@@ -384,6 +385,38 @@ fn vm_trap_trailer_offset(vm_globals_size: usize) -> usize {
 /// The size of the register VM's trap trailer.
 #[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
 const VM_TRAP_TRAILER_SIZE: usize = 8;
+
+/// Store a trap (reason, site) in the register VM's trailer at `trailer`.
+/// Reason and site go in one 64-bit atomic store, so a reader on another
+/// thread sees both from the same call, never a torn pair, and the store
+/// takes no lock (`AtomicU64` is lock-free on every target we build for).
+/// A trailer that isn't 8-byte aligned (only in a host's own buffer, since
+/// lyte_globals_alloc aligns to 16) falls back to a plain store.
+#[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
+unsafe fn write_vm_trap(trailer: *mut u8, reason: u32, site: Option<u32>) {
+    let word = reason as u64 | (site.map_or(0, |s| s + 1) as u64) << 32;
+    if trailer as usize % 8 == 0 {
+        (*(trailer as *const std::sync::atomic::AtomicU64))
+            .store(word, std::sync::atomic::Ordering::Release);
+    } else {
+        ptr::write_unaligned(trailer as *mut u64, word);
+    }
+}
+
+/// Load the trap `write_vm_trap` stored at `trailer`.
+#[cfg(all(not(feature = "llvm"), not(target_os = "ios")))]
+unsafe fn read_vm_trap(trailer: *const u8) -> (u32, Option<u32>) {
+    let word = if trailer as usize % 8 == 0 {
+        (*(trailer as *const std::sync::atomic::AtomicU64)).load(std::sync::atomic::Ordering::Acquire)
+    } else {
+        ptr::read_unaligned(trailer as *const u64)
+    };
+    let site = match (word >> 32) as u32 {
+        0 => None,
+        n => Some(n - 1),
+    };
+    (word as u32, site)
+}
 
 #[cfg(all(not(feature = "llvm"), target_os = "ios"))]
 pub struct LyteProgram {
@@ -793,8 +826,8 @@ pub unsafe extern "C" fn lyte_entry_point_call(
                 gs,
             );
         }
-        // Record the trap in the buffer's trailer for lyte_program_get_trap.
-        // Two plain stores: no lock, no allocation.
+        // Record the trap in the buffer's trailer for lyte_program_get_trap:
+        // one atomic store, no lock, no allocation.
         let vm = &program.vm;
         let reason = match vm.trap {
             None if vm.cancelled => crate::cancel::TRAP_CANCELLED,
@@ -806,9 +839,7 @@ pub unsafe extern "C" fn lyte_entry_point_call(
         } else {
             vm.trap_site
         };
-        let trailer = globals.add(vm_trap_trailer_offset(gs));
-        ptr::write_unaligned(trailer as *mut u32, reason);
-        ptr::write_unaligned(trailer.add(4) as *mut u32, site.map_or(0, |s| s + 1));
+        write_vm_trap(globals.add(vm_trap_trailer_offset(gs)), reason, site);
         result = reason == crate::cancel::TRAP_NONE;
     }
 
@@ -894,13 +925,9 @@ unsafe fn last_trap(program: &LyteProgram, globals: *const u8) -> Option<(u32, O
         if globals.is_null() {
             return None;
         }
-        let trailer = globals.add(vm_trap_trailer_offset(program.vm_globals_size));
-        let reason = ptr::read_unaligned(trailer as *const u32);
-        let site = match ptr::read_unaligned(trailer.add(4) as *const u32) {
-            0 => None,
-            n => Some(n - 1),
-        };
-        Some((reason, site))
+        Some(read_vm_trap(
+            globals.add(vm_trap_trailer_offset(program.vm_globals_size)),
+        ))
     }
     #[cfg(any(feature = "llvm", target_os = "ios"))]
     {
@@ -1258,6 +1285,58 @@ mod tests {
             assert_eq!((line, column), (1, 34));
             lyte_globals_free(a, size);
             lyte_globals_free(copy, size);
+            lyte_program_free(prog);
+            lyte_compiler_free(c);
+        }
+    }
+
+    /// Another thread can read a buffer's trap while calls on it run, and
+    /// sees a whole trap from one call: never one call's reason with
+    /// another's site.
+    #[test]
+    fn get_trap_on_another_thread_sees_whole_traps() {
+        unsafe {
+            let (c, prog) = compile_checked_main(
+                "get(s: [i32], i: i32) -> i32 { s[i] }\nmain {\n    var a: [i32; 2]\n    n = get(a, i)\n}\nvar i: i32\nvar n: i32\n",
+            );
+            let i_index = (0..lyte_program_get_globals_count(prog))
+                .find(|&k| CStr::from_ptr(lyte_program_get_global_name(prog, k)).to_bytes() == b"i")
+                .unwrap();
+            let i_offset = lyte_program_get_global_offset(prog, i_index);
+            let g = lyte_globals_alloc(prog);
+            let done = std::sync::atomic::AtomicBool::new(false);
+            let (prog_addr, g_addr) = (prog as usize, g as usize);
+            std::thread::scope(|scope| {
+                let reader = scope.spawn(|| {
+                    let mut seen = 0;
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        let (mut line, mut column) = (0, 0);
+                        let msg = lyte_program_get_trap(
+                            prog_addr as *const LyteProgram,
+                            g_addr as *const u8,
+                            &mut line,
+                            &mut column,
+                        );
+                        if msg.is_null() {
+                            assert_eq!((line, column), (0, 0));
+                        } else {
+                            assert_eq!(CStr::from_ptr(msg).to_bytes(), b"index out of bounds");
+                            assert_eq!((line, column), (1, 34));
+                            seen += 1;
+                        }
+                    }
+                    seen
+                });
+                for k in 0..2000 {
+                    let trap = k % 2 == 0;
+                    // `i` is only read by the call, on this thread.
+                    ptr::write_volatile(g.add(i_offset) as *mut i32, if trap { 2 } else { 0 });
+                    assert_eq!(lyte_entry_point_call(prog, 0, g), !trap);
+                }
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+                reader.join().unwrap();
+            });
+            lyte_globals_free(g, lyte_program_get_globals_size(prog));
             lyte_program_free(prog);
             lyte_compiler_free(c);
         }

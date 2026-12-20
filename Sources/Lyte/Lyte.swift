@@ -179,8 +179,8 @@ public final class Program {
     /// check's source location; otherwise they're 0. The trap is kept in the
     /// globals buffer itself, so a call on another buffer doesn't change it,
     /// a new buffer starts with none, and the next call on `globals` replaces
-    /// it. Reading it takes no lock, but read it on the thread that made the
-    /// call, or after the call has returned.
+    /// it. Neither the call nor this takes a lock, and it's safe to call from
+    /// another thread: during a call it reports the previous call's trap.
     public func lastTrap(globals: UnsafePointer<UInt8>) -> Trap? {
         var line: UInt32 = 0
         var column: UInt32 = 0

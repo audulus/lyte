@@ -110,7 +110,9 @@ LyteProgram* lyte_compiler_compile(LyteCompiler* compiler);
 /// Free a compiled program.
 void lyte_program_free(LyteProgram* program);
 
-/// Get the size in bytes of the globals buffer.
+/// Get the size in bytes of the globals buffer. It includes space the
+/// library reserves for cancellation and trap state, so it's never 0, even
+/// for a program with no globals. Allocate buffers with lyte_globals_alloc.
 size_t lyte_program_get_globals_size(const LyteProgram* program);
 
 /// Get the number of global variables.
