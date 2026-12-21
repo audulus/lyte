@@ -100,6 +100,9 @@ pub struct Checker {
     /// Nesting depth of loops (>0 means we're inside a loop).
     loop_depth: usize,
 
+    /// Size variables of the function being checked (`N` in `f<N>`).
+    size_vars: Vec<Name>,
+
     /// Return types of the enclosing functions and lambdas, innermost last.
     /// A `return` expression is constrained against the last entry.
     ret_types: Vec<TypeID>,
@@ -278,6 +281,7 @@ impl Checker {
             operator_calls: vec![],
             errors: vec![],
             loop_depth: 0,
+            size_vars: vec![],
             ret_types: vec![],
         }
     }
@@ -623,8 +627,15 @@ impl Checker {
                                 for (tv, ta) in fdecl.typevars.iter().zip(type_args.iter()) {
                                     inst.insert(mk_type(Type::Var(*tv)), *ta);
                                 }
+                                // The type arguments fill in the type
+                                // variables; size variables stay to be
+                                // inferred, so give them fresh unknowns.
+                                let ty = fdecl
+                                    .ty()
+                                    .subst(&inst)
+                                    .fresh_aux(&mut self.next_anon, &mut Instance::new());
                                 alts.push(Alt {
-                                    ty: fdecl.ty().subst(&inst),
+                                    ty,
                                     interfaces: vec![],
                                 });
                             }
@@ -1055,9 +1066,11 @@ impl Checker {
                     "array size must be an i32",
                 );
 
-                // Extract constant size when available (e.g. [0; 5]).
+                // Extract constant size when available (e.g. [0; 5]), or
+                // the function's size variable (e.g. [0; N] in f<N>).
                 let array_size = match &arena[*size] {
                     Expr::Int(n, _) => ArraySize::Known(*n as i32),
+                    Expr::Id(name) if self.size_vars.contains(name) => ArraySize::Var(*name),
                     _ => ArraySize::Known(0),
                 };
 
@@ -1306,6 +1319,7 @@ impl Checker {
             }
 
             // Size variables are available as i32 values in the body.
+            self.size_vars = func_decl.size_vars.clone();
             for &sv in &func_decl.size_vars {
                 self.vars.push(Var {
                     name: sv,

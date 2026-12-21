@@ -1,0 +1,17 @@
+// expected stdout:
+// ❌ ../tests/cases/arrays/array_too_large_generic_result.lyte:15:13: type [[f32; 1000]; 1000000] is too large (exceeds 2147483647 bytes)
+//         let b = grow(a)
+//                 ^
+
+// An oversized result type of a generic is the caller's type once N is
+// instantiated at the call (#217), so it's reported there.
+fn grow<N>(x: [f32; N]) -> [[f32; N]; 1000000] {
+    var r: [[f32; N]; 1000000]
+    r
+}
+
+main {
+    var a: [f32; 1000]
+    let b = grow(a)
+    println("ok")
+}

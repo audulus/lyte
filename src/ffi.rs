@@ -1422,13 +1422,14 @@ mod tests {
 
     #[test]
     fn post_monomorph_type_too_large_error_has_location() {
-        // The oversized type only exists once N is instantiated, so it's
-        // reported by specialize() rather than check().
+        // The oversized type only exists once N is instantiated, inside the
+        // body (the signature mentions no large type), so it's reported by
+        // specialize() rather than check().
         let msg = unsafe {
             compile_error(
-                "fn grow<N>(x: [f32; N]) -> [[f32; N]; 1000000] {\n\
+                "fn grow<N>(x: [f32; N]) -> i32 {\n\
                  \x20   var r: [[f32; N]; 1000000]\n\
-                 \x20   r\n\
+                 \x20   0\n\
                  }\n\
                  main {\n\
                  \x20   var a: [f32; 1000]\n\
@@ -1437,7 +1438,7 @@ mod tests {
             )
         };
         assert!(
-            msg.contains("test.lyte:1:") && msg.contains("[[f32; 1000]; 1000000] is too large"),
+            msg.contains("test.lyte:2:") && msg.contains("[[f32; 1000]; 1000000] is too large"),
             "unexpected error: {}",
             msg
         );
