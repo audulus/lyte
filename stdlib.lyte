@@ -56,10 +56,10 @@ mix(a: f64, b: f64, t: f64) -> f64 { a + t * (b - a) }
 // --- String functions ---
 
 println(s: [i8]) {
-    for i in 0 .. s.len {
-        if s[i] != 0 as i8 {
-            putc(s[i] as i32)
-        }
+    var i = 0
+    while i < s.len && s[i] != 0 as i8 {
+        putc(s[i] as i32)
+        i = i + 1
     }
     putc(10)
 }
@@ -76,10 +76,8 @@ strcpy(dst: [i8], src: [i8]) {
 
 strlen(s: [i8]) -> i32 {
     var n = 0
-    for i in 0 .. s.len {
-        if s[i] != 0 as i8 {
-            n = n + 1
-        }
+    while n < s.len && s[n] != 0 as i8 {
+        n = n + 1
     }
     return n
 }
@@ -290,27 +288,20 @@ sort<T>(a: [T]) where Compare<T> {
 
 // --- String functions ---
 
+// Appends src at dst's terminator and writes a new terminator after it. If dst
+// is too small, the result is truncated and fills dst with no terminator.
 strcat(dst: [i8], src: [i8]) {
+    var i = 0
+    while i < dst.len && dst[i] != 0 as i8 {
+        i = i + 1
+    }
     var j = 0
-    var copying = false
-    for i in 0 .. dst.len {
-        if copying {
-            if j >= 0 && j < src.len {
-                if src[j] != 0 as i8 {
-                    dst[i] = src[j]
-                    j = j + 1
-                }
-            }
-        } else {
-            if dst[i] == 0 as i8 {
-                copying = true
-                if j >= 0 && j < src.len {
-                    if src[j] != 0 as i8 {
-                        dst[i] = src[j]
-                        j = j + 1
-                    }
-                }
-            }
-        }
+    while i < dst.len && j < src.len && src[j] != 0 as i8 {
+        dst[i] = src[j]
+        i = i + 1
+        j = j + 1
+    }
+    if i < dst.len {
+        dst[i] = 0 as i8
     }
 }

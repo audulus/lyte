@@ -4,6 +4,8 @@
 // assert(true)
 // assert(true)
 // assert(true)
+// assert(true)
+// assert(true)
 
 main {
     // empty string
@@ -18,4 +20,14 @@ main {
     // zero-initialized array should have strlen 0
     var buf: [i8; 8]
     assert(strlen(buf) == 0)
+
+    // no terminator: the whole array counts
+    for i in 0 .. 8 {
+        buf[i] = 120 as i8
+    }
+    assert(strlen(buf) == 8)
+
+    // stale bytes after the terminator don't count
+    buf[2] = 0 as i8
+    assert(strlen(buf) == 2)
 }

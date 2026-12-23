@@ -1,0 +1,24 @@
+// expected stdout:
+// compilation successful
+// ab
+// abcd
+// end
+
+// println stops at the first zero byte, so stale bytes after the terminator are
+// not printed. An array with no terminator prints in full.
+main {
+    var buf: [i8; 8]
+    for i in 0 .. 8 {
+        buf[i] = 120 as i8
+    }
+    buf[0] = 97 as i8
+    buf[1] = 0 as i8
+    strcat(buf, "b")
+    println(buf)
+
+    var full: [i8; 4]
+    strcat(full, "abcd")
+    println(full)
+
+    println("end")
+}
