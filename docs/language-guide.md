@@ -1591,7 +1591,7 @@ With that in mind, here are the available string functions:
 
 **`println(s: [i8])`**
 
-Prints a string to the output, followed by a line break. This is the function used in the Hello World example. It steps through each character in the string and outputs it, skipping any null (zero) characters that signal the end of the string.
+Prints a string to the output, followed by a line break. This is the function used in the Hello World example. It steps through each character in the string and outputs it, stopping at the first null (zero) character, which signals the end of the string, or at the end of the array if there isn't one.
 
 ---
 
@@ -1621,7 +1621,7 @@ Copies one string (`src`) into another (`dst`). If the source is shorter than th
 
 **`strlen(s: [i8]) -> i32`**
 
-Returns the number of characters in a string, not counting any trailing zeros. In other words, it tells you how long the string is.
+Returns the number of characters in a string before the first null (zero) character, or the length of the array if there isn't one. In other words, it tells you how long the string is.
 
 ---
 

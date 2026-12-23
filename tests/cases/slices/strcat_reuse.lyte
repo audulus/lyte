@@ -1,0 +1,39 @@
+// expected stdout:
+// compilation successful
+// 97
+// 98
+// 0
+// 121
+// abcd
+// abcd
+// abcd
+
+// strcat must terminate the result even when dst holds stale bytes, leave the
+// bytes after the terminator alone, and truncate when dst is too small.
+main {
+    var dst: [i8; 8]
+    for i in 0 .. 8 {
+        dst[i] = 120 as i8
+    }
+    dst[0] = 97 as i8
+    dst[1] = 0 as i8
+    dst[3] = 121 as i8
+    strcat(dst, "b")
+    print(dst[0] as i32)
+    print(dst[1] as i32)
+    print(dst[2] as i32)
+    print(dst[3] as i32)
+
+    var small: [i8; 4]
+    strcat(small, "abcdef")
+    println(small)
+    // Already full: nothing to append to.
+    strcat(small, "z")
+    println(small)
+
+    // Exact fit, including the terminator.
+    var exact: [i8; 5]
+    strcat(exact, "ab")
+    strcat(exact, "cd")
+    println(exact)
+}
