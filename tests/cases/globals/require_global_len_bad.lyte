@@ -1,0 +1,89 @@
+// A clause about a global isn't proven from facts about a local that hides
+// it, facts that a write to the global made stale, or a weaker fact (#219).
+//
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/globals/require_global_len_bad.lyte:56:9: couldn't prove require clause `i < a.len` for call to `at`
+//             at(i)
+//             ^
+//    known: clause `i < a.len`; i ∈ [-∞, 2147483646]
+// ❌ ../tests/cases/globals/require_global_len_bad.lyte:63:9: couldn't prove require clause `i < a.len` for call to `at`
+//             at(i)
+//             ^
+//    known: clause `i < a.len`; i ∈ [-∞, 2147483646]
+// ❌ ../tests/cases/globals/require_global_len_bad.lyte:69:9: couldn't prove require clause `i < a.len` for call to `at`
+//             at(i)
+//             ^
+//    known: clause `i < a.len`; i: no bounds known
+// ❌ ../tests/cases/globals/require_global_len_bad.lyte:75:9: couldn't prove require clause `i < a.len` for call to `at`
+//             at(i)
+//             ^
+//    known: clause `i < a.len`; i ∈ [-∞, 2147483646]; i < b.len
+// ❌ ../tests/cases/globals/require_global_len_bad.lyte:81:9: couldn't prove require clause `i < a.len` for call to `at`
+//             at(2)
+//             ^
+//    known: clause `2 < a.len`
+// ❌ ../tests/cases/globals/require_global_len_bad.lyte:49:9: couldn't prove require clause `i < a.len` for call to `at`
+//             at(i)
+//             ^
+//    known: clause `i < a.len`; i ∈ [-∞, 2147483646]; i < a.len
+// ❌ ../tests/cases/globals/require_global_len_bad.lyte:87:9: couldn't prove require clause `i < n` for call to `below`
+//             below(i)
+//             ^
+//    known: clause `i < n`; i: no bounds known; i < n
+
+var a: [i32]
+var b: [i32]
+var n: i32
+
+at(i: i32) require i < a.len {}
+
+below(i: i32) require i < n {}
+
+swap {
+    a = b
+}
+
+shadowed(a: [i32], i: i32) {
+    if i < a.len {
+        at(i)
+    }
+}
+
+assigned(i: i32) {
+    if i < a.len {
+        a = b
+        at(i)
+    }
+}
+
+assigned_by_call(i: i32) {
+    if i < a.len {
+        swap()
+        at(i)
+    }
+}
+
+not_strict(i: i32) {
+    if i <= a.len {
+        at(i)
+    }
+}
+
+other_array(i: i32) {
+    if i < b.len {
+        at(i)
+    }
+}
+
+past_min_len {
+    if a.len >= 2 {
+        at(2)
+    }
+}
+
+shadowed_int(i: i32, n: i32) {
+    if i < n {
+        below(i)
+    }
+}

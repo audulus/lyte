@@ -1,0 +1,35 @@
+// A struct's own `len` field isn't a slice's length: assigning it makes
+// `i < s.len` stale, for a global and for an argument (#219).
+//
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/globals/require_len_field_bad.lyte:28:9: couldn't prove require clause `i < s.len` for call to `at`
+//             at(i)
+//             ^
+//    known: clause `i < s.len`; i ∈ [-∞, 2147483646]; i < s.len
+// ❌ ../tests/cases/globals/require_len_field_bad.lyte:33:9: couldn't prove require clause `i < t.len` for call to `at_arg`
+//             at_arg(t, i)
+//             ^
+//    known: clause `i < t.len`; i ∈ [-∞, 2147483646]; i < t.len
+
+struct S {
+    len: i32
+}
+
+var s: S
+
+at(i: i32) require i < s.len {}
+
+at_arg(t: S, i: i32) require i < t.len {}
+
+process(i: i32) {
+    if i < s.len {
+        s.len = 0
+        at(i)
+    }
+    var t: S
+    if i < t.len {
+        t.len = 0
+        at_arg(t, i)
+    }
+}
