@@ -81,6 +81,17 @@ pub enum Constraint {
     /// Equality. The optional string is a human-readable hint for error messages.
     Equal(TypeID, TypeID, Loc, Option<String>),
 
+    /// The first type is a function called with the arguments, and giving the
+    /// result, of the second. Like `Equal`, but a value may be passed for a
+    /// reference parameter.
+    Call(TypeID, TypeID, Loc, Option<String>),
+
+    /// An unannotated lambda parameter: the type it has in the lambda's
+    /// signature, and the type its name has in the body. They are the same,
+    /// unless the lambda is used where a function taking a reference is
+    /// expected. Then the first is `&T` and the second is `T`.
+    LambdaParam(TypeID, TypeID, Loc),
+
     /// Function overloads, enum leading dot syntax.
     /// The optional string is a human-readable hint (e.g. "operator `/`").
     Or(TypeID, Vec<Alt>, Loc, Option<String>),
@@ -97,7 +108,9 @@ impl Constraint {
     /// resolved disjuctions?
     pub fn solved(&self, inst: &Instance) -> bool {
         match self {
-            Constraint::Equal(a, b, _, _) => a.solved_inst(inst) && b.solved_inst(inst),
+            Constraint::Equal(a, b, _, _)
+            | Constraint::Call(a, b, _, _)
+            | Constraint::LambdaParam(a, b, _) => a.solved_inst(inst) && b.solved_inst(inst),
             Constraint::Or(t, alts, _, _) => {
                 t.solved_inst(inst) && alts.iter().len() == 1 && alts[0].ty.solved_inst(inst)
             }
@@ -111,7 +124,9 @@ impl Constraint {
     /// Returns source code location of the constraint.
     pub fn loc(&self) -> Loc {
         match self {
-            Constraint::Equal(_, _, loc, _) => *loc,
+            Constraint::Equal(_, _, loc, _)
+            | Constraint::Call(_, _, loc, _)
+            | Constraint::LambdaParam(_, _, loc) => *loc,
             Constraint::Or(_, _, loc, _) => *loc,
             Constraint::Field(_, _, _, loc) => *loc,
             Constraint::ArrayOf(_, _, loc) => *loc,
@@ -121,7 +136,9 @@ impl Constraint {
     /// Returns a pretty-printed string for the constraint.
     pub fn pretty(&self, inst: &Instance) -> String {
         match self {
-            Constraint::Equal(a, b, _, _) => {
+            Constraint::Equal(a, b, _, _)
+            | Constraint::Call(a, b, _, _)
+            | Constraint::LambdaParam(a, b, _) => {
                 format!("{} == {}", a.subst(inst), b.subst(inst))
             }
             Constraint::Or(a, alts, _, hint) => {
@@ -154,6 +171,12 @@ impl Constraint {
         match self {
             Constraint::Equal(a, b, loc, _) => {
                 println!("Equal({:?}, {:?}, {:?})", a.subst(inst), b.subst(inst), loc)
+            }
+            Constraint::Call(a, b, loc, _) => {
+                println!("Call({:?}, {:?}, {:?})", a.subst(inst), b.subst(inst), loc)
+            }
+            Constraint::LambdaParam(a, b, loc) => {
+                println!("LambdaParam({:?}, {:?}, {:?})", a.subst(inst), b.subst(inst), loc)
             }
             Constraint::Or(a, alts, loc, _) => println!(
                 "Or({:?}, {:?}, {:?})",
@@ -190,6 +213,13 @@ fn format_equality_error(
 ) -> String {
     let a_resolved = a.subst(instance);
     let b_resolved = b.subst(instance);
+
+    // An unknown can only fail to unify with a type that contains it.
+    for (var, ty) in [(a_resolved, b_resolved), (b_resolved, a_resolved)] {
+        if matches!(&*var, Type::Anon(_)) && occurs(var, ty, instance) {
+            return format!("recursive type: {} would have to contain itself as {}", var, ty);
+        }
+    }
 
     // Detect function arity mismatch: (T1, T2, ...) → R vs (U1, ...) → S
     if let (Type::Func(a_args, _), Type::Func(b_args, _)) = (&*a_resolved, &*b_resolved) {
@@ -247,13 +277,68 @@ fn solve_as_equal(
     instance: &mut Instance,
     errors: &mut Vec<TypeError>,
 ) {
-    if !unify(a, b, instance) {
+    if !unify_values(a, b, instance) {
         errors.push(TypeError {
             location: loc,
             message: format_equality_error(a, b, &None, instance),
         });
     }
     *constraint = Constraint::Equal(a, b, loc, None);
+}
+
+/// Relate a lambda parameter's type in the signature, `sig`, to the type its
+/// name has in the body, `value`, once something has decided the signature.
+fn solve_lambda_param(
+    sig: TypeID,
+    value: TypeID,
+    loc: Loc,
+    instance: &mut Instance,
+    errors: &mut Vec<TypeError>,
+) {
+    let found = find(sig, instance);
+    if matches!(&*found, Type::Anon(_)) {
+        // Not decided yet. See `default_lambda_params`.
+        return;
+    }
+
+    let by_ref = matches!(&*found, Type::Reference(_));
+    let target = strip_references(found, instance);
+    let mut ok = unify_values(target, value, instance);
+
+    // `unify` relates `[T; N]` and `[T]`, but the parameter has only one
+    // representation. The body was compiled against `value`, so the signature
+    // follows it. A callback's caller passes the array itself by reference,
+    // though, so there the two must really agree.
+    if ok && target.subst(instance) != value.subst(instance) {
+        if by_ref {
+            ok = false;
+        } else {
+            instance.insert(sig, value);
+        }
+    }
+
+    if !ok {
+        errors.push(TypeError {
+            location: loc,
+            message: format_equality_error(target, value, &None, instance),
+        });
+    }
+}
+
+/// Nothing says whether these lambda parameters are references, so they
+/// aren't: give each the type its body uses. Returns whether that decided
+/// anything.
+fn default_lambda_params(constraints: &[Constraint], instance: &mut Instance) -> bool {
+    let mut changed = false;
+    for constraint in constraints {
+        if let Constraint::LambdaParam(sig, value, _) = constraint {
+            let sig = find(*sig, instance);
+            if matches!(&*sig, Type::Anon(_)) && sig != find(*value, instance) {
+                changed |= unify_values(sig, *value, instance);
+            }
+        }
+    }
+    changed
 }
 
 pub fn iterate_solver(
@@ -265,12 +350,23 @@ pub fn iterate_solver(
     for constraint in constraints {
         match constraint {
             Constraint::Equal(a, b, loc, hint) => {
-                if !unify(*a, *b, instance) {
+                if !unify_values(*a, *b, instance) {
                     errors.push(TypeError {
                         location: *loc,
                         message: format_equality_error(*a, *b, hint, instance),
                     });
                 }
+            }
+            Constraint::Call(callee, call, loc, hint) => {
+                if !unify(*callee, *call, instance) {
+                    errors.push(TypeError {
+                        location: *loc,
+                        message: format_equality_error(*callee, *call, hint, instance),
+                    });
+                }
+            }
+            Constraint::LambdaParam(sig, value, loc) => {
+                solve_lambda_param(*sig, *value, *loc, instance, errors);
             }
             Constraint::Or(t, alts, loc, hint) => {
                 let alts_clone = alts.clone();
@@ -492,6 +588,10 @@ pub fn solved_constraints(
                 continue;
             }
         }
+        // Whatever uses the lambda is reported instead.
+        if let Constraint::LambdaParam(..) = c {
+            continue;
+        }
         if !c.solved(instance) {
             errors.push(TypeError {
                 location: c.loc(),
@@ -525,8 +625,11 @@ pub fn solve_constraints(
         iterate_solver(constraints, instance, decls, &mut errors);
 
         if h == constraints_hash(constraints) && *instance == old_instance {
-            // No more progress.
-            break;
+            // No more progress, except by assuming lambda parameters are
+            // passed by value.
+            if !default_lambda_params(constraints, instance) {
+                break;
+            }
         }
     }
 

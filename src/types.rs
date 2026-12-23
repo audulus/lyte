@@ -589,7 +589,7 @@ fn params_ty(params: &[Param]) -> TypeID {
 
 /// Look up a type in an instance, following as far as possible.
 ///
-/// There better not be cycles!
+/// There better not be cycles! `unify` never creates one (see `occurs`).
 pub fn find(id: TypeID, inst: &Instance) -> TypeID {
     let mut id = id;
     while let Some(t) = inst.get(&id) {
@@ -607,6 +607,13 @@ pub fn find(id: TypeID, inst: &Instance) -> TypeID {
 /// I think this is pretty much textbook Hindley-Milner.
 /// It's more or less what's in the dragon book.
 pub fn unify(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
+    unify_signatures(lhs, rhs, inst, &mut None)
+}
+
+/// Like `unify`, for two types that must describe the same value, rather than
+/// a callee and the arguments it is called with. A function value that takes
+/// a reference isn't interchangeable with one that takes a value.
+pub fn unify_values(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
     unify_logged(lhs, rhs, inst, &mut None)
 }
 
@@ -618,7 +625,7 @@ pub fn unify(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
 /// Instead, unify in place, record each binding, then undo them.
 pub fn unify_succeeds(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
     let mut log = Some(Vec::new());
-    let ok = unify_logged(lhs, rhs, inst, &mut log);
+    let ok = unify_signatures(lhs, rhs, inst, &mut log);
     for (key, old) in log.unwrap().into_iter().rev() {
         match old {
             Some(old) => inst.insert(key, old),
@@ -658,22 +665,110 @@ fn unify_sizes(a: &ArraySize, b: &ArraySize, inst: &mut Instance, log: &mut Unif
     }
 }
 
-fn unify_logged(lhs: TypeID, rhs: TypeID, inst: &mut Instance, log: &mut UnifyLog) -> bool {
+/// Does the type unknown `var` appear anywhere in `ty`, once the bindings in
+/// `inst` are applied? `var` must be unbound.
+///
+/// Binding an unknown to a type that contains it would describe an infinite
+/// type, and anything that expands the type (`subst`, `solved_inst`) would
+/// never finish. Check this before every binding.
+pub(crate) fn occurs(var: TypeID, ty: TypeID, inst: &Instance) -> bool {
+    let ty = find(ty, inst);
+    if ty == var {
+        return true;
+    }
+    match &*ty {
+        Type::Tuple(v) | Type::Name(_, v) => v.iter().any(|t| occurs(var, *t, inst)),
+        Type::Func(a, b) => occurs(var, *a, inst) || occurs(var, *b, inst),
+        Type::Array(a, _) | Type::Slice(a) | Type::Reference(a) => occurs(var, *a, inst),
+        _ => false,
+    }
+}
+
+/// Bind the unbound unknown `var` to `ty`, a different type. Returns false if
+/// that would make `var` contain itself.
+fn unify_unknown(var: TypeID, ty: TypeID, inst: &mut Instance, log: &mut UnifyLog) -> bool {
+    if occurs(var, ty, inst) {
+        return false;
+    }
+    bind(var, ty, inst, log);
+    true
+}
+
+/// Unify two whole types. When both are functions, one is usually a callee
+/// and the other is made of a call's argument types, so match the parameters
+/// as arguments (see `unify_arg`).
+///
+/// Functions nested deeper, such as a lambda passed as an argument, are left
+/// to `unify_logged`: an untyped lambda used as a `(&T) -> U` callback does
+/// take a reference, so its parameter must be inferred as one.
+fn unify_signatures(lhs: TypeID, rhs: TypeID, inst: &mut Instance, log: &mut UnifyLog) -> bool {
     let lhs = find(lhs, inst);
     let rhs = find(rhs, inst);
 
+    if let (Type::Func(a, b), Type::Func(c, d)) = (&*lhs, &*rhs) {
+        let a = find(*a, inst);
+        let c = find(*c, inst);
+        if let (Type::Tuple(v0), Type::Tuple(v1)) = (&*a, &*c) {
+            return v0.len() == v1.len()
+                && v0.iter().zip(v1).all(|(x, y)| unify_arg(*x, *y, inst, log))
+                && unify_logged(*b, *d, inst, log);
+        }
+    }
+
+    unify_found(lhs, rhs, inst, log)
+}
+
+/// Unify a parameter with the argument passed for it, in either order.
+///
+/// Passing a variable by reference says what the variable holds, not that it
+/// is itself a reference. So an unknown matched with `&T` is a `T`.
+fn unify_arg(a: TypeID, b: TypeID, inst: &mut Instance, log: &mut UnifyLog) -> bool {
+    let mut a = find(a, inst);
+    let mut b = find(b, inst);
+    if matches!(&*a, Type::Anon(_)) {
+        b = strip_references(b, inst);
+    } else if matches!(&*b, Type::Anon(_)) {
+        a = strip_references(a, inst);
+    }
+    unify_found(a, b, inst, log)
+}
+
+/// Unify a parameter of one function value with the same parameter of another.
+///
+/// The caller passes an address for a `&T` parameter and a value for a `T`
+/// one, so the two don't match, though `unify_found` relates `&T` and `T`.
+fn unify_param(a: TypeID, b: TypeID, inst: &mut Instance, log: &mut UnifyLog) -> bool {
+    let a = find(a, inst);
+    let b = find(b, inst);
+    let known = |t: TypeID| !matches!(&*t, Type::Anon(_));
+    let by_ref = |t: TypeID| matches!(&*t, Type::Reference(_));
+    if known(a) && known(b) && by_ref(a) != by_ref(b) {
+        return false;
+    }
+    unify_found(a, b, inst, log)
+}
+
+/// The type that `ty` refers to, or `ty` itself if it isn't a reference. `ty`
+/// must already be looked up with `find`.
+pub(crate) fn strip_references(mut ty: TypeID, inst: &Instance) -> TypeID {
+    while let Type::Reference(target) = &*ty {
+        ty = find(*target, inst);
+    }
+    ty
+}
+
+fn unify_logged(lhs: TypeID, rhs: TypeID, inst: &mut Instance, log: &mut UnifyLog) -> bool {
+    unify_found(find(lhs, inst), find(rhs, inst), inst, log)
+}
+
+/// `unify_logged` for types already looked up with `find`.
+fn unify_found(lhs: TypeID, rhs: TypeID, inst: &mut Instance, log: &mut UnifyLog) -> bool {
     if lhs == rhs {
         true
     } else {
         match (&*lhs, &*rhs) {
-            (Type::Anon(_), _) => {
-                bind(lhs, rhs, inst, log);
-                true
-            }
-            (_, Type::Anon(_)) => {
-                bind(rhs, lhs, inst, log);
-                true
-            }
+            (Type::Anon(_), _) => unify_unknown(lhs, rhs, inst, log),
+            (_, Type::Anon(_)) => unify_unknown(rhs, lhs, inst, log),
             (Type::Tuple(v0), Type::Tuple(v1)) => {
                 if v0.len() == v1.len() {
                     for i in 0..v0.len() {
@@ -710,7 +805,16 @@ fn unify_logged(lhs: TypeID, rhs: TypeID, inst: &mut Instance, log: &mut UnifyLo
                 unify_logged(*a, mk_type(b.clone()), inst, log)
             }
             (Type::Func(a, b), Type::Func(c, d)) => {
-                unify_logged(*a, *c, inst, log) && unify_logged(*b, *d, inst, log)
+                let a = find(*a, inst);
+                let c = find(*c, inst);
+                let params_ok = match (&*a, &*c) {
+                    (Type::Tuple(v0), Type::Tuple(v1)) => {
+                        v0.len() == v1.len()
+                            && v0.iter().zip(v1).all(|(x, y)| unify_param(*x, *y, inst, log))
+                    }
+                    _ => unify_found(a, c, inst, log),
+                };
+                params_ok && unify_logged(*b, *d, inst, log)
             }
             _ => false,
         }
@@ -727,14 +831,8 @@ pub fn unify_with_vars(lhs: TypeID, rhs: TypeID, inst: &mut Instance) -> bool {
         true
     } else {
         match (&*lhs, &*rhs) {
-            (Type::Anon(_), _) | (Type::Var(_), _) => {
-                inst.insert(lhs, rhs);
-                true
-            }
-            (_, Type::Anon(_)) | (_, Type::Var(_)) => {
-                inst.insert(rhs, lhs);
-                true
-            }
+            (Type::Anon(_), _) | (Type::Var(_), _) => unify_unknown(lhs, rhs, inst, &mut None),
+            (_, Type::Anon(_)) | (_, Type::Var(_)) => unify_unknown(rhs, lhs, inst, &mut None),
             (Type::Tuple(v0), Type::Tuple(v1)) if v0.len() == v1.len() => v0
                 .iter()
                 .zip(v1.iter())
@@ -922,6 +1020,77 @@ mod tests {
         assert!(!unify_succeeds(lhs, tuple(vec![a1, b, b]), &mut inst));
         assert!(!unify_succeeds(tuple(vec![a1, a0]), tuple(vec![b, b]), &mut inst));
         assert_eq!(inst, before);
+    }
+
+    #[test]
+    fn test_unify_occurs_check() {
+        let vd = mk_type(Type::Void);
+        let (a, b) = (anon(0), anon(1));
+        let slice = |t| mk_type(Type::Slice(t));
+
+        for ty in [
+            func(tuple(vec![a]), vd),
+            func(vd, a),
+            tuple(vec![vd, a]),
+            slice(a),
+            mk_type(Type::Array(a, ArraySize::Known(2))),
+            mk_type(Type::Name(Name::new("S".into()), vec![a])),
+            mk_type(Type::Reference(slice(a))),
+        ] {
+            let mut inst = Instance::new();
+            assert!(!unify(a, ty, &mut inst));
+            assert!(!unify(ty, a, &mut inst));
+            assert!(!unify_with_vars(a, ty, &mut inst));
+            assert!(!unify_succeeds(a, ty, &mut inst));
+            assert!(inst.is_empty());
+        }
+
+        // Through an existing binding.
+        let mut inst = Instance::new();
+        assert!(unify(b, slice(a), &mut inst));
+        assert!(!unify(a, slice(b), &mut inst));
+        assert_eq!(b.subst(&inst), slice(a));
+
+        let mut inst = Instance::new();
+        assert!(!unify(a, mk_type(Type::Reference(a)), &mut inst));
+    }
+
+    #[test]
+    fn test_unify_strips_references_from_arguments() {
+        let vd = mk_type(Type::Void);
+        let i32_ty = mk_type(Type::Int32);
+        let (a, t) = (anon(0), anon(1));
+        let reference = |t| mk_type(Type::Reference(t));
+        let fun = |params| func(tuple(params), vd);
+
+        // An unknown passed by reference is not itself a reference.
+        for (x, y) in [(reference(i32_ty), a), (a, reference(i32_ty))] {
+            let mut inst = Instance::new();
+            assert!(unify(fun(vec![x]), fun(vec![y]), &mut inst));
+            assert_eq!(a.subst(&inst), i32_ty);
+        }
+
+        // `f(x, x)` for `f<T>(a: &T, b: T)`.
+        let mut inst = Instance::new();
+        let callee = fun(vec![reference(t), t]);
+        assert!(unify(callee, fun(vec![a, a]), &mut inst));
+        assert_eq!(a.subst(&inst), t.subst(&inst));
+
+        // An untyped lambda passed as a `(&i32) -> void` callback takes a
+        // reference.
+        let mut inst = Instance::new();
+        let callee = fun(vec![fun(vec![reference(i32_ty)])]);
+        assert!(unify(callee, fun(vec![fun(vec![a])]), &mut inst));
+        assert_eq!(a.subst(&inst), reference(i32_ty));
+
+        // A by-value function isn't a `(&i32) -> void` callback, nor the other
+        // way around, but a value can be passed to either.
+        let (by_ref, by_value) = (fun(vec![reference(i32_ty)]), fun(vec![i32_ty]));
+        let mut inst = Instance::new();
+        assert!(!unify(fun(vec![by_ref]), fun(vec![by_value]), &mut inst));
+        assert!(!unify(fun(vec![by_value]), fun(vec![by_ref]), &mut inst));
+        assert!(!unify_values(by_ref, by_value, &mut inst));
+        assert!(unify(by_ref, by_value, &mut inst));
     }
 
     #[test]

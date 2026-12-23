@@ -1,0 +1,88 @@
+// expected stdout:
+// compilation successful
+// 6
+// 9
+// 8
+// 10
+// 9
+// 9
+// 12
+// 7
+// 13
+// 10
+// 10
+// 10
+// 12
+// 12
+// 11
+
+// A lambda parameter is a reference if annotated as one, or if the lambda is
+// used as a callback that takes one. Its body then reads and writes the
+// caller's variable.
+
+struct S { x: i32, y: i32 }
+
+var G: i32
+var arr: [i32; 3]
+
+ap(f: (&i32) -> i32) -> i32 { f(G) }
+aps(f: (&S) -> i32, s: &S) -> i32 { f(s) }
+apa(f: (&[i32; 3]) -> i32) -> i32 { f(arr) }
+apg<T>(f: (&T) -> T, s: &T) -> T { f(s) }
+
+inc(a: &i32) -> i32 {
+    a = a + 1
+    a
+}
+
+main {
+    // Reading and writing through the reference.
+    G = 5
+    print(ap(|x| x + 1))
+    print(ap(|x| {
+        x = 8
+        x + 1
+    }))
+    print(G)
+
+    // An annotated parameter, and a named function.
+    print(ap(|x: &i32| x + 2))
+    print(ap(inc))
+    print(G)
+
+    // Structs and arrays.
+    var s = S(x: 4, y: 5)
+    print(aps(|p| {
+        p.x = 7
+        p.x + p.y
+    }, s))
+    print(s.x)
+    arr[1] = 3
+    print(apa(|a| {
+        a[2] = 10
+        a[1] + a[2]
+    }))
+    print(arr[2])
+
+    // Generic callbacks.
+    var q = 5
+    print(apg(|p| {
+        p = p * 2
+        p
+    }, q))
+    print(q)
+
+    // Calling the lambda directly, and passing its parameter on.
+    let f = |x: &i32| {
+        x = x + 1
+        inc(x)
+    }
+    print(f(q))
+    print(q)
+
+    // Capturing the reference parameter in an inner lambda.
+    print(ap(|x| {
+        let c = |y| { x + y }
+        c(2)
+    }))
+}
