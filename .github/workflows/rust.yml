@@ -1,7 +1,11 @@
 name: Rust
 
+# Pushes run CI only on main; other branches get it through their PR. Running
+# both would queue every macOS job twice, and GitHub cancels jobs that wait 15
+# minutes for a hosted runner.
 on:
   push:
+    branches: [ main ]
   pull_request:
 
 env:
