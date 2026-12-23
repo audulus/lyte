@@ -993,6 +993,11 @@ pub struct SafetyChecker {
     /// of the values the callee's `return`s return.
     returns: Option<Vec<IndexInterval>>,
 
+    /// While checking a call's `require` clauses: each argument, its interval
+    /// when it was evaluated, and whether a later argument may have assigned
+    /// it since (see `arg_interval`).
+    call_args: Vec<(ExprID, IndexInterval, bool)>,
+
     /// The functions whose bodies are being checked to find what a call
     /// returns, outermost first, so a recursive call isn't followed.
     active_calls: Vec<*const FuncDecl>,
@@ -1038,6 +1043,7 @@ impl SafetyChecker {
             dry_run: false,
             loop_frames: vec![],
             returns: None,
+            call_args: vec![],
             active_calls: vec![],
             call_results: HashMap::new(),
             errors: vec![],
@@ -2146,7 +2152,7 @@ impl SafetyChecker {
                         decls,
                     );
                 }
-                self.check_call_requires(*callee_expr, args, expr, decl, decls);
+                self.check_call_requires(*callee_expr, args, &arg_ivals, expr, decl, decls);
                 // The callee may have assigned globals, captured variables
                 // (through a lambda) and its reference arguments.
                 let mut clobbered = Vec::new();
@@ -3476,6 +3482,7 @@ impl SafetyChecker {
         &mut self,
         callee_expr: ExprID,
         args: &[ExprID],
+        arg_ivals: &[IndexInterval],
         call_expr: ExprID,
         caller: &FuncDecl,
         decls: &DeclTable,
@@ -3486,11 +3493,11 @@ impl SafetyChecker {
             }
         }
         match Self::resolve_callee(callee_expr, args.len(), caller, decls) {
-            Ok(callee) => self.check_requires_of(callee, args, call_expr, caller, decls),
+            Ok(callee) => self.check_requires_of(callee, args, arg_ivals, call_expr, caller, decls),
             Err(_) if !caller.typevars.is_empty() => (),
             Err(candidates) => {
                 for callee in candidates {
-                    self.check_requires_of(callee, args, call_expr, caller, decls);
+                    self.check_requires_of(callee, args, arg_ivals, call_expr, caller, decls);
                 }
             }
         }
@@ -3502,6 +3509,7 @@ impl SafetyChecker {
         &mut self,
         callee: &FuncDecl,
         args: &[ExprID],
+        arg_ivals: &[IndexInterval],
         call_expr: ExprID,
         caller: &FuncDecl,
         decls: &DeclTable,
@@ -3531,6 +3539,19 @@ impl SafetyChecker {
             }
         }
 
+        // The clauses are about the values passed, but the state is the one
+        // after every argument has run: note which a later one may change.
+        let mut assigned: Vec<Name> = vec![];
+        let mut call_args = vec![];
+        for (&arg, &ival) in args.iter().zip(arg_ivals).rev() {
+            let stale = expr_constraint_name(arg, &caller.arena)
+                .is_some_and(|name| covered_by(&assigned, name));
+            call_args.push((arg, ival, stale));
+            self.collect_may_assign(arg, caller, &mut assigned);
+            assigned.sort();
+        }
+        let saved_call_args = std::mem::replace(&mut self.call_args, call_args);
+
         for &req in &callee.requires {
             if !self.prove_at_call(req, callee, caller, &subst, &size_subst, decls) {
                 let msg = format!(
@@ -3552,6 +3573,19 @@ impl SafetyChecker {
                     known,
                 });
             }
+        }
+        self.call_args = saved_call_args;
+    }
+
+    /// The interval of `arg`, an argument of the call whose `require` clauses
+    /// are being checked. It covers both the value `arg` had when it was
+    /// evaluated and the one it has once every argument has run, which is
+    /// what a reference parameter sees.
+    fn arg_interval(&mut self, arg: ExprID, caller: &FuncDecl, decls: &DeclTable) -> IndexInterval {
+        let now = self.eval_pure(arg, caller, decls);
+        match self.call_args.iter().find(|(a, ..)| *a == arg) {
+            Some((_, then, _)) => enclose(*then, now),
+            None => now,
         }
     }
 
@@ -3626,7 +3660,7 @@ impl SafetyChecker {
                     facts.extend(self.len_facts(arg, caller, decls));
                 }
                 Some(Type::Int32 | Type::UInt32 | Type::Int8 | Type::UInt8) => {
-                    let iv = self.eval_pure(arg, caller, decls);
+                    let iv = self.arg_interval(arg, caller, decls);
                     facts.extend(self.expr_facts(arg, iv, caller, decls));
                 }
                 _ => (),
@@ -3640,7 +3674,9 @@ impl SafetyChecker {
     /// for the corresponding caller argument expressions.
     ///
     /// Handles a small grammar of forms structurally:
-    ///   - `idx < arr.len`  where arr is a slice param: consult `len_bounds`.
+    ///   - `x < y`, `x <= y`, `x < arr.len`, `x <= arr.len` (and swapped)
+    ///       where the names are params or globals: consult the symbolic
+    ///       facts, as an index check does (see `symbolic_fact_at_call`).
     ///   - `idx < arr.len`  where arr is a `[T; N]` param: compare idx's
     ///       interval against the concrete N derived from the caller's arg.
     ///   - `idx < N` where N is a size variable: same, via size_subst.
@@ -3673,11 +3709,17 @@ impl SafetyChecker {
             }
             Expr::Binop(Binop::Leq, lhs, rhs) => {
                 let (li, ri) = self.side_intervals(*lhs, *rhs, callee, caller, subst, size_subst, decls);
-                li.max != i64::MAX && ri.min != i64::MIN && li.max <= ri.min
+                (li.max != i64::MAX && ri.min != i64::MIN && li.max <= ri.min)
+                    || self.symbolic_fact_at_call(
+                        *lhs, *rhs, false, callee, caller, subst, size_subst, decls,
+                    )
             }
             Expr::Binop(Binop::Geq, lhs, rhs) => {
                 let (li, ri) = self.side_intervals(*lhs, *rhs, callee, caller, subst, size_subst, decls);
-                li.min != i64::MIN && ri.max != i64::MAX && li.min >= ri.max
+                (li.min != i64::MIN && ri.max != i64::MAX && li.min >= ri.max)
+                    || self.symbolic_fact_at_call(
+                        *rhs, *lhs, false, callee, caller, subst, size_subst, decls,
+                    )
             }
             Expr::Binop(Binop::NotEqual, lhs, rhs) => {
                 // The two sides can't be equal if their intervals are disjoint.
@@ -3687,6 +3729,94 @@ impl SafetyChecker {
             }
             _ => false,
         }
+    }
+
+    /// The caller's name for the variable `e` (in the callee's arena) in a
+    /// `require` clause: a parameter's argument, if that's a plain variable,
+    /// or a global the caller doesn't shadow. None for an argument a later
+    /// argument may have assigned: the caller's facts are about its new value.
+    fn caller_name(
+        &self,
+        e: ExprID,
+        callee: &FuncDecl,
+        caller: &FuncDecl,
+        subst: &[(Name, ExprID)],
+        size_subst: &[(Name, i64)],
+    ) -> Option<Name> {
+        let Expr::Id(name) = &callee.arena[e] else {
+            return None;
+        };
+        if let Some((_, arg)) = subst.iter().find(|(p, _)| p == name) {
+            return match &caller.arena[*arg] {
+                Expr::Id(arg_name)
+                    if !self.call_args.iter().any(|(a, _, stale)| a == arg && *stale) =>
+                {
+                    Some(*arg_name)
+                }
+                _ => None,
+            };
+        }
+        let global = self.global_names.contains(name)
+            && !size_subst.iter().any(|(s, _)| s == name)
+            && !self.shadowed(*name);
+        global.then_some(*name)
+    }
+
+    /// Whether the caller's symbolic facts include `lhs < rhs`, or
+    /// `lhs <= rhs` if not `strict` (both sides in the callee's arena), at a
+    /// call. These are the facts that don't need either side to have a
+    /// numeric range: `i < a.len`, `n <= a.len`, `i < n` and `a.len >= k`.
+    #[allow(clippy::too_many_arguments)]
+    fn symbolic_fact_at_call(
+        &mut self,
+        lhs: ExprID,
+        rhs: ExprID,
+        strict: bool,
+        callee: &FuncDecl,
+        caller: &FuncDecl,
+        subst: &[(Name, ExprID)],
+        size_subst: &[(Name, i64)],
+        decls: &DeclTable,
+    ) -> bool {
+        let lo = self.caller_name(lhs, callee, caller, subst, size_subst);
+        let Expr::Field(arr, field) = &callee.arena[rhs] else {
+            let hi = self.caller_name(rhs, callee, caller, subst, size_subst);
+            return match (lo, hi) {
+                (Some(lo), Some(hi)) => self.var_bounds.iter().any(|b| b.lo == lo && b.hi == hi),
+                _ => false,
+            };
+        };
+        // A struct's own `len` field can be assigned, which doesn't drop the
+        // length facts recorded for the struct's name.
+        let is_array = matches!(
+            callee.types.get(*arr).map(|t| &**t),
+            Some(Type::Array(..) | Type::Slice(_))
+        );
+        if field.as_str() != "len" || !is_array {
+            return false;
+        }
+        let Some(array) = self.caller_name(*arr, callee, caller, subst, size_subst) else {
+            return false;
+        };
+        if let Some(lo) = lo {
+            let known = |b: &LenBound| b.index == lo && b.array == array;
+            if self.len_bounds.iter().any(known)
+                || (!strict && self.leq_len_bounds.iter().any(known))
+            {
+                return true;
+            }
+        }
+        let min_len = self
+            .min_len_bounds
+            .iter()
+            .filter(|b| b.array == array)
+            .map(|b| b.min_len)
+            .max();
+        let Some(min_len) = min_len else {
+            return false;
+        };
+        let max = self.side_interval(lhs, callee, caller, subst, size_subst, decls).max;
+        max < min_len || (!strict && max == min_len)
     }
 
     /// Prove `lhs < rhs` (both in the callee's arena) at a call. Shared by
@@ -3707,6 +3837,10 @@ impl SafetyChecker {
         let size_lookup =
             |n: &Name| -> Option<i64> { size_subst.iter().find(|(s, _)| s == n).map(|(_, v)| *v) };
 
+        if self.symbolic_fact_at_call(lhs, rhs, true, callee, caller, subst, size_subst, decls) {
+            return true;
+        }
+
         // Pattern: <param_idx> < <param_arr>.len
         if let (Expr::Id(idx_param), Expr::Field(arr_e, fld)) =
             (&callee.arena[lhs], &callee.arena[rhs])
@@ -3716,23 +3850,10 @@ impl SafetyChecker {
                     if let (Some(idx_arg), Some(arr_arg)) =
                         (lookup(idx_param), lookup(arr_param))
                     {
-                        // Slice path: consult len_bounds when both sides
-                        // resolve to plain Ids in the caller.
-                        if let (Expr::Id(idx_name), Expr::Id(arr_name)) =
-                            (&caller.arena[idx_arg], &caller.arena[arr_arg])
-                        {
-                            if self
-                                .len_bounds
-                                .iter()
-                                .any(|b| b.index == *idx_name && b.array == *arr_name)
-                            {
-                                return true;
-                            }
-                        }
                         // Sized-array path: if the caller's arg is a
                         // fixed-size array, prove via interval check.
                         if let Some(k) = static_len(arr_arg, caller, decls) {
-                            let li = self.check_expr(idx_arg, caller, decls);
+                            let li = self.arg_interval(idx_arg, caller, decls);
                             if li.max != i64::MAX && li.max < k {
                                 return true;
                             }
@@ -3746,7 +3867,7 @@ impl SafetyChecker {
             (&callee.arena[lhs], &callee.arena[rhs])
         {
             if let (Some(la), Some(n_val)) = (lookup(lhs_param), size_lookup(rhs_id)) {
-                let li = self.check_expr(la, caller, decls);
+                let li = self.arg_interval(la, caller, decls);
                 if li.max != i64::MAX && li.max < n_val {
                     return true;
                 }
@@ -3795,7 +3916,7 @@ impl SafetyChecker {
         let arg_of = |n: Name| subst.iter().find(|(p, _)| *p == n).map(|(_, a)| *a);
         if let Expr::Id(name) = &callee.arena[e] {
             if let Some(arg) = arg_of(*name) {
-                return self.eval_pure(arg, caller, decls);
+                return self.arg_interval(arg, caller, decls);
             }
         }
 
@@ -3814,7 +3935,7 @@ impl SafetyChecker {
         // The parameters' intervals, from the caller's state as it is.
         let bound: Vec<(Name, IndexInterval)> = roots
             .iter()
-            .filter_map(|&r| arg_of(r).map(|a| (r, self.eval_pure(a, caller, decls))))
+            .filter_map(|&r| arg_of(r).map(|a| (r, self.arg_interval(a, caller, decls))))
             .collect();
 
         let constraints = self.constraints.clone();

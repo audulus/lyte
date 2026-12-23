@@ -1,0 +1,53 @@
+// A `require` clause is checked against the value passed, not the one a later
+// argument leaves in the same variable.
+//
+// args: --check --allow-assume
+// expected stdout:
+// ❌ <prelude>:22:9: couldn't prove require clause `i < s.len` for call to `get`
+//    known: clause `i < s.len`; i ∈ [0, ∞]; s.len >= 2
+// ❌ <prelude>:38:5: couldn't prove require clause `i < 5` for call to `small`
+//    known: clause `i < 5`; i: no bounds known
+// ❌ <prelude>:30:9: couldn't prove require clause `i < s.len` for call to `get`
+//    known: clause `i < s.len`; i ∈ [0, ∞]; i < s.len; s.len >= 1
+
+get(s: [i32], i: i32, k: i32) -> i32 require i >= 0 require i < s.len {
+    s[i]
+}
+
+small(i: i32, k: i32) require i < 5 {}
+
+min_len(s: [i32], i0: i32) {
+    var i = i0
+    if i >= 0 && s.len >= 2 {
+        get(s, i, { i = 0
+            0 })
+    }
+}
+
+symbolic(s: [i32], i0: i32) {
+    var i = i0
+    if i >= 0 {
+        get(s, i, { i = 0
+            assume i < s.len
+            0 })
+    }
+}
+
+numeric(i0: i32) {
+    var i = i0
+    small(i, { i = 0
+        0 })
+}
+
+// These are fine: the value is in range before and after, or the later
+// argument assigns something else.
+ok(s: [i32], i0: i32) {
+    var i = 1
+    var j = 9
+    small(i, { i = 2
+        0 })
+    if i0 >= 0 && i0 < s.len {
+        get(s, i0, { j = 100
+            0 })
+    }
+}
