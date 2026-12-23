@@ -41,11 +41,24 @@ impl ArraySize {
     /// Follows the bindings of a size unknown as far as possible.
     pub fn find(&self, inst: &Instance) -> ArraySize {
         match self {
-            ArraySize::Anon(_) => match &*find(self.key(), inst) {
-                Type::Array(_, sz) => sz.clone(),
-                _ => unreachable!("size bound to a non-size"),
-            },
+            ArraySize::Anon(_) => Self::from_key(find(self.key(), inst)),
             _ => self.clone(),
+        }
+    }
+
+    /// Like `find`, but compresses the bindings followed (see `find_compress`).
+    fn find_compress(&self, inst: &mut Instance, log: &UnifyLog) -> ArraySize {
+        match self {
+            ArraySize::Anon(_) => Self::from_key(find_compress(self.key(), inst, log)),
+            _ => self.clone(),
+        }
+    }
+
+    /// The size that a type made by `key` stands for.
+    fn from_key(key: TypeID) -> ArraySize {
+        match &*key {
+            Type::Array(_, sz) => sz.clone(),
+            _ => unreachable!("size bound to a non-size"),
         }
     }
 }
@@ -597,8 +610,17 @@ pub fn find(id: TypeID, inst: &Instance) -> TypeID {
             break; // Avoid infinite loop on identity mapping.
         }
         id = *t;
+        #[cfg(test)]
+        FIND_STEPS.with(|n| n.set(n.get() + 1));
     }
     id
+}
+
+/// Counts the bindings `find` has followed on this thread, so tests can check
+/// how lookup work grows without depending on timing.
+#[cfg(test)]
+thread_local! {
+    pub static FIND_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Find a substitution which makes two types equal.
@@ -642,8 +664,8 @@ fn bind(key: TypeID, value: TypeID, inst: &mut Instance, log: &mut UnifyLog) {
 /// variable (`N` in the function declaring it) is rigid: it only matches
 /// itself or an unknown.
 fn unify_sizes(a: &ArraySize, b: &ArraySize, inst: &mut Instance, log: &mut UnifyLog) -> bool {
-    let a = a.find(inst);
-    let b = b.find(inst);
+    let a = a.find_compress(inst, log);
+    let b = b.find_compress(inst, log);
     match (&a, &b) {
         _ if a == b => true,
         (ArraySize::Anon(_), _) => {
@@ -658,9 +680,31 @@ fn unify_sizes(a: &ArraySize, b: &ArraySize, inst: &mut Instance, log: &mut Unif
     }
 }
 
+/// Like `find`, but also points every type visited directly at the result, so
+/// that long chains of variables bound to variables are only walked once.
+///
+/// Without this, each lookup can cost time proportional to the length of the
+/// chain, which made checking a chain of lambdas quadratic (issue #222).
+///
+/// Doesn't compress during a trial unification (when there's an undo log):
+/// the rewritten links would all have to be logged and then undone.
+fn find_compress(id: TypeID, inst: &mut Instance, log: &UnifyLog) -> TypeID {
+    let root = find(id, inst);
+    if log.is_none() {
+        let mut id = id;
+        while id != root {
+            match inst.insert(id, root) {
+                Some(next) => id = next,
+                None => break,
+            }
+        }
+    }
+    root
+}
+
 fn unify_logged(lhs: TypeID, rhs: TypeID, inst: &mut Instance, log: &mut UnifyLog) -> bool {
-    let lhs = find(lhs, inst);
-    let rhs = find(rhs, inst);
+    let lhs = find_compress(lhs, inst, log);
+    let rhs = find_compress(rhs, inst, log);
 
     if lhs == rhs {
         true
@@ -866,6 +910,35 @@ mod tests {
 
         let i0 = mk_type(Type::Int8);
         assert_ne!(v0, i0);
+    }
+
+    /// a0 -> a1 -> a2 -> a3 -> i8
+    fn chain() -> Instance {
+        let mut inst = Instance::new();
+        for i in 0..3 {
+            inst.insert(anon(i), anon(i + 1));
+        }
+        inst.insert(anon(3), mk_type(Type::Int8));
+        inst
+    }
+
+    #[test]
+    fn test_unify_compresses_paths() {
+        let int8 = mk_type(Type::Int8);
+        let mut inst = chain();
+        assert!(unify(anon(0), int8, &mut inst));
+        for i in 0..4 {
+            assert_eq!(inst[&anon(i)], int8);
+        }
+    }
+
+    #[test]
+    fn test_unify_succeeds_does_not_compress() {
+        let mut inst = chain();
+        assert!(unify_succeeds(anon(0), mk_type(Type::Int8), &mut inst));
+        assert!(!unify_succeeds(anon(0), mk_type(Type::Void), &mut inst));
+        assert!(unify_succeeds(anon(0), anon(9), &mut inst));
+        assert_eq!(inst, chain());
     }
 
     #[test]
