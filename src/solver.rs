@@ -297,7 +297,14 @@ fn solve_lambda_param(
 ) {
     let found = find(sig, instance);
     if matches!(&*found, Type::Anon(_)) {
-        // Not decided yet. See `default_lambda_params`.
+        // If nothing uses the parameter yet, wait: see `default_lambda_params`.
+        //
+        // If it is already tied to another unknown, by a call that passes one,
+        // then it is taken by value. Say so now. Otherwise a chain of lambdas
+        // that call each other would need a solver pass per link (#222).
+        if found != sig {
+            unify_values(found, value, instance);
+        }
         return;
     }
 
