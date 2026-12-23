@@ -1,0 +1,23 @@
+// args: --check
+// expected exit status: 1
+// expected stdout:
+// ❌ ../tests/cases/lambdas/lambda_recursive_type.lyte:22:19: argument types don't match function: ?5 → ?3 vs (?5 → ?3) → ?3
+//         let f = |x| { x(x) }
+//                       ^
+// ❌ ../tests/cases/lambdas/lambda_recursive_type.lyte:22:19: ambiguous constraint: ?5 → ?3 == ?5 → ?3
+//         let f = |x| { x(x) }
+//                       ^
+// ❌ ../tests/cases/lambdas/lambda_recursive_type.lyte:22:19: ambiguous constraint: ?5 → ?3 == (?5 → ?3) → ?3
+//         let f = |x| { x(x) }
+//                       ^
+// ❌ ../tests/cases/lambdas/lambda_recursive_type.lyte:22:17: ambiguous constraint: ?3 == ?3
+//         let f = |x| { x(x) }
+//                     ^
+// ❌ ../tests/cases/lambdas/lambda_recursive_type.lyte:22:5: ambiguous constraint: (?5 → ?3) → ?3 == (?5 → ?3) → ?3
+//         let f = |x| { x(x) }
+//         ^
+
+// Calling a parameter with itself needs an infinite type (#224).
+main {
+    let f = |x| { x(x) }
+}

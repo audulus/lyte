@@ -1,0 +1,26 @@
+// args: --check
+// expected exit status: 1
+// expected stdout:
+// ❌ ../tests/cases/lambdas/lambda_recursive_type_array.lyte:25:23: recursive type: ?2 would have to contain itself as [?2; 1]
+//         let f = |x| { [x, [x]] }
+//                           ^
+// ❌ ../tests/cases/lambdas/lambda_recursive_type_array.lyte:25:20: ambiguous constraint: ?2 == ?2
+//         let f = |x| { [x, [x]] }
+//                        ^
+// ❌ ../tests/cases/lambdas/lambda_recursive_type_array.lyte:25:24: ambiguous constraint: ?2 == ?2
+//         let f = |x| { [x, [x]] }
+//                            ^
+// ❌ ../tests/cases/lambdas/lambda_recursive_type_array.lyte:25:23: ambiguous constraint: ?2 == [?2; 1]
+//         let f = |x| { [x, [x]] }
+//                           ^
+// ❌ ../tests/cases/lambdas/lambda_recursive_type_array.lyte:25:17: ambiguous constraint: [?2; 2] == [?2; 2]
+//         let f = |x| { [x, [x]] }
+//                     ^
+// ❌ ../tests/cases/lambdas/lambda_recursive_type_array.lyte:25:5: ambiguous constraint: (?2) → [?2; 2] == (?2) → [?2; 2]
+//         let f = |x| { [x, [x]] }
+//         ^
+
+// An array holding both `x` and `[x]` needs an infinite type (#224).
+main {
+    let f = |x| { [x, [x]] }
+}

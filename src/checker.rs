@@ -16,6 +16,11 @@ struct Var {
     name: Name,
     ty: TypeID,
     mutable: bool,
+
+    /// For an unannotated lambda parameter, its type in the lambda's
+    /// signature. The parameter is mutable if that turns out to be a
+    /// reference.
+    sig: Option<TypeID>,
 }
 
 /// Type-checks ASTs.
@@ -58,6 +63,10 @@ pub struct Checker {
     /// `constraints` of the `Or` that picks the overload, and the types of
     /// the user declarations among its alternatives.
     operator_overloads: Vec<(ExprID, usize, Vec<TypeID>)>,
+
+    /// Uses of unannotated lambda parameters in the current function, each
+    /// with the parameter's type in the lambda's signature.
+    lambda_param_uses: Vec<(ExprID, TypeID)>,
 
     /// Operator expressions the solver resolved to a user overload, with the
     /// chosen declaration's type. Post-solve checks treat each as a call of
@@ -278,6 +287,7 @@ impl Checker {
             constraints: vec![],
             overload_callees: vec![],
             operator_overloads: vec![],
+            lambda_param_uses: vec![],
             operator_calls: vec![],
             errors: vec![],
             loop_depth: 0,
@@ -293,6 +303,11 @@ impl Checker {
             Some(hint.to_string())
         };
         self.add_constraint(Constraint::Equal(lhs, rhs, loc, hint));
+    }
+
+    /// Constrain `callee` to be a function that can be called as `call`.
+    fn eq_call(&mut self, callee: TypeID, call: TypeID, loc: Loc, hint: &str) {
+        self.add_constraint(Constraint::Call(callee, call, loc, Some(hint.to_string())));
     }
 
     fn fresh(&mut self) -> TypeID {
@@ -658,6 +673,9 @@ impl Checker {
                 // Is this what we want?
                 if let Some(v) = self.find(*name) {
                     self.lvalue[id] = v.mutable;
+                    if let Some(sig) = v.sig {
+                        self.lambda_param_uses.push((id, sig));
+                    }
                     v.ty
                 } else if let Some(Decl::Global { typevars, ty, .. }) = decls.find(*name).first() {
                     self.lvalue[id] = true;
@@ -751,7 +769,7 @@ impl Checker {
 
                 let ft = func(tuple(arg_types), ret);
 
-                self.eq(
+                self.eq_call(
                     lhs,
                     ft,
                     arena.locs[id],
@@ -789,7 +807,7 @@ impl Checker {
                 let ret = self.fresh();
                 let ft = func(tuple(arg_types), ret);
 
-                self.eq(
+                self.eq_call(
                     macro_type,
                     ft,
                     arena.locs[id],
@@ -861,6 +879,7 @@ impl Checker {
                     name: *name,
                     ty,
                     mutable: true,
+                    sig: None,
                 });
 
                 // A var declaration is a statement, not an expression: it does
@@ -889,6 +908,7 @@ impl Checker {
                     name: *name,
                     ty,
                     mutable: false,
+                    sig: None,
                 });
 
                 // A let declaration is a statement too — see the comment on
@@ -1149,6 +1169,7 @@ impl Checker {
                     name: *var,
                     ty,
                     mutable: false,
+                    sig: None,
                 });
 
                 self.loop_depth += 1;
@@ -1170,13 +1191,33 @@ impl Checker {
                 let n = self.vars.len();
                 let mut param_types = vec![];
                 for param in params {
-                    let ty = param.ty.unwrap_or_else(|| self.fresh());
+                    // As in `check_fn_decl`, the body sees a reference
+                    // parameter as a mutable variable of the type referred to.
+                    let (sig_ty, ty, mutable, sig) = match param.ty {
+                        Some(sig_ty) => match &*sig_ty {
+                            Type::Reference(inner) => (sig_ty, *inner, true, None),
+                            _ => (sig_ty, sig_ty, false, None),
+                        },
+                        None => {
+                            // How the lambda is used may decide that this
+                            // is a reference.
+                            let sig_ty = self.fresh();
+                            let ty = self.fresh();
+                            self.add_constraint(Constraint::LambdaParam(
+                                sig_ty,
+                                ty,
+                                arena.locs[id],
+                            ));
+                            (sig_ty, ty, false, Some(sig_ty))
+                        }
+                    };
                     self.vars.push(Var {
                         name: param.name,
-                        mutable: false,
+                        mutable,
                         ty,
+                        sig,
                     });
-                    param_types.push(ty);
+                    param_types.push(sig_ty);
                 }
 
                 // The lambda's return type isn't known up front, so bind a
@@ -1291,6 +1332,7 @@ impl Checker {
             self.constraints.clear();
             self.overload_callees.clear();
             self.operator_overloads.clear();
+            self.lambda_param_uses.clear();
             self.operator_calls.clear();
 
             for param in &func_decl.params {
@@ -1315,6 +1357,7 @@ impl Checker {
                     name: param.name,
                     ty: var_ty,
                     mutable,
+                    sig: None,
                 });
             }
 
@@ -1325,6 +1368,7 @@ impl Checker {
                     name: sv,
                     ty: mk_type(Type::Int32),
                     mutable: false,
+                    sig: None,
                 });
             }
 
@@ -1352,6 +1396,7 @@ impl Checker {
                             name: func.name,
                             ty: func.ty().subst(&inst),
                             mutable: false,
+                            sig: None,
                         });
                     }
                 } else {
@@ -1399,7 +1444,15 @@ impl Checker {
             }
 
             if self.errors.len() == errors_before {
+                self.check_overloads_as_values(func_decl);
                 self.use_chosen_overloads();
+            }
+
+            // Assigning to an inferred reference parameter is fine.
+            for (id, sig) in std::mem::take(&mut self.lambda_param_uses) {
+                if matches!(&*find(sig, &self.inst), Type::Reference(_)) {
+                    self.lvalue[id] = true;
+                }
             }
 
             // Check lvalue validity now that types are solved.
@@ -1799,6 +1852,41 @@ impl Checker {
                         ),
                     });
                     break;
+                }
+            }
+        }
+    }
+
+    /// An overload's `Or` constraint lets a value be passed for a reference
+    /// parameter, which only makes sense when the overload is called. Where
+    /// it is used as a value instead, such as a callback, check that it takes
+    /// its parameters the way it will be called.
+    fn check_overloads_as_values(&mut self, func_decl: &FuncDecl) {
+        let arena = &func_decl.arena;
+        let called: HashSet<ExprID> = arena
+            .exprs
+            .iter()
+            .filter_map(|e| match e {
+                Expr::Call(callee, _) => Some(*callee),
+                _ => None,
+            })
+            .collect();
+        for &(id, index) in &self.overload_callees {
+            if called.contains(&id) {
+                continue;
+            }
+            if let Some(Constraint::Or(ty, alts, _, _)) = self.constraints.get(index) {
+                if let [alt] = alts.as_slice() {
+                    if !unify_values(*ty, alt.ty, &mut self.inst) {
+                        self.errors.push(TypeError {
+                            location: arena.locs[id],
+                            message: format!(
+                                "function type mismatch: expected {}, got {}",
+                                ty.subst(&self.inst),
+                                alt.ty.subst(&self.inst)
+                            ),
+                        });
+                    }
                 }
             }
         }
@@ -2347,6 +2435,17 @@ mod tests {
             let mut s = String::from("main {\n let g0 = |x: f32| { x + x }\n");
             for i in 1..=n {
                 s += &format!(" let g{i} = |x: f32| {{ g{}(x + x) }}\n", i - 1);
+            }
+            s + &format!(" g{n}(1.0)\n}}")
+        });
+    }
+
+    #[test]
+    pub fn test_untyped_lambda_chain_lookups_linear() {
+        assert_linear_lookups(|n| {
+            let mut s = String::from("main {\n let g0 = |x| x\n");
+            for i in 1..=n {
+                s += &format!(" let g{i} = |x| g{}(x)\n", i - 1);
             }
             s + &format!(" g{n}(1.0)\n}}")
         });

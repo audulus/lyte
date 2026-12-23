@@ -1,0 +1,69 @@
+// expected stdout:
+// compilation successful
+// 3
+// 3
+// 9
+// 3
+// 11
+// 45
+// 3
+// 7
+
+// Passing an untyped lambda's local by reference must infer the local as the
+// type referred to, not as a reference (#224).
+
+struct S { x: i32, y: f32 }
+
+second<T>(a: &T, b: T) -> T { return b }
+
+first<T>(b: T, a: &T) -> T { return b }
+
+set(a: &i32) { a = 9 }
+
+bump(a: &i32) { a = a + 1 }
+bump(a: &f32) { a = a + 1.0 }
+
+set_s(s: &S) { s.x = 11 }
+
+main {
+    var q = 3
+
+    let f = |x| {
+        var y = x
+        second(y, y)
+    }
+    print(f(q))
+
+    let g = |x| {
+        var y = x
+        first(y, y)
+    }
+    print(g(q))
+
+    let h = |x| {
+        var y = x
+        set(y)
+        y
+    }
+    print(h(q))
+    print(q)
+
+    let s = |x| {
+        var y = x
+        set_s(y)
+        y.x
+    }
+    var v = S(x: 3, y: 1.0)
+    print(s(v))
+
+    let b = |x| {
+        var y = x
+        bump(y)
+        y + 0.5
+    }
+    print((b(3.0) * 10.0) as i32)
+    print(v.x)
+
+    // A constant argument: `f` takes its parameter by value.
+    print(f(7))
+}

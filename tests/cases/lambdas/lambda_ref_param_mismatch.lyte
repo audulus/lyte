@@ -1,0 +1,39 @@
+// args: --check
+// expected exit status: 1
+// expected stdout:
+// ❌ ../tests/cases/lambdas/lambda_ref_param_mismatch.lyte:33:5: argument types don't match function: ((&i32) → i32) → i32 vs ((i32) → i32) → i32
+//         ap_ref(|x: i32| x + 1)
+//         ^
+// ❌ ../tests/cases/lambdas/lambda_ref_param_mismatch.lyte:34:5: argument types don't match function: ((i32) → i32) → i32 vs ((&i32) → i32) → i32
+//         ap(|x: &i32| x + 1)
+//         ^
+// ❌ ../tests/cases/lambdas/lambda_ref_param_mismatch.lyte:35:5: argument types don't match function: ((i32) → i32) → i32 vs ((&i32) → i32) → i32
+//         ap(inc)
+//         ^
+// ❌ ../tests/cases/lambdas/lambda_ref_param_mismatch.lyte:38:7: assignment requires matching types: (i32) → i32 vs (&i32) → i32
+//         f = inc
+//           ^
+
+// A function value taking a reference is called with an address, so it can't
+// stand in for one taking a value, nor the other way around.
+
+ap_ref(f: (&i32) -> i32) -> i32 {
+    var q = 1
+    f(q)
+}
+
+ap(f: i32 -> i32) -> i32 { f(1) }
+
+inc(a: &i32) -> i32 {
+    a = a + 1
+    a
+}
+
+main {
+    ap_ref(|x: i32| x + 1)
+    ap(|x: &i32| x + 1)
+    ap(inc)
+
+    var f = |x: i32| x + 1
+    f = inc
+}

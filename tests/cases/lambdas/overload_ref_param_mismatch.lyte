@@ -1,0 +1,20 @@
+// args: --check
+// expected exit status: 1
+// expected stdout:
+// ❌ ../tests/cases/lambdas/overload_ref_param_mismatch.lyte:19:8: function type mismatch: expected (i32) → i32, got (&i32) → i32
+//         ap(bump)
+//            ^
+
+// An overload that takes a reference can be called with a value, but can't be
+// used as a callback that takes one.
+
+ap(f: i32 -> i32) -> i32 { f(1) }
+
+bump(a: &i32) -> i32 { a }
+bump(a: &f32) -> i32 { 0 }
+
+main {
+    var q = 1
+    bump(q)
+    ap(bump)
+}

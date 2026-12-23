@@ -1,11 +1,18 @@
-// args: --check
 // expected stdout:
-// ❌ ../tests/cases/checker/lambda_ref_param_field.lyte:10:22: type &G has no field phase
-//         let f = |h: &G| h.phase + 1.0
-//                          ^
-struct G { phase: f32 }
+// compilation successful
+// 3
+// 7
+
+// Fields can be read and written through a lambda's reference parameter.
+
+struct G { gain: f32, phase: f32 }
 
 main {
-    // Field reads through a lambda reference parameter are not supported.
+    var g = G(gain: 1.0, phase: 2.0)
     let f = |h: &G| h.phase + 1.0
+    print(f(g) as i32)
+
+    let set = |h: &G| { h.phase = 7.0 }
+    set(g)
+    print(g.phase as i32)
 }
