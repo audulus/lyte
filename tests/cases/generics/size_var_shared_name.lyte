@@ -1,0 +1,46 @@
+// Callers and callees that use the same size variable name, at different
+// sizes (issue #226).
+
+interface Copy<T> {
+    copy<N>(a: [T; N]) -> [T; N]
+}
+
+copy<N>(a: [i32; N]) -> [i32; N] { a }
+
+zeros<N>() -> [i32; N] { [0; N] }
+
+sizes<N, M>(a: [i32; N], b: [i32; M]) -> i32 { N * 100 + M }
+
+outer<N>(a: [i32; N]) -> i32 {
+    let f = |x| { copy(x) }
+    var z: [i32; N]
+    z = zeros()
+    let c = [1, 2]
+    sizes(f(a), copy(c)) + sizes(c, z)
+}
+
+head<T, N>(a: [T; N]) -> T where Copy<T> {
+    let b = copy(a)
+    b[0]
+}
+
+main {
+    let a = [7, 8, 9]
+    let b = [4, 5, 6, 7, 8]
+
+    // 3 * 100 + 2 + 2 * 100 + 3
+    print(outer(a))
+
+    // 5 * 100 + 2 + 2 * 100 + 5
+    print(outer(b))
+
+    print(head(a))
+    print(head(b))
+}
+
+// expected stdout:
+// compilation successful
+// 505
+// 707
+// 7
+// 4

@@ -532,10 +532,9 @@ impl<'a> MonomorphPass<'a> {
                                 decls,
                             );
                             fdecl.arena.exprs[fn_id] = Expr::Id(mangled);
-                            // Update ALL caller types to substitute the resolved size vars.
-                            for ty in fdecl.types.iter_mut() {
-                                *ty = subst_size_vars(*ty, &size_bindings);
-                            }
+                            // The caller's types need no update: the checker
+                            // instantiates the callee's size variables per
+                            // call (#217), so they never appear there.
                             return Ok(());
                         }
                     }
