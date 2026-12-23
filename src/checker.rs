@@ -2323,6 +2323,48 @@ mod tests {
         result
     }
 
+    /// Bindings followed by `find` while checking a program.
+    fn find_steps(s: &str) -> usize {
+        crate::types::FIND_STEPS.with(|n| n.set(0));
+        assert!(check(s).is_empty());
+        crate::types::FIND_STEPS.with(|n| n.get())
+    }
+
+    /// Lookup work must grow linearly with the length of a chain of lambdas
+    /// that each call the one before (issue #222).
+    fn assert_linear_lookups(program: impl Fn(usize) -> String) {
+        let small = find_steps(&program(100));
+        let large = find_steps(&program(400));
+        assert!(
+            large < small * 6,
+            "4x the lambdas took {small} -> {large} lookup steps"
+        );
+    }
+
+    #[test]
+    pub fn test_lambda_chain_lookups_linear() {
+        assert_linear_lookups(|n| {
+            let mut s = String::from("main {\n let g0 = |x: f32| { x + x }\n");
+            for i in 1..=n {
+                s += &format!(" let g{i} = |x: f32| {{ g{}(x + x) }}\n", i - 1);
+            }
+            s + &format!(" g{n}(1.0)\n}}")
+        });
+    }
+
+    #[test]
+    pub fn test_size_chain_lookups_linear() {
+        assert_linear_lookups(|n| {
+            let mut s = String::from(
+                "idn<N>(a: [f32; N]) -> [f32; N] { a }\nmain {\n let g0 = |x| { idn(x) }\n",
+            );
+            for i in 1..=n {
+                s += &format!(" let g{i} = |x| {{ g{}(idn(x)) }}\n", i - 1);
+            }
+            s + &format!(" let a = [1.0, 2.0]\n g{n}(a)\n}}")
+        });
+    }
+
     #[test]
     pub fn test_recursive_struct_direct() {
         // struct A { x: A } — direct self-reference
