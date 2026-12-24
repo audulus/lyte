@@ -493,8 +493,6 @@ impl JIT {
         let result = trans.translate_fn(decl, decls);
         self.check_sites.0.extend(std::mem::take(&mut trans.check_sites));
 
-        trans.terminate_unreachable_block();
-
         // Need a return instruction at the end of the function's block.
         // Skip if the block is already unreachable (e.g., body ended with explicit return).
         if !trans.builder.is_unreachable() {
@@ -517,6 +515,7 @@ impl JIT {
                 trans.builder.ins().return_(&[result]);
             }
         }
+        trans.terminate_unreachable_blocks();
 
         // Indicate we're finished with the function.
         let frontend_config = trans.module.target_config();
@@ -878,22 +877,30 @@ impl<'a> FunctionTranslator<'a> {
         self.emit_check(in_bounds, lyte_index_trap as *const (), check);
     }
 
-    /// If the current block can't be reached and has no terminator yet, end it
-    /// with a trap. The block after an `if` whose arms both leave (`return`,
-    /// `break`, `continue`) is like this, and Cranelift rejects a function
-    /// with an unterminated block in it.
-    fn terminate_unreachable_block(&mut self) {
-        if !self.builder.is_unreachable() {
-            return;
-        }
-        let block = self.builder.current_block().unwrap();
+    /// End every unreachable block that has no terminator with a trap. The
+    /// block after an `if` whose arms both leave (`return`, `break`,
+    /// `continue`) is like this, and Cranelift rejects a function with an
+    /// unterminated block in it.
+    ///
+    /// Called once the whole function is translated: until then, an enclosing
+    /// expression may still emit into such a block.
+    fn terminate_unreachable_blocks(&mut self) {
         let func = &self.builder.func;
-        let terminated = func
+        let unterminated: Vec<Block> = func
             .layout
-            .last_inst(block)
-            .is_some_and(|inst| func.dfg.insts[inst].opcode().is_terminator());
-        if !terminated {
-            self.builder.ins().trap(TrapCode::user(1).unwrap());
+            .blocks()
+            .filter(|&block| {
+                !func
+                    .layout
+                    .last_inst(block)
+                    .is_some_and(|inst| func.dfg.insts[inst].opcode().is_terminator())
+            })
+            .collect();
+        for block in unterminated {
+            self.builder.switch_to_block(block);
+            if self.builder.is_unreachable() {
+                self.builder.ins().trap(TrapCode::user(1).unwrap());
+            }
         }
     }
 
@@ -1782,7 +1789,6 @@ impl<'a> FunctionTranslator<'a> {
                         result = Some(self.translate_expr(*expr, decl, decls));
                         // Stop emitting after a terminator (return, break, continue).
                         if self.builder.is_unreachable() {
-                            self.terminate_unreachable_block();
                             break;
                         }
                     }

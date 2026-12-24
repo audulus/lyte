@@ -1,0 +1,29 @@
+// expected stdout:
+// compilation successful
+// 3
+// 7
+
+// A bare `return` makes a lambda void, so its last expression can have any
+// type, as in a function that returns nothing.
+var count: i32
+
+main {
+    let add = |x: i32| {
+        if x == 0 { return }
+        count = count + x
+    }
+    add(3)
+    add(0)
+    print(count)
+
+    // A bare `return` in a nested lambda doesn't make the outer one void.
+    let outer = |x: i32| {
+        let inner = |y: i32| {
+            if y == 0 { return }
+            count = count + y
+        }
+        inner(x)
+        count + x
+    }
+    print(outer(2))
+}

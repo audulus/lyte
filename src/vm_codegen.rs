@@ -3414,8 +3414,11 @@ impl<'a> FunctionTranslator<'a> {
         // Jump to end if condition is false.
         let jump_to_end = func.emit(Opcode::JumpIfZero { cond, offset: 0 });
 
-        // Execute body.
+        // Execute body. It may run zero times, so a return inside it should
+        // not suppress the epilogue.
+        let saved_has_returned = self.has_returned;
         self.translate_expr(body_id, func);
+        self.has_returned = saved_has_returned;
 
         // Jump back to loop start.
         let loop_end = func.code.len();
@@ -3513,8 +3516,11 @@ impl<'a> FunctionTranslator<'a> {
             self.emit_store(&int_ty, addr, loop_var, func);
         }
 
-        // Execute body.
+        // Execute body. It may run zero times, so a return inside it should
+        // not suppress the epilogue.
+        let saved_has_returned = self.has_returned;
         self.translate_expr(body_id, func);
+        self.has_returned = saved_has_returned;
         self.restore_bindings(saved);
 
         // Increment position — this is where continue jumps to.

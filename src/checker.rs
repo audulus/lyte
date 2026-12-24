@@ -1227,12 +1227,17 @@ impl Checker {
                 self.ret_types.push(lambda_ret);
                 let rt = self.check_expr(*body, arena, decls);
                 self.ret_types.pop();
-                self.eq(
-                    rt,
-                    lambda_ret,
-                    arena.locs[*body],
-                    "return type must match function return type",
-                );
+
+                // A bare `return` makes the lambda void, so the value of its
+                // last expression is discarded, as in a void function.
+                if !has_bare_return(*body, arena) {
+                    self.eq(
+                        rt,
+                        lambda_ret,
+                        arena.locs[*body],
+                        "return type must match function return type",
+                    );
+                }
 
                 while self.vars.len() > n {
                     self.vars.pop();
@@ -2311,6 +2316,16 @@ fn expr_is_tainted(
                     .any(|a| expr_is_tainted(*a, arena, scope, tainted))
         }
         _ => false,
+    }
+}
+
+/// Whether `expr` contains a `return` with no value, not counting any inside
+/// a nested lambda.
+fn has_bare_return(expr: ExprID, arena: &ExprArena) -> bool {
+    match &arena[expr] {
+        Expr::Lambda { .. } => false,
+        Expr::Return(e) if arena[*e].is_empty_block() => true,
+        e => e.subexprs().iter().any(|e| has_bare_return(*e, arena)),
     }
 }
 
