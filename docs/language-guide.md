@@ -380,7 +380,18 @@ fact(x: i32) -> i32 {
 }
 ```
 
-This is a **recursive** function — meaning it calls itself as part of its own definition. Each call to `fact` triggers another call with a smaller number, until it reaches `fact(1)` and stops. It calculates a factorial: `fact(5)` = 5 × 4 × 3 × 2 × 1 = 120. Recursion can be a tricky concept at first, but the key idea is just: a function that solves a problem by calling a simpler version of itself.
+In a function that doesn't return a value, write `return` on its own to exit early:
+
+```lyte
+print_positive(x: i32) {
+    if x <= 0 { return }   // nothing to do
+    print(x)
+}
+```
+
+If you are returning a value, it must start on the same line as `return`.
+
+The `fact` function above is a **recursive** function — meaning it calls itself as part of its own definition. Each call to `fact` triggers another call with a smaller number, until it reaches `fact(1)` and stops. It calculates a factorial: `fact(5)` = 5 × 4 × 3 × 2 × 1 = 120. Recursion can be a tricky concept at first, but the key idea is just: a function that solves a problem by calling a simpler version of itself.
 
 ### Function overloading
 

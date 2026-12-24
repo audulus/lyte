@@ -1,0 +1,12 @@
+// expected stdout:
+// compilation successful
+// 1
+// 2
+
+// Returning a call that returns nothing.
+g() { print(1) }
+f(x: i32) {
+    if x == 1 { return g() }
+    print(2)
+}
+main { f(1); f(2) }

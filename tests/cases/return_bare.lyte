@@ -1,0 +1,108 @@
+// expected stdout:
+// compilation successful
+// 2
+// 3
+// 0
+// 1
+// 10
+// 11
+// 20
+// 7
+// 5
+// 42
+// 9
+// 100
+
+// `return` with no value exits a function that returns nothing.
+var count: i32
+
+skip_one(x: i32) {
+    if x == 1 { return }
+    print(x)
+}
+
+// On its own line, and in tail position.
+newline(x: i32) {
+    if x == 1 {
+        return // nothing to print
+    }
+    print(x)
+    return
+}
+
+// Out of nested loops.
+nested() {
+    for i in 0 .. 3 {
+        var j = 0
+        while true {
+            if i == 1 && j == 2 { return }
+            if j == 2 { break }
+            print(i * 10 + j)
+            j = j + 1
+        }
+    }
+    print(999)
+}
+
+// Followed by a semicolon, with unreachable code after it.
+semi() {
+    print(20); return; print(999)
+}
+
+both_arms(x: i32) {
+    if x > 0 {
+        count = count + x
+        return
+    } else {
+        return
+    }
+}
+
+// An early return proves the index is in bounds afterwards.
+get(a: [i32], i: i32) {
+    if i < 0 || i >= a.len { return }
+    print(a[i])
+}
+
+generic<T>(x: T, stop: bool, f: T -> void) {
+    if stop { return }
+    f(x)
+}
+
+// Values live across the call must survive the callee's early return.
+live(a: i32, b: i32) -> i32 {
+    let s = a * b
+    skip_one(1)
+    s + a - b
+}
+
+main {
+    skip_one(1)
+    skip_one(2)
+    newline(1)
+    newline(3)
+    nested()
+    semi()
+    both_arms(7)
+    both_arms(0)
+    print(count)
+
+    var a: [i32; 2]
+    a[1] = 5
+    get(a, 1)
+    get(a, 2)
+    get(a, -1)
+
+    generic(41, false, |x: i32| print(x + 1))
+    generic(41, true, |x: i32| print(x + 1))
+
+    let f = |x: i32| {
+        if x == 0 { return }
+        print(x)
+    }
+    f(0)
+    f(9)
+
+    if live(9, 11) == 97 { print(100) }
+    return
+}

@@ -116,6 +116,12 @@ pub enum Expr {
 }
 
 impl Expr {
+    /// Whether this is `{}`, which is also how the parser represents the
+    /// missing operand of a bare `return`.
+    pub fn is_empty_block(&self) -> bool {
+        matches!(self, Expr::Block(exprs) if exprs.is_empty())
+    }
+
     /// The immediate subexpression IDs of this expression.
     ///
     /// Lambda yields its body: walks that treat a lambda specially still need
@@ -350,6 +356,8 @@ impl Expr {
 
                 format!("{{\n{}\n{}}}", exprs_str, indent_str)
             }
+
+            Expr::Return(expr) if arena.exprs[*expr].is_empty_block() => "return".to_string(),
 
             Expr::Return(expr) => {
                 let expr_str = arena.exprs[*expr].pretty_print(arena, indent);
@@ -845,6 +853,9 @@ mod tests {
         let return_expr = Expr::Return(value_id);
 
         assert_eq!(return_expr.pretty_print(&arena, 0), "return 42");
+
+        let empty = arena.add(Expr::Block(vec![]), test_loc());
+        assert_eq!(Expr::Return(empty).pretty_print(&arena, 0), "return");
     }
 
     #[test]

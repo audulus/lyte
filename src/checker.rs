@@ -926,12 +926,12 @@ impl Checker {
                 // type reaches codegen and trips the backend's verifier.
                 match self.ret_types.last() {
                     Some(&ret) => {
-                        self.eq(
-                            ty,
-                            ret,
-                            arena.locs[id],
-                            "return type must match function return type",
-                        );
+                        let msg = if arena[*expr].is_empty_block() {
+                            "return needs a value, because the function returns one"
+                        } else {
+                            "return type must match function return type"
+                        };
+                        self.eq(ty, ret, arena.locs[id], msg);
 
                         // Take on the enclosing return type rather than the
                         // operand's, so a return in tail position doesn't
