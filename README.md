@@ -316,8 +316,10 @@ sort<T, N>(array: [T; N]) -> [T; N] where Compare<T> {
     a
 }
 
-// Implement Compare for i32
-cmp(lhs: i32, rhs: i32) -> i32 { lhs - rhs }
+// Implement Compare for i32 (not as lhs - rhs, which can wrap)
+cmp(lhs: i32, rhs: i32) -> i32 {
+    if lhs < rhs { -1 } else if lhs > rhs { 1 } else { 0 }
+}
 
 main {
     assert(sort([3, 1, 2]) == [1, 2, 3])
