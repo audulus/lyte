@@ -1223,7 +1223,9 @@ The `where Compare<T>` part means "this only works for types `T` that have the `
 You implement an interface simply by defining the required function — no special keyword needed:
 
 ```lyte
-cmp(lhs: i32, rhs: i32) -> i32 { lhs - rhs }
+cmp(lhs: i32, rhs: i32) -> i32 {
+    if lhs < rhs { -1 } else if lhs > rhs { 1 } else { 0 }
+}
 ```
 
 By defining `cmp` for `i32`, you've automatically made `i32` satisfy the `Compare` interface. Now you can sort arrays of integers:
@@ -1234,7 +1236,7 @@ main {
 }
 ```
 
-The `cmp` function returns a negative number if `lhs < rhs`, zero if equal, and positive if `lhs > rhs` — a standard comparison convention. Here `lhs - rhs` handles all three cases for integers.
+The `cmp` function returns a negative number if `lhs < rhs`, zero if equal, and positive if `lhs > rhs` — a standard comparison convention. It's tempting to write `lhs - rhs` instead, but integer arithmetic wraps on overflow: `2147483647 - (-1)` comes out negative, so values that far apart would sort in the wrong order.
 
 ### Why interfaces matter for DSP
 
