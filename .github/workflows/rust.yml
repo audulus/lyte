@@ -61,6 +61,12 @@ jobs:
   # back-to-back release builds; split, the wall time is the xcframework job
   # alone.
   #
+  # Only build-macos runs on PRs. GitHub is short of macOS arm64 runners and
+  # cancels jobs that wait too long for one, so each extra macOS job is another
+  # way for a PR to fail without running. The benchmarks and the xcframework
+  # build run on main, so xcframework breakage shows up only after merging: run
+  # ./build-xcframework.sh locally for changes that could affect it.
+  #
   # LLVM cache: the test and benchmark jobs need only the arm64 prefix, so
   # they cache it under their own key. The xcframework job needs both arches
   # and shares release.yml's key. Were they to share one key, whichever job
@@ -98,6 +104,7 @@ jobs:
 
   bench-macos:
 
+    if: github.event_name == 'push'  # main only; see above
     runs-on: macos-15
 
     steps:
@@ -136,6 +143,7 @@ jobs:
 
   xcframework-macos:
 
+    if: github.event_name == 'push'  # main only; see above
     runs-on: macos-15
 
     steps:
