@@ -124,7 +124,7 @@ stmt         = "var" id "=" lambda                  (* mutable variable *)
              | "let" id "=" lambda                  (* immutable binding *)
              | "while" expr block                   (* while loop *)
              | "for" id "in" expr ".." expr block   (* for loop *)
-             | "return" expr                        (* return *)
+             | "return" [ expr ]                    (* return; no value in void functions *)
              | "arena" block                        (* arena scope *)
              | expr ;                               (* expression statement *)
 

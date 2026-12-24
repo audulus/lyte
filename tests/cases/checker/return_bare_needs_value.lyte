@@ -1,0 +1,14 @@
+// args: --check
+// expected stdout:
+// ❌ ../tests/cases/checker/return_bare_needs_value.lyte:8:17: return needs a value, because the function returns one: void vs i32
+//         if x == 1 { return }
+//                     ^
+
+f(x: i32) -> i32 {
+    if x == 1 { return }
+    x
+}
+
+main {
+    print(f(1))
+}

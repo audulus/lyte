@@ -1,0 +1,55 @@
+// expected stdout:
+// compilation successful
+// 1
+// 2
+// 5
+// 5
+// 7
+// 7
+// 3
+// 100
+// 4
+
+// A loop whose body always returns may still run zero times, or be left by
+// `break`, so the code after it has to run. The VM backends used to leave out
+// the function's final return.
+while_void(x: i32) { while x > 0 { return } }
+for_void(x: i32) { for i in 0 .. x { return } }
+
+while_value(x: i32) -> i32 {
+    while x > 0 { return 7 }
+    5
+}
+
+for_value(x: i32) -> i32 {
+    for i in 0 .. x { return 7 }
+    5
+}
+
+break_first(x: i32) {
+    while true {
+        if x == 0 { break }
+        print(x)
+        return
+    }
+    print(100)
+}
+
+main {
+    while_void(0)
+    while_void(1)
+    print(1)
+    for_void(0)
+    for_void(1)
+    print(2)
+    print(while_value(0))
+    print(for_value(0))
+    print(while_value(1))
+    print(for_value(1))
+    break_first(3)
+    break_first(0)
+    let f = |x: i32| { while x > 0 { return } }
+    f(0)
+    f(1)
+    print(4)
+}

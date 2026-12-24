@@ -1243,7 +1243,14 @@ fn parse_stmt(arena: &mut ExprArena, typevars: &[Name], cx: &mut ParseContext) -
         Token::Return => {
             let loc = cx.lex.loc;
             cx.next();
-            let e = parse_expr(arena, typevars, cx);
+            // A bare `return` returns an empty block, which has type void, so
+            // later passes don't need a separate case for it.
+            let e = match cx.lex.tok {
+                Token::Endl | Token::Semi | Token::Rbrace | Token::End => {
+                    arena.add(Expr::Block(vec![]), loc)
+                }
+                _ => parse_expr(arena, typevars, cx),
+            };
             arena.add(Expr::Return(e), loc)
         }
         Token::Break => {

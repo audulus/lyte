@@ -515,6 +515,7 @@ impl JIT {
                 trans.builder.ins().return_(&[result]);
             }
         }
+        trans.terminate_unreachable_blocks();
 
         // Indicate we're finished with the function.
         let frontend_config = trans.module.target_config();
@@ -874,6 +875,33 @@ impl<'a> FunctionTranslator<'a> {
         };
         let in_bounds = self.builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
         self.emit_check(in_bounds, lyte_index_trap as *const (), check);
+    }
+
+    /// End every unreachable block that has no terminator with a trap. The
+    /// block after an `if` whose arms both leave (`return`, `break`,
+    /// `continue`) is like this, and Cranelift rejects a function with an
+    /// unterminated block in it.
+    ///
+    /// Called once the whole function is translated: until then, an enclosing
+    /// expression may still emit into such a block.
+    fn terminate_unreachable_blocks(&mut self) {
+        let func = &self.builder.func;
+        let unterminated: Vec<Block> = func
+            .layout
+            .blocks()
+            .filter(|&block| {
+                !func
+                    .layout
+                    .last_inst(block)
+                    .is_some_and(|inst| func.dfg.insts[inst].opcode().is_terminator())
+            })
+            .collect();
+        for block in unterminated {
+            self.builder.switch_to_block(block);
+            if self.builder.is_unreachable() {
+                self.builder.ins().trap(TrapCode::user(1).unwrap());
+            }
+        }
     }
 
     /// Give this function's cost back to the call-depth budget at function
@@ -1956,6 +1984,8 @@ impl<'a> FunctionTranslator<'a> {
                     let size_val = self.builder.ins().iconst(I64, size);
                     self.builder
                         .call_memcpy(self.module.target_config(), output, result, size_val);
+                    self.builder.ins().return_(&[]);
+                } else if *ret_ty == crate::Type::Void {
                     self.builder.ins().return_(&[]);
                 } else {
                     self.builder.ins().return_(&[result]);

@@ -2752,8 +2752,11 @@ impl<'a> FunctionTranslator<'a> {
         let jump_to_end = func.pos();
         func.emit(StackOp::JumpIfZero(0));
 
-        // Execute body in void context.
+        // Execute body in void context. It may run zero times, so a return
+        // inside it should not suppress the epilogue.
+        let saved_has_returned = self.has_returned;
         self.translate_void(body_id, func);
+        self.has_returned = saved_has_returned;
 
         // Jump back to loop start.
         let pos = func.pos();
@@ -2839,8 +2842,11 @@ impl<'a> FunctionTranslator<'a> {
             self.emit_store_op(&int_ty, func);
         }
 
-        // Execute body in void context.
+        // Execute body in void context. It may run zero times, so a return
+        // inside it should not suppress the epilogue.
+        let saved_has_returned = self.has_returned;
         self.translate_void(body_id, func);
+        self.has_returned = saved_has_returned;
         self.restore_bindings(saved);
 
         // Increment position (continue target).
